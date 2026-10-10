@@ -67,16 +67,30 @@ public static class ControllerLockdown
         string? uiDirectory = null;
         var closing = false;
 
+        var seenSetting = false;
+
         for (var index = 0; index < lines.Length; index++)
         {
             var line = lines[index];
             var content = line.TrimEnd('\r');
 
-            if (IsTopLevel(content))
+            if (IsTopLevel(content) && IsListEntry(content))
+            {
+                // A list entry in the first column belongs to the setting above it: YAML lets a list sit at its
+                // own setting's indentation, and many configurations write "rules:" and "proxies:" that way. Such
+                // a line can never begin a setting of its own, whatever it contains. Without a setting above it
+                // the whole document is a list, which no engine configuration is.
+                if (!seenSetting)
+                {
+                    throw new ControllerLockdownException("The configuration is a list, not a set of settings.");
+                }
+            }
+            else if (IsTopLevel(content))
             {
                 Refuse(content);
 
                 var key = TopLevelKey(content)!;
+                seenSetting = true;
                 closing = IsOwned(key);
                 if (Is(key, ControllerKey))
                 {
@@ -91,14 +105,14 @@ public static class ControllerLockdown
                     uiDirectory = ScalarValue(content);
                 }
             }
-            else if (closing && content.Length > 0 && !char.IsWhiteSpace(content[0]))
-            {
-                // A comment or anything else in the first column ends the setting being closed.
-                closing = false;
-            }
 
-            // Blank lines inside a closed block are left alone; they mean nothing either way.
-            if (closing && content.Trim().Length > 0)
+            // SECURITY INVARIANT: an owned setting is switched off whole: its own line and every line that belongs
+            // to it, down to the next setting. Only a new setting ends it. A comment in the first column does
+            // not, and neither does a list entry there: both can sit in the middle of a setting's value, and
+            // leaving the rest of that value behind would attach it to whatever setting came before.
+            // Blank lines and first-column comments are left as they are; they mean nothing either way.
+            var meaningless = content.Trim().Length == 0 || content[0] == '#';
+            if (closing && !meaningless)
             {
                 closed.Add(content);
                 output.Append(Marker);
@@ -159,6 +173,10 @@ public static class ControllerLockdown
 
     private static bool IsTopLevel(string line) =>
         line.Length > 0 && !char.IsWhiteSpace(line[0]) && line[0] != '#';
+
+    /// <summary>A line that is one entry of a list: a dash on its own, or a dash followed by a space.</summary>
+    private static bool IsListEntry(string line) =>
+        line == "-" || line.StartsWith("- ", StringComparison.Ordinal) || line.StartsWith("-\t", StringComparison.Ordinal);
 
     // The engine reads setting names exactly as written. Names are matched here without regard to case, so a
     // misspelt one is switched off as well rather than left for a later version of the engine to honour.

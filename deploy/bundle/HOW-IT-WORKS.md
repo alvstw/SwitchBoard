@@ -155,15 +155,29 @@ Those are its only arguments, and it is given no environment variables.
 The installer edits your configuration as text, line by line, and never by parsing it and writing it out again,
 so that it cannot damage a file that works. The price is that it only handles a file in which every top-level
 setting starts in the first column of its own line, which is how nearly every mihomo configuration is written.
+
+Lists may be written either way, indented or with their entries in the first column:
+
+```yaml
+rules:
+- DOMAIN-SUFFIX,example.com,Exit
+- MATCH,Exit
+```
+
+An entry like that belongs to the setting above it and is left alone. If that setting is one of those switched
+off, its entries are switched off with it.
+
 It refuses, rather than guesses, when it meets:
 
-- the whole configuration written as one inline map, `{ ... }`;
+- the whole configuration written as one inline map, `{ ... }`, or as a list;
 - a top level that is indented;
 - a merge key (`<<:`), a document marker (`---`), or a tag, anchor, or explicit key at the top level;
+- any other line in the first column that is not a setting, a list entry, or a comment;
 - line breaks other than the usual line feed;
 - a controller address or secret written as anything but one plain or quoted value.
 
-If yours is refused, rewrite that part plainly in your own file and run `plan` again.
+The message quotes the line it met. It stops at the first one, so a file with two such lines takes two runs of
+`plan` to find both. If yours is refused, rewrite that part plainly in your own file and run `plan` again.
 
 ## Access tokens and permissions
 

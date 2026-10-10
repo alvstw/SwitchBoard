@@ -108,16 +108,20 @@ try
           store-selected: true
         proxies: []
         proxy-groups:
-          - name: Exit
-            type: select
-            proxies: [DIRECT, REJECT]
-          - name: Auto
-            type: fallback
-            proxies: [DIRECT]
-            url: http://127.0.0.1:1/
-            interval: 3600
+        - name: Exit
+          type: select
+          proxies:
+          - DIRECT
+          - REJECT
+        - name: Auto
+          type: fallback
+          proxies: [DIRECT]
+          url: http://127.0.0.1:1/
+          interval: 3600
         rules:
-          - MATCH,Exit
+        - DOMAIN-KEYWORD,switchboard-verification,Auto
+        # a comment between two rules
+        - MATCH,Exit
 
         """);
 
@@ -146,6 +150,13 @@ try
         adopted.Split('\n').Count(line => line.StartsWith("# [switchboard: controller closed] ", StringComparison.Ordinal)) == 2
         && !adopted.Split('\n').Any(line => line.StartsWith("external-controller", StringComparison.Ordinal) || line.StartsWith("secret", StringComparison.Ordinal)));
     Check("the original configuration is untouched", File.ReadAllText(Path.Combine(home, "config.yaml")).Contains($"\nexternal-controller: 127.0.0.1:{oldControllerPort}\n", StringComparison.Ordinal));
+
+    // The made-up configuration writes its lists the way many real ones do, with the entries in the first column.
+    // Everything after this point runs a real engine on the adopted copy, so it also shows the engine accepts it.
+    Check("lists written in the first column are adopted exactly as they were",
+        adopted.Contains("\nproxy-groups:\n- name: Exit\n", StringComparison.Ordinal)
+        && adopted.Contains("\nrules:\n- DOMAIN-KEYWORD,switchboard-verification,Auto\n", StringComparison.Ordinal)
+        && adopted.Replace("# [switchboard: controller closed] ", string.Empty, StringComparison.Ordinal) == File.ReadAllText(Path.Combine(home, "config.yaml")));
     Check("the release is installed under its version", Directory.Exists(Sandboxed($"{InstalledPrefix}/releases/{version}")) && new FileInfo(Sandboxed($"{InstalledPrefix}/current")).LinkTarget == $"releases/{version}");
 
     // ---- 3. Start the three programs as their job definitions say --------------------------------------------

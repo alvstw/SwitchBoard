@@ -165,6 +165,76 @@ public sealed class LockdownLayoutTests
         Assert.True(ControllerLockdown.OpensController(configuration), layout);
     }
 
+    // Many working configurations write their lists with the entries in the first column. The first real run of
+    // the installer met one, and refused it as if each entry were a setting it could not read.
+    internal const string ListsInTheFirstColumn = """
+        mixed-port: 7890
+        external-controller: 127.0.0.1:9090
+        secret: old-secret
+        proxies:
+        - name: node-a
+          type: wireguard
+          secret: nested-value-must-stay
+        - {name: node-b, type: direct}
+        - secret: an-entry-that-merely-starts-with-an-owned-name
+        proxy-groups:
+        - name: Exit
+          type: select
+          proxies:
+          - node-a
+          - DIRECT
+        rules:
+        - DOMAIN-KEYWORD,example,Exit
+        # a comment between two entries
+        - MATCH,Exit
+
+        """;
+
+    [Fact]
+    public void Lists_whose_entries_start_in_the_first_column_are_adopted_and_left_exactly_as_they_were()
+    {
+        var result = ControllerLockdown.Apply(ListsInTheFirstColumn);
+
+        Assert.Equal(["external-controller: 127.0.0.1:9090", "secret: old-secret"], result.ClosedLines);
+        Assert.Equal("127.0.0.1:9090", result.TcpController);
+        Assert.Equal(ListsInTheFirstColumn, result.Text.Replace(ControllerLockdown.Marker, string.Empty, StringComparison.Ordinal));
+        Assert.Contains("\n- secret: an-entry-that-merely-starts-with-an-owned-name\n", result.Text, StringComparison.Ordinal);
+        Assert.Contains("\n- DOMAIN-KEYWORD,example,Exit\n", result.Text, StringComparison.Ordinal);
+        Assert.False(ControllerLockdown.OpensController(result.Text));
+        Assert.Equal("127.0.0.1:9090", ControllerLockdown.FormerTcpController(result.Text));
+    }
+
+    // SECURITY INVARIANT: an owned setting is switched off whole. If part of its value were left behind, that
+    // part would attach itself to whatever setting came before.
+    [Theory]
+    [InlineData("mode: rule\nexternal-controller-cors:\n  allow-origins:\n  - \"*\"\n# who may call\n  allow-private-network: true\nmixed-port: 7890\n",
+        new[] { "external-controller-cors:", "  allow-origins:", "  - \"*\"", "  allow-private-network: true" })]
+    [InlineData("mode: rule\nexternal-doh-server:\n- /dns-query\n# between the entries\n- /other\nmixed-port: 7890\n",
+        new[] { "external-doh-server:", "- /dns-query", "- /other" })]
+    [InlineData("mode: rule\nsecret: abc\n  continued on the next line\n\n  and after a blank one\nmixed-port: 7890\n",
+        new[] { "secret: abc", "  continued on the next line", "  and after a blank one" })]
+    public void Everything_that_belongs_to_an_owned_setting_is_switched_off_with_it_and_nothing_after(string configuration, string[] switchedOff)
+    {
+        var result = ControllerLockdown.Apply(configuration);
+
+        Assert.Equal(switchedOff, result.ClosedLines);
+        Assert.Equal(configuration, result.Text.Replace(ControllerLockdown.Marker, string.Empty, StringComparison.Ordinal));
+
+        // What remains is exactly the settings that were never the installer's, untouched and in order.
+        var remaining = result.Text.Split('\n').Where(line => line.Length > 0 && line[0] != '#').ToArray();
+        Assert.Equal(["mode: rule", "mixed-port: 7890"], remaining);
+        Assert.False(ControllerLockdown.OpensController(result.Text));
+    }
+
+    [Theory]
+    [InlineData("- mixed-port: 7890\n- external-controller: 127.0.0.1:9090\n")]
+    [InlineData("# a comment first\n\n- MATCH,DIRECT\n")]
+    public void A_configuration_that_is_a_list_and_not_a_set_of_settings_is_refused(string configuration)
+    {
+        Assert.Throws<ControllerLockdownException>(() => ControllerLockdown.Apply(configuration));
+        Assert.True(ControllerLockdown.OpensController(configuration));
+    }
+
     [Fact]
     public void A_byte_order_mark_stays_where_it_was_and_does_not_hide_the_first_setting()
     {

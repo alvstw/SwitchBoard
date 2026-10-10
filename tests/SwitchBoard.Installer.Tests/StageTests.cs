@@ -312,6 +312,23 @@ public sealed class StageTests : IDisposable
         Assert.False(Directory.Exists(_sandbox.Real(Prefix)));
     }
 
+    // The first run of the installer on a real machine stopped here: the configuration it met wrote its rules
+    // in the first column, and each rule was refused as a setting that could not be read.
+    [Fact]
+    public void A_configuration_whose_lists_start_in_the_first_column_is_planned_and_staged_like_any_other()
+    {
+        File.WriteAllText(Path.Combine(_sandbox.EngineHome, "config.yaml"), LockdownLayoutTests.ListsInTheFirstColumn);
+
+        Assert.True(Stage.Plan(_sandbox.NewRun()), _sandbox.Said);
+        Assert.DoesNotContain("BLOCKED", _sandbox.Said, StringComparison.Ordinal);
+        Assert.True(Stage.Apply(_sandbox.NewRun()), _sandbox.Said);
+
+        var adopted = _sandbox.ReadInstalled($"{Prefix}/config/engine/config.yaml");
+        Assert.Equal(LockdownLayoutTests.ListsInTheFirstColumn, adopted.Replace(ControllerLockdown.Marker, string.Empty, StringComparison.Ordinal));
+        Assert.False(ControllerLockdown.OpensController(adopted));
+        Assert.Equal("127.0.0.1:9090", _sandbox.Record().FormerTcpController);
+    }
+
     [Fact]
     public void A_configuration_whose_controller_cannot_be_closed_safely_stops_the_plan()
     {

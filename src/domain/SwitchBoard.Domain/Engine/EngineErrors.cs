@@ -1,0 +1,6 @@
+using SwitchBoard.Shared.Results;
+
+namespace SwitchBoard.Domain.Engine;
+
+/// <summary>the engine UI gateway cannot listen: this host does not offer it, or its port is taken.</summary>
+public sealed record EngineUiUnavailableError(string Message) : UnavailableError(Message);

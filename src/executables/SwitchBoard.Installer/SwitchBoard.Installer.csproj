@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>switchboard-install</AssemblyName>
+    <RootNamespace>SwitchBoard.Installer</RootNamespace>
+    <RuntimeIdentifiers>osx-arm64;osx-x64</RuntimeIdentifiers>
+    <!-- For the one system call the installer makes directly: an atomic rename. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Installer.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <!--
+      The installer is the one tool that runs as root, so it depends on nothing of SwitchBoard's runtime and on
+      as little else as possible: the base class library and the command-line parser.
+    -->
+    <PackageReference Include="System.CommandLine" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../../deploy/macos/local.switchboard.engine.plist" LogicalName="engine.plist" />
+    <EmbeddedResource Include="../../../deploy/macos/local.switchboard.daemon.plist" LogicalName="daemon.plist" />
+    <EmbeddedResource Include="../../../deploy/macos/local.switchboard.web.plist" LogicalName="web.plist" />
+    <EmbeddedResource Include="../../../deploy/macos/switchboard" LogicalName="switchboard" />
+  </ItemGroup>
+</Project>

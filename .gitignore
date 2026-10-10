@@ -1,0 +1,52 @@
+# Private evolving design and validation notes
+/local/
+
+# Operating-system metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+
+# .NET build, publish, package, test, and coverage output
+[Bb]in/
+[Oo]bj/
+/publish/
+/packages/
+*.nupkg
+*.snupkg
+[Tt]est[Rr]esults/
+*.trx
+*.coverage
+*.coveragexml
+/coverage/
+coverage.*
+
+# IDE and user-local project state
+.idea/
+.vs/
+.vscode/
+*.user
+*.suo
+*.sln.iml
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+appsettings.*.Local.json
+*.pfx
+*.p12
+
+# Local runtime state is deliberately never source controlled.
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.sock
+*.pid
+*.log
+
+# mihomo configuration carries private keys and never belongs here.
+config.yaml
+config.yml

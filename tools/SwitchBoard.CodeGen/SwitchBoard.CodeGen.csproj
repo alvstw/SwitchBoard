@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/application/SwitchBoard.Application/SwitchBoard.Application.csproj" />
+    <ProjectReference Include="../../src/adapters/SwitchBoard.Engine.Mihomo/SwitchBoard.Engine.Mihomo.csproj" />
+    <ProjectReference Include="../../src/adapters/SwitchBoard.Persistence/SwitchBoard.Persistence.csproj" />
+  </ItemGroup>
+</Project>

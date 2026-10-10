@@ -1,0 +1,35 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/domain/">
+    <Project Path="src/domain/SwitchBoard.Shared/SwitchBoard.Shared.csproj" />
+    <Project Path="src/domain/SwitchBoard.Domain.Shared/SwitchBoard.Domain.Shared.csproj" />
+    <Project Path="src/domain/SwitchBoard.Domain/SwitchBoard.Domain.csproj" />
+  </Folder>
+  <Folder Name="/src/application/">
+    <Project Path="src/application/SwitchBoard.Application.Contracts/SwitchBoard.Application.Contracts.csproj" />
+    <Project Path="src/application/SwitchBoard.Application/SwitchBoard.Application.csproj" />
+  </Folder>
+  <Folder Name="/src/adapters/">
+    <Project Path="src/adapters/SwitchBoard.Persistence/SwitchBoard.Persistence.csproj" />
+    <Project Path="src/adapters/SwitchBoard.Engine.Mihomo/SwitchBoard.Engine.Mihomo.csproj" />
+    <Project Path="src/adapters/SwitchBoard.Engine.Mihomo.WebUi/SwitchBoard.Engine.Mihomo.WebUi.csproj" />
+  </Folder>
+  <Folder Name="/src/executables/">
+    <Project Path="src/executables/SwitchBoard.Daemon/SwitchBoard.Daemon.csproj" />
+    <Project Path="src/executables/SwitchBoard.Cli/SwitchBoard.Cli.csproj" />
+    <Project Path="src/executables/SwitchBoard.WebGateway/SwitchBoard.WebGateway.csproj" />
+    <Project Path="src/executables/SwitchBoard.Installer/SwitchBoard.Installer.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/SwitchBoard.CodeGen/SwitchBoard.CodeGen.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SwitchBoard.Domain.Tests/SwitchBoard.Domain.Tests.csproj" />
+    <Project Path="tests/SwitchBoard.Application.Tests/SwitchBoard.Application.Tests.csproj" />
+    <Project Path="tests/SwitchBoard.Engine.Mihomo.Tests/SwitchBoard.Engine.Mihomo.Tests.csproj" />
+    <Project Path="tests/SwitchBoard.Daemon.Tests/SwitchBoard.Daemon.Tests.csproj" />
+    <Project Path="tests/SwitchBoard.Integration.Tests/SwitchBoard.Integration.Tests.csproj" />
+    <Project Path="tests/SwitchBoard.WebGateway.Tests/SwitchBoard.WebGateway.Tests.csproj" />
+    <Project Path="tests/SwitchBoard.Installer.Tests/SwitchBoard.Installer.Tests.csproj" />
+  </Folder>
+</Solution>

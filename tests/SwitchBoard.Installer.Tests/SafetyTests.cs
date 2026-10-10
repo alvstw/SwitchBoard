@@ -1,0 +1,275 @@
+using System.Reflection;
+using SwitchBoard.Installer.Engine;
+using SwitchBoard.Installer.Hosting;
+using SwitchBoard.Installer.Steps;
+
+namespace SwitchBoard.Installer.Tests;
+
+/// <summary>What is installed is run as root at every boot, so nobody else may be able to rearrange the way to it.</summary>
+public sealed class SafeLocationTests : IDisposable
+{
+    private static readonly PathInfo RootsDirectory = new(PathKind.Directory, "root", "wheel", 755, null);
+
+    private readonly Sandbox _sandbox = new();
+
+    public SafeLocationTests()
+    {
+        // The checks a rehearsal skips, run against what this machine really reports for these directories.
+        _sandbox.System.IsPrivileged = true;
+        foreach (var directory in new[] { "/", "/Library", "/Library/LaunchDaemons", "/Library/Logs", "/usr", "/usr/local", "/usr/local/bin" })
+        {
+            _sandbox.System.RealPaths[directory] = RootsDirectory;
+        }
+
+        _sandbox.System.RealPaths["/Library/Application Support"] = RootsDirectory with { Group = "admin" };
+    }
+
+    public void Dispose() => _sandbox.Dispose();
+
+    private StepState Check() => new SafeLocationStep().Check(_sandbox.NewRun());
+
+    [Fact]
+    public void Directories_that_are_roots_alone_are_accepted()
+    {
+        Assert.IsType<StepState.Satisfied>(Check());
+    }
+
+    // SECURITY INVARIANT: no directory on the way may be a link, or writable by anyone but root.
+    [Theory]
+    [InlineData("/Library/Application Support", PathKind.Directory, "x", 755, "owned by x")]
+    [InlineData("/Library/LaunchDaemons", PathKind.Directory, "root", 775, "with mode 775")]
+    [InlineData("/Library/Logs", PathKind.Directory, "root", 757, "with mode 757")]
+    [InlineData("/usr/local", PathKind.Directory, "root", 1777, "with mode 1777")]
+    [InlineData("/usr/local/bin", PathKind.SymbolicLink, "root", 755, "is not a real directory")]
+    [InlineData("/Library", PathKind.File, "root", 644, "is not a real directory")]
+    public void A_directory_someone_else_could_rearrange_blocks_the_installation(string directory, PathKind kind, string owner, int mode, string reason)
+    {
+        _sandbox.System.RealPaths[directory] = new PathInfo(kind, owner, "wheel", mode, kind == PathKind.SymbolicLink ? "/opt/elsewhere" : null);
+
+        var blocked = Assert.IsType<StepState.Blocked>(Check());
+        Assert.Contains(directory, blocked.Reason, StringComparison.Ordinal);
+        Assert.Contains(reason, blocked.Reason, StringComparison.Ordinal);
+    }
+
+    // The installer runs the runtime as root to ask what it has, so that file is held to the same rule.
+    [Theory]
+    [InlineData(PathKind.File, "x", 755)]
+    [InlineData(PathKind.File, "root", 775)]
+    [InlineData(PathKind.SymbolicLink, "root", 755)]
+    public void A_runtime_someone_else_could_replace_blocks_the_installation(PathKind kind, string owner, int mode)
+    {
+        _sandbox.System.RealPaths[Path.Combine(_sandbox.DotnetRoot, "dotnet")] = new PathInfo(kind, owner, "wheel", mode, null);
+
+        var blocked = Assert.IsType<StepState.Blocked>(Check());
+        Assert.Contains("must be a file that only root can change", blocked.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_runtime_directory_someone_else_owns_blocks_the_installation()
+    {
+        _sandbox.System.RealPaths[_sandbox.DotnetRoot] = RootsDirectory with { Owner = "x" };
+
+        Assert.IsType<StepState.Blocked>(Check());
+    }
+
+    [Fact]
+    public void A_prefix_whose_socket_path_the_system_would_refuse_is_not_accepted()
+    {
+        var problems = SettingsValidator.Validate(new InstallSettings { Prefix = "/opt/" + new string('s', 80) });
+
+        Assert.Contains(problems, problem => problem.Contains("socket would be at a path of more than 103 bytes", StringComparison.Ordinal));
+    }
+}
+
+public sealed class RunningEngineTests
+{
+    private static readonly ScriptedSystem System = new(Path.GetTempPath());
+
+    private static IReadOnlyList<RunningEngine> Discover(string listing, string own = "/Library/Application Support/SwitchBoard/engine/current/mihomo")
+    {
+        System.ProcessListing = listing;
+        return RunningEngine.Discover(System, own);
+    }
+
+    [Fact]
+    public void Only_processes_whose_program_is_the_engine_are_found()
+    {
+        var found = Discover("""
+              1 /sbin/launchd
+            501 sudo mihomo -d .
+            502 /opt/homebrew/bin/mihomo -d /Users/x/engine -f /Users/x/engine/alt.yaml
+            503 /usr/bin/grep mihomo
+            504 /Applications/Other.app/Contents/MacOS/mihomo-helper --flag
+            """);
+
+        var engine = Assert.Single(found);
+        Assert.Equal(502, engine.ProcessId);
+        Assert.Equal("/opt/homebrew/bin/mihomo", engine.Program);
+        Assert.Equal(["-d", "/Users/x/engine", "-f", "/Users/x/engine/alt.yaml"], engine.Arguments);
+        Assert.Equal("/Users/x/engine", engine.Home);
+        Assert.Equal("/opt/homebrew/bin/mihomo", engine.ResolveProgram(System));
+    }
+
+    [Fact]
+    public void An_engine_started_without_a_home_or_from_an_unseen_directory_has_no_known_home()
+    {
+        Assert.Null(Assert.Single(Discover("700 mihomo\n")).Home);
+        Assert.Null(Assert.Single(Discover("701 mihomo -d .\n")).Home);
+        Assert.Null(Assert.Single(Discover("701 mihomo -d .\n")).ResolveProgram(System));
+    }
+
+    // The installed path contains a space, so it cannot be recognised by splitting the command into words.
+    [Fact]
+    public void SwitchBoards_own_engine_is_left_out_even_though_its_path_contains_a_space()
+    {
+        Assert.Empty(Discover("800 /Library/Application Support/SwitchBoard/engine/current/mihomo -d /Library/Application Support/SwitchBoard/engine-home\n"));
+        Assert.Empty(Discover("800 /Library/Application Support/SwitchBoard/engine/current/mihomo\n"));
+    }
+
+    [Fact]
+    public void An_engine_at_another_path_with_a_space_is_found_and_would_be_stopped_at_the_takeover()
+    {
+        var engine = Assert.Single(Discover("801 /Users/x/My Tools/mihomo -d /Users/x/engine\n"));
+
+        Assert.Equal("/Users/x/My Tools/mihomo", engine.Program);
+        Assert.Equal(["-d", "/Users/x/engine"], engine.Arguments);
+        Assert.Equal("/Users/x/engine", engine.Home);
+    }
+}
+
+public sealed class LockdownLayoutTests
+{
+    private const string Closed = "mixed-port: 7890\n" + ControllerLockdown.Marker;
+
+    // Layouts under which a line in the first column does not mean a top-level setting. Each could hide a
+    // controller setting from a line-by-line reading, so each is refused and counts as "not shown to be closed".
+    public static TheoryData<string, string> UnusualLayouts => new()
+    {
+        { "indented top level", "  mixed-port: 7890\n  external-controller: 127.0.0.1:9090\n" },
+        { "indented after a comment", "# my config\n\n  external-controller: 127.0.0.1:9090\n" },
+        { "carriage returns alone", "mixed-port: 7890\rexternal-controller: 127.0.0.1:9090\r" },
+        { "next line character", $"mixed-port: 7890{(char)0x85}external-controller: 127.0.0.1:9090\n" },
+        { "line separator character", $"mixed-port: 7890{(char)0x2028}external-controller: 127.0.0.1:9090\n" },
+        { "paragraph separator character", $"mixed-port: 7890{(char)0x2029}external-controller: 127.0.0.1:9090\n" },
+        { "address as a block", "external-controller: |\n  127.0.0.1:9090\n" },
+        { "address as an alias", "base: &a 127.0.0.1:9090\nexternal-controller: *a\n" },
+        { "secret as a block", "secret: >\n  abc\n" },
+        { "name with an escape", "\"external\\x2dcontroller\": 127.0.0.1:9090\n" },
+    };
+
+    [Theory]
+    [MemberData(nameof(UnusualLayouts))]
+    public void A_layout_that_could_hide_a_controller_setting_is_refused_and_never_counted_as_closed(string layout, string configuration)
+    {
+        Assert.Throws<ControllerLockdownException>(() => ControllerLockdown.Apply(configuration));
+        Assert.True(ControllerLockdown.OpensController(configuration), layout);
+    }
+
+    [Fact]
+    public void A_byte_order_mark_stays_where_it_was_and_does_not_hide_the_first_setting()
+    {
+        var mark = ((char)0xFEFF).ToString();
+        var configuration = mark + "external-controller: 127.0.0.1:9090\nmode: rule\n";
+
+        var result = ControllerLockdown.Apply(configuration);
+
+        Assert.Equal(mark + ControllerLockdown.Marker + "external-controller: 127.0.0.1:9090\nmode: rule\n", result.Text);
+        Assert.Equal("127.0.0.1:9090", result.TcpController);
+        Assert.False(ControllerLockdown.OpensController(result.Text));
+        Assert.Equal("127.0.0.1:9090", ControllerLockdown.FormerTcpController(result.Text));
+    }
+
+    [Theory]
+    [InlineData("External-Controller: 127.0.0.1:9090")]
+    [InlineData("SECRET: abc")]
+    [InlineData("external-UI-url: https://example.test/ui.zip")]
+    public void A_setting_name_in_another_case_is_switched_off_as_well(string line)
+    {
+        var result = ControllerLockdown.Apply($"mode: rule\n{line}\n");
+
+        Assert.Equal([line], result.ClosedLines);
+        Assert.False(ControllerLockdown.OpensController(result.Text));
+    }
+
+    [Theory]
+    [InlineData("external-controller:")]
+    [InlineData("external-controller: ''")]
+    [InlineData("external-controller:   # none")]
+    [InlineData("secret: \"\"")]
+    public void An_empty_setting_is_switched_off_and_reported_as_nothing(string line)
+    {
+        var result = ControllerLockdown.Apply($"mode: rule\n{line}\n");
+
+        Assert.Equal([line], result.ClosedLines);
+        Assert.Null(result.TcpController);
+        Assert.Null(result.Secret);
+    }
+
+    [Fact]
+    public void The_address_that_was_switched_off_can_be_read_back_from_the_closed_file()
+    {
+        var closed = ControllerLockdown.Apply(ControllerLockdownTests.Configuration).Text;
+
+        Assert.Equal("127.0.0.1:9090", ControllerLockdown.FormerTcpController(closed));
+        Assert.Equal("127.0.0.1:9090", ControllerLockdown.FormerTcpController(closed.Replace("\n", "\r\n", StringComparison.Ordinal)));
+        Assert.Null(ControllerLockdown.FormerTcpController(ControllerLockdownTests.Configuration));
+        Assert.Null(ControllerLockdown.FormerTcpController("mode: rule\n"));
+        Assert.Null(ControllerLockdown.FormerTcpController(Closed + "secret: abc\n"));
+
+        // Only a top-level line that was switched off counts, not one that merely mentions the marker.
+        Assert.Null(ControllerLockdown.FormerTcpController("proxies:\n  " + ControllerLockdown.Marker + "external-controller: 1.2.3.4:1\n"));
+    }
+}
+
+/// <summary>
+/// The installer is the one program that runs as root. It stands apart from everything else in the repository
+/// and brings as little with it as possible.
+/// </summary>
+public sealed class InstallerBoundaryTests
+{
+    private static readonly Assembly Installer = typeof(InstallSettings).Assembly;
+
+    private static IEnumerable<string> References => Installer.GetReferencedAssemblies().Select(reference => reference.Name!);
+
+    [Fact]
+    public void The_reference_scan_sees_what_the_installer_is_known_to_use()
+    {
+        Assert.Contains("System.CommandLine", References);
+        Assert.Contains("System.Diagnostics.Process", References);
+        Assert.Contains("System.Net.Http", References);
+    }
+
+    // SECURITY INVARIANT: nothing of SwitchBoard's runtime, and no framework that discovers or generates code, is
+    // loaded into the process that runs as root.
+    [Theory]
+    [InlineData("SwitchBoard")]
+    [InlineData("Wolverine")]
+    [InlineData("JasperFx")]
+    [InlineData("Microsoft.EntityFrameworkCore")]
+    [InlineData("Microsoft.Data.Sqlite")]
+    [InlineData("Microsoft.AspNetCore")]
+    [InlineData("Microsoft.Extensions")]
+    [InlineData("FastEndpoints")]
+    [InlineData("CSharpFunctionalExtensions")]
+    [InlineData("Yarp")]
+    [InlineData("Serilog")]
+    public void The_installer_uses_nothing_of(string prefix)
+    {
+        Assert.DoesNotContain(References, reference => reference == prefix || reference.StartsWith(prefix + ".", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Its_only_package_is_the_command_line_parser()
+    {
+        var directory = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(directory, "SwitchBoard.slnx")))
+        {
+            directory = Path.GetDirectoryName(directory) ?? throw new InvalidOperationException("The repository root was not found.");
+        }
+
+        using var lockFile = global::System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "src", "executables", "SwitchBoard.Installer", "packages.lock.json")));
+        var packages = lockFile.RootElement.GetProperty("dependencies").GetProperty("net10.0").EnumerateObject().Select(package => package.Name);
+
+        Assert.Equal(["System.CommandLine"], packages);
+    }
+}

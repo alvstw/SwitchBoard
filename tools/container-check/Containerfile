@@ -1,0 +1,13 @@
+# A clean Linux system in which SwitchBoard's programs run as they are meant to: the engine as real root with a
+# tunnel, the daemon and the web gateway each under an account of its own. See ../container-check.cs.
+ARG ENGINE_IMAGE=docker.io/metacubex/mihomo:v1.19.31
+FROM ${ENGINE_IMAGE} AS engine
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl iproute2 procps \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=engine /mihomo /opt/engine/mihomo
+COPY payload/ /payload/
+COPY check.sh /check.sh
+ENTRYPOINT ["/bin/bash", "/check.sh"]

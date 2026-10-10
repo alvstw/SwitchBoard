@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The SwitchBoard web gateway: what a browser talks to. It serves the dashboard's files and passes API calls on
+  to the daemon. A system job so that it starts at boot whichever account logs in, but it runs as an account of
+  its own that is neither root, nor a person, nor the daemon's: it can read the dashboard's files and reach the
+  daemon's loopback port, and nothing else. It listens on loopback only.
+
+  Words between @ signs are filled in by the installer.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>@LABEL_PREFIX@.web</string>
+	<key>UserName</key>
+	<string>@WEB_ACCOUNT@</string>
+	<key>GroupName</key>
+	<string>@WEB_ACCOUNT@</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@PREFIX@/current/web/SwitchBoard.WebGateway</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@PREFIX@/current/web</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>ASPNETCORE_ENVIRONMENT</key>
+		<string>Production</string>
+		<key>DOTNET_ENVIRONMENT</key>
+		<string>Production</string>
+		<key>DOTNET_ROOT</key>
+		<string>@DOTNET_ROOT@</string>
+		<key>DOTNET_EnableDiagnostics</key>
+		<string>0</string>
+		<key>DOTNET_CLI_TELEMETRY_OPTOUT</key>
+		<string>1</string>
+		<key>Web__Port</key>
+		<string>@WEB_PORT@</string>
+		<key>Web__DaemonPort</key>
+		<string>@API_PORT@</string>
+		<key>Web__DashboardDirectory</key>
+		<string>@PREFIX@/current/dashboard</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>StandardOutPath</key>
+	<string>@LOG_DIRECTORY@/web.log</string>
+	<key>StandardErrorPath</key>
+	<string>@LOG_DIRECTORY@/web.log</string>
+</dict>
+</plist>

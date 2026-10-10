@@ -1,0 +1,44 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <Deterministic>true</Deterministic>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+  <!--
+    Warnings are errors, everywhere and in every configuration: the compiler's, the analyzers', NuGet's (which
+    includes a known-vulnerable package), the build engine's own, and code style rules once a rule is given a
+    severity. Nothing in this repository may switch a warning off; ArchitectureTests enforces that.
+  -->
+  <PropertyGroup>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+  </PropertyGroup>
+  <!--
+    Supply chain: this code steers a root process, so dependencies are pinned and checked.
+    Lock files record the exact package graph and content hashes; a known-vulnerable package anywhere in the
+    graph, direct or transitive, is a build error through TreatWarningsAsErrors.
+  -->
+  <PropertyGroup>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+  </PropertyGroup>
+  <!--
+    A program's version is the release's name and nothing else. Left alone, the SDK appends the Git commit, so
+    the same source would build different files depending on whether, and at which commit, it was built. A
+    release has to build the same from the same source; tools/verify-release.cs compares the version by name.
+  -->
+  <PropertyGroup>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IsTestProject)' == 'true'">
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The proxy engine. Runs as root because creating the tunnel device and editing the routing table require it.
+  Every path below is root-owned. There is deliberately no EnvironmentVariables key: the engine honours
+  environment variables that run shell commands and that widen where it may write, so it starts with none.
+  The controller is reachable only through the Unix socket; its directory decides who may use it.
+
+  Words between @ signs are filled in by the installer.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>@LABEL_PREFIX@.engine</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@PREFIX@/engine/current/mihomo</string>
+		<string>-d</string>
+		<string>@PREFIX@/engine-home</string>
+		<string>-f</string>
+		<string>@PREFIX@/config/engine/config.yaml</string>
+		<string>-ext-ctl-unix</string>
+		<string>@PREFIX@/run/engine/mihomo.sock</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@PREFIX@/engine-home</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>StandardOutPath</key>
+	<string>@LOG_DIRECTORY@/engine.log</string>
+	<key>StandardErrorPath</key>
+	<string>@LOG_DIRECTORY@/engine.log</string>
+</dict>
+</plist>

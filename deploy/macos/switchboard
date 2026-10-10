@@ -1,0 +1,19 @@
+#!/bin/sh
+# Operator entry point for an installed SwitchBoard.
+#
+# The CLI administers access tokens, so it runs as the service account that owns the data directory. Only an
+# administrator can do that: sudo asks for the administrator's own password, and the audit trail records who
+# invoked it.
+#
+# Words between @ signs are filled in by the installer.
+set -eu
+
+PREFIX="@PREFIX@"
+
+exec /usr/bin/sudo -u @SERVICE_ACCOUNT@ \
+  DOTNET_ROOT="@DOTNET_ROOT@" \
+  DOTNET_EnableDiagnostics=0 \
+  DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+  Storage__DataDirectory="$PREFIX/data" \
+  Mihomo__Controller="unix:$PREFIX/run/engine/mihomo.sock" \
+  "$PREFIX/current/cli/switchboard" "$@"

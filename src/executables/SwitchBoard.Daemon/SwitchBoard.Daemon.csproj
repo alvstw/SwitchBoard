@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <!-- A release publishes this as one executable for a named kind of Mac, so both kinds are in the lock file. -->
+    <RuntimeIdentifiers>osx-arm64;osx-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Daemon.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="FastEndpoints" />
+    <PackageReference Include="FastEndpoints.Swagger" />
+    <PackageReference Include="Scalar.AspNetCore" />
+    <PackageReference Include="Serilog.AspNetCore" />
+    <ProjectReference Include="../../application/SwitchBoard.Application.Contracts/SwitchBoard.Application.Contracts.csproj" />
+    <ProjectReference Include="../../application/SwitchBoard.Application/SwitchBoard.Application.csproj" />
+    <ProjectReference Include="../../adapters/SwitchBoard.Engine.Mihomo/SwitchBoard.Engine.Mihomo.csproj" />
+    <ProjectReference Include="../../adapters/SwitchBoard.Engine.Mihomo.WebUi/SwitchBoard.Engine.Mihomo.WebUi.csproj" />
+    <ProjectReference Include="../../adapters/SwitchBoard.Persistence/SwitchBoard.Persistence.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Daemon.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Yarp.ReverseProxy" />
+    <ProjectReference Include="../../domain/SwitchBoard.Domain/SwitchBoard.Domain.csproj" />
+    <ProjectReference Include="../SwitchBoard.Engine.Mihomo/SwitchBoard.Engine.Mihomo.csproj" />
+  </ItemGroup>
+</Project>

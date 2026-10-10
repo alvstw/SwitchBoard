@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../SwitchBoard.Shared/SwitchBoard.Shared.csproj" />
+    <ProjectReference Include="../SwitchBoard.Domain.Shared/SwitchBoard.Domain.Shared.csproj" />
+  </ItemGroup>
+</Project>

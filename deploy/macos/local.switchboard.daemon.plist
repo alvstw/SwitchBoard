@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The SwitchBoard daemon. A system job so that it starts at boot whichever account logs in, but it runs as the
+  dedicated service account, never as root and never as a person's account. It listens on loopback only.
+
+  the engine UI gateway is allowed here, which only means it can be opened: it listens for nobody until someone
+  with the Administer permission opens it through the API, and it closes again by itself.
+
+  Words between @ signs are filled in by the installer.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>@LABEL_PREFIX@.daemon</string>
+	<key>UserName</key>
+	<string>@SERVICE_ACCOUNT@</string>
+	<key>GroupName</key>
+	<string>@SERVICE_ACCOUNT@</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@PREFIX@/current/daemon/SwitchBoard.Daemon</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@PREFIX@/current/daemon</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>ASPNETCORE_ENVIRONMENT</key>
+		<string>Production</string>
+		<key>DOTNET_ENVIRONMENT</key>
+		<string>Production</string>
+		<key>DOTNET_ROOT</key>
+		<string>@DOTNET_ROOT@</string>
+		<key>DOTNET_EnableDiagnostics</key>
+		<string>0</string>
+		<key>DOTNET_CLI_TELEMETRY_OPTOUT</key>
+		<string>1</string>
+		<key>App__Port</key>
+		<string>@API_PORT@</string>
+		<key>Storage__DataDirectory</key>
+		<string>@PREFIX@/data</string>
+		<key>Mihomo__Controller</key>
+		<string>unix:@PREFIX@/run/engine/mihomo.sock</string>
+		<key>Mihomo__WatchedTcpControllers__0</key>
+		<string>http://127.0.0.1:@FORMER_CONTROLLER_PORT@</string>
+		<key>EngineUi__Enabled</key>
+		<string>true</string>
+		<key>EngineUi__Port</key>
+		<string>@ENGINE_UI_PORT@</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>StandardOutPath</key>
+	<string>@LOG_DIRECTORY@/daemon.log</string>
+	<key>StandardErrorPath</key>
+	<string>@LOG_DIRECTORY@/daemon.log</string>
+</dict>
+</plist>

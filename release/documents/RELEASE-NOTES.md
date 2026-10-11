@@ -26,6 +26,9 @@ All of these only read. Nothing on your Mac, and nothing in the engine, is chang
 
 **Changed**
 
+- **A beta is no longer installed over the version it led to.** Releases are in one order: each alpha, each
+  beta, then the version itself, as in `0.3.0-beta.1`, `0.3.0-beta.2`, `0.3.0`. `upgrade` goes forward in that
+  order and refuses to go back. `rollback` is as it was.
 - **Everything is served over HTTPS now.** The dashboard is at `https://switchboard.localhost:7781`. Run
   `switchboard platform dashboard trust` once in each account that opens it, or the browser warns about the
   certificate. A script of your own names the daemon's certificate; `OPERATING.md` shows the one line.

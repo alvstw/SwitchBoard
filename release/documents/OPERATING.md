@@ -531,7 +531,10 @@ An installation keeps the current release and the one before. `upgrade` deletes 
 from the new folder first, names each directory it will delete.
 
 `upgrade` never goes backwards. From the folder of a release older than the one installed it says so and
-changes nothing, and so does `stage`. `rollback` is the way back.
+changes nothing, and so does `stage`. `rollback` is the way back. A beta is older than the version it leads to,
+and an alpha older than a beta: `0.3.0-beta.1`, then `0.3.0-beta.2`, then `0.3.0`. A build whose name ends in
+`-dev.` and a time is on the way to the version before that ending: it goes over the release before that
+version, and that version goes over it.
 
 Upgrading in place is supported from release 0.2.1 onwards. For an installation older than that, `upgrade` says
 so and changes nothing: remove it with its own installer's `uninstall`, which keeps your configuration, start

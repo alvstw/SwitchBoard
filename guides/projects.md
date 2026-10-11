@@ -97,15 +97,19 @@ Read this when you need to know what a project, a tool, or a directory is for, o
   the tree says and changes nothing. `set` writes the version being worked on into `VERSION`, the one place
   it is written. `build` publishes the four programs as a release has them, with the documents beside them,
   into `local/try`, to try by hand: not a release. `bundle` builds the version's release and verifies it, as
-  a check that is deleted. `adhoc` builds, verifies, and keeps an ad-hoc release of the tree as it is, in
-  `local/releases/adhoc/`. `verify` proves a release from its zip. `tag` builds the commit as a release,
-  verifies it, and, with `--write`, tags it. `bundle --keep` is the version's release, into
-  `local/releases/`: it is what GitHub's runner runs on the version's tag, and it is refused anywhere else.
-  `upgrades-from` and `notes` print what the workflow that publishes asks for. `guides/releases.md` has the
-  rules it holds. A release is a zip that unpacks into five parts,
+  a check that is deleted. `adhoc` builds, verifies, and keeps a dev build of the tree as it is, in
+  `local/releases/dev/`. `verify` proves a release from its zip. `bump` works the next version out.
+  `release` releases the version here: it builds the commit as a release, verifies it, keeps the zip in
+  `local/releases/`, and tags it, and with `--elsewhere` it only proves and tags. `bundle --keep` builds
+  the release of a version tagged that way, from its tag. `engine` fetches the engine a release is
+  verified against, held to a SHA-256, and `publish`, on GitHub's runner only, publishes what was built
+  there as the release of its tag. `guides/releases.md` has the rules it holds. A release is a zip that unpacks into five parts,
   `installer/`, `daemon/`, `cli/`, `web/`, and `dashboard/`, with the release documents and a manifest beside
   them. Each of the four programs is one executable. Do not merge the parts into one file or one program. A
   version that has been handed over or installed is never rebuilt, unless the owner says to replace it.
+- `tools/check.cs`: the repository's checks, as one strict script: the locked restore, the build, the tests,
+  the formatting, and the dashboard's install and check, in order, stopping at the first that fails. It
+  takes no option. It is what "before saying it is done" means, on a Mac, and what the CI workflow runs.
 - `tools/release-inputs.json`: the hash of every pack the SDK fetches at an exact version outside the lock
   files, for the programs a release publishes. A native program has the runtime from one of them inside it, a
   self-contained one has the whole runtime from another, and one more is the compiler that compiles a

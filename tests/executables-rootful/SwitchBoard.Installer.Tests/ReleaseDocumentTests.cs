@@ -375,4 +375,52 @@ public sealed partial class ReleaseDocumentTests : IDisposable
         Assert.Contains($"waits up to {CutoverPatience.Default.Shutdown.TotalSeconds} seconds", takeover, StringComparison.Ordinal);
         Assert.Contains($"Waits up to {CutoverPatience.Default.Startup.TotalSeconds} seconds", takeover, StringComparison.Ordinal);
     }
+
+    // The owner: two release notes. The public ones ship in every release and are for whoever uses SwitchBoard:
+    // they begin with what is being built, under the heading the release tool fills in, and below that they
+    // have versions only. An alpha, a beta, or a dev build never has a heading of its own there.
+    [Fact]
+    public void The_public_notes_begin_with_what_is_being_built_and_have_versions_only_below_that()
+    {
+        var headings = Read("RELEASE-NOTES.md").Split('\n').Where(line => line.StartsWith("## ", StringComparison.Ordinal)).Select(line => line[3..]).ToList();
+
+        Assert.True(headings.Count >= 2, "The public notes' headings were not found.");
+        Assert.True(headings[0] == "@VERSION@" || Release.ReleaseOrder.Place(headings[0]) is { Stage: Release.ReleaseStage.Version, DevTime: null }, $"The public notes begin with '## {headings[0]}'.");
+        Assert.All(headings.Skip(1), heading => Assert.True(
+            Release.ReleaseOrder.Place(heading) is { Stage: Release.ReleaseStage.Version, DevTime: null },
+            $"The public notes have the heading '## {heading}', which is not a version itself."));
+    }
+
+    // The private ones have every release there has been, alphas and betas too, newest first by the installer's
+    // own order of releases, and no dev build. Every section says something, and every version the public notes
+    // have a section for has one here. They are beside what a release carries, and in none.
+    [Fact]
+    public void The_private_notes_have_every_release_newest_first_each_saying_something_and_no_dev_build()
+    {
+        var path = Path.Combine(RepositoryRoot(), "release", "RELEASE-NOTES-PRIVATE.md");
+        var lines = File.ReadAllLines(path);
+        var sections = lines.Select((line, index) => (line, index)).Where(at => at.line.StartsWith("## ", StringComparison.Ordinal)).ToList();
+        var headings = sections.Select(at => at.line[3..]).ToList();
+
+        Assert.StartsWith("# Release notes, private", lines[0], StringComparison.Ordinal);
+        Assert.NotEmpty(headings);
+        Assert.All(headings, heading => Assert.True(
+            Release.ReleaseOrder.Place(heading) is { DevTime: null },
+            $"The private notes have the heading '## {heading}', which is not a version, an alpha, or a beta."));
+        Assert.Equal(headings.Count, headings.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(headings.OrderByDescending(heading => Release.ReleaseOrder.Place(heading)!.Value), headings);
+
+        for (var section = 0; section < sections.Count; section++)
+        {
+            var to = section + 1 < sections.Count ? sections[section + 1].index : lines.Length;
+            Assert.True(lines[(sections[section].index + 1)..to].Any(line => !string.IsNullOrWhiteSpace(line)), $"The private notes' section '{sections[section].line}' says nothing.");
+        }
+
+        var ofThePublicNotes = Read("RELEASE-NOTES.md").Split('\n').Where(line => line.StartsWith("## ", StringComparison.Ordinal) && line != "## @VERSION@").Select(line => line[3..]);
+        Assert.All(ofThePublicNotes, heading => Assert.Contains(heading, headings));
+
+        // It is not among the documents a release carries, which are all that is copied into one.
+        Assert.False(File.Exists(Path.Combine(Directory, "RELEASE-NOTES-PRIVATE.md")));
+        Assert.DoesNotContain("RELEASE-NOTES-PRIVATE.md", Names);
+    }
 }

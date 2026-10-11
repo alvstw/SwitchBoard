@@ -17,20 +17,25 @@ src/
 tests/                  laid out as src is: platform/, modules/<Module>/, executables/, executables-rootful/
                         and SwitchBoard.Integration.Tests at the top, for the whole
 dashboard/              the React dashboard. Not .NET
-tools/                  the code generator, and the file-based tools: the release tool, and those that try a part
+tools/                  the code generator, and the file-based tools: the checks, the release tool, and those
+                        that try a part
 release/                what a release carries besides the programs that are built. Nothing in it is applied
                         by building or testing
   documents/            the documents that ship in every release, which the release tool fills in
+  RELEASE-NOTES-PRIVATE.md  the private release notes: every release there has been. In no release
   macos/                launchd templates and the command's wrapper, which the installer fills in
 VERSION                 the version being worked on: one line, which the release tool reads and sets
-.github/workflows/      what GitHub runs: the checks for every push and pull request, and the release of a tag
+.github/workflows/      what GitHub runs when a person starts it: the checks, and a release or its rehearsal.
+                        Each only runs a script of tools/
 local/                  the private store: designs, decisions, records. Ignored by Git
 ```
 
 `release/` is everything a release carries that is not built from `src/` or `dashboard/`: the six documents
 `tools/release.cs` fills in and puts at the top of every build it makes, and the job definitions and the
 command's wrapper, which the installer carries and fills in on the Mac. It holds what is put into a release,
-and never a release: those are kept in `local/releases`.
+and never a release: those are kept in `local/releases`. It holds one file that no release carries, the private
+release notes, `release/RELEASE-NOTES-PRIVATE.md`: they are about releases, so they are kept with them, and only
+`release/documents` is copied into a release.
 
 ## An owner: the platform, or a module
 

@@ -323,12 +323,12 @@ web gateway are native code, and the daemon and the command carry the runtime in
 # mihomo binary, because a release is verified by using it: unzipped, installed into a sandbox by its own
 # installer, every program started and used against a real engine on test ports.
 dotnet run --file tools/release.cs -- bundle
-# An ad-hoc release of the tree as it is, named by its time of building and kept in local/releases/adhoc/, which
-# Git ignores. Only one that passes is kept. This is what is kept from a build made here.
+# A dev build of the tree as it is, named <version>-dev.<its time of building> and kept in local/releases/dev/,
+# which Git ignores. Only one that passes is kept.
 dotnet run --file tools/release.cs -- adhoc
-# The version's own release is the one GitHub builds from the version's tag. 'tag --write' builds the commit,
-# verifies it, and makes the tag; pushing the tag is the owner's, and is the go-ahead for the release.
-dotnet run --file tools/release.cs -- tag --write
+# The version's own release, in one word: the commit is built once, verified, kept in local/releases/, and
+# tagged, and the tag names the zip and its SHA-256. It pushes nothing, and a zip built here is never uploaded.
+dotnet run --file tools/release.cs -- release
 
 # From an administrator account, in a directory only that account can write, after comparing the zip's SHA-256:
 unzip switchboard-0.2.0-osx-arm64.zip
@@ -401,7 +401,7 @@ src/
   executables-rootful/  SwitchBoard.Installer                   what runs as root, apart from everything else
 dashboard/              the React dashboard; not .NET
 tests/                  laid out as src is; the tests of the whole at the top
-tools/                  SwitchBoard.CodeGen, release.cs and its verification, watch-check.cs, identity.cs
+tools/                  SwitchBoard.CodeGen, check.cs, release.cs and its verification, watch-check.cs, identity.cs
 release/macos/          launchd templates the installer fills in
 release/documents/      the documents that ship in every release
 VERSION                 the version being worked on, which the release tool reads and sets

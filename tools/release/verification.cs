@@ -25,8 +25,10 @@
 //      and the web gateway take neither for the daemon;
 //   9. has the installer upgrade to another release and go back, the engine untouched throughout;
 //  10. has the release stop its jobs, and then remove what it installed;
-//  11. with an earlier release: installs that release with its own installer, as a Mac that runs it has it, and
-//      has this release upgrade it, go back to it, and upgrade it again.
+//  11. with each earlier release it is given: installs that release with its own installer, as a Mac that runs
+//      it has it, and has this release upgrade it, go back to it, and upgrade it again. What is asked on the
+//      way goes by what the earlier release is: one that serves without TLS and keeps a store this release
+//      replaces, as 0.2.1 does, or one that serves over TLS and keeps the store this release keeps.
 //
 // The daemon and the web gateway are asked over TLS throughout, and an answer is taken only from the key of the
 // certificate the installer made for that program in the sandbox. What stands in for launchd hands a program no
@@ -48,6 +50,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
+using SwitchBoard.Installer.Release;
 using SwitchBoard.Transport;
 
 /// <summary>The verification of a release: every check, in order, on the zip it is given.</summary>
@@ -64,10 +67,10 @@ static class Verification
 
     /// <summary>
     /// Verifies the release in <paramref name="zip"/> against the engine in <paramref name="engineBinary"/>, the file
-    /// itself and no link to it, and, when <paramref name="earlierZip"/> is given, as an upgrade from that release.
+    /// itself and no link to it, and as an upgrade from each release in <paramref name="earlierZips"/>, in turn.
     /// Answers 0 when every check passed and 1 when one did not.
     /// </summary>
-    public static async Task<int> RunAsync(string zip, string engineBinary, string? earlierZip)
+    public static async Task<int> RunAsync(string zip, string engineBinary, IReadOnlyList<string> earlierZips)
     {
         const string InstalledPrefix = "/Library/Application Support/SwitchBoard";
         const string InstalledLogs = "/Library/Logs/SwitchBoard";
@@ -129,6 +132,15 @@ static class Verification
                 .Select(file => Path.GetRelativePath(folder, file))
                 .ToList();
             Check("nothing in it is, holds, or names the guide for whoever changes the code", naming.Count == 0, string.Join(", ", naming));
+
+            // Nor are the private release notes, which have every release there has been and are for whoever
+            // makes them: no file of a release has their name, and none begins as they begin.
+            var privately = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+                .Where(file => Path.GetFileName(file).Contains("RELEASE-NOTES-PRIVATE", StringComparison.OrdinalIgnoreCase)
+                    || File.ReadAllBytes(file).AsSpan().StartsWith("# Release notes, private"u8))
+                .Select(file => Path.GetRelativePath(folder, file))
+                .ToList();
+            Check("nothing in it is the private release notes, by its name or by how it begins", privately.Count == 0, string.Join(", ", privately));
 
             string[] programs = ["installer/switchboard-install", "daemon/SwitchBoard.Daemon", "cli/switchboard", "web/SwitchBoard.WebGateway"];
             Check("each of the four programs is one file that can be run, and came out runnable",
@@ -707,7 +719,9 @@ static class Verification
             // moment after it was asked for, so the installer's own wait may see the program from before the restart,
             // and the restarted program is checked here.
             Section("Upgrading to another release and going back");
-            var next = version + "-next";
+            // The name is one the installer's order of releases places above this one, whatever stage or build
+            // this one is: the next patch of its number. A name the order cannot place gets one it cannot either.
+            var next = ReleaseOrder.Numbered(version) is { } number ? $"{number.Major}.{number.Minor}.{number.Build + 1}" : version + "-next";
             var nextFolder = Path.Combine(work, "next", $"switchboard-{next}");
             CopyDirectory(folder, nextFolder);
             var manifest = File.ReadAllText(Path.Combine(nextFolder, "manifest.json"));
@@ -785,19 +799,21 @@ static class Verification
             // from its own zip, as it was handed over: its programs bind their own ports and answer without TLS. Then
             // this release's installer upgrades it, goes back to it, and upgrades it again. It has a sandbox, ports,
             // and an engine of its own; nothing is left of the installation above.
-            if (earlierZip is not null)
+            var turn = 1;
+            foreach (var earlierZip in earlierZips)
             {
                 Section("Upgrading from an earlier release, installed by its own installer");
-                var earlierFolder = Path.Combine(work, "earlier", Path.GetFileNameWithoutExtension(earlierZip));
-                var earlierUnzip = Capture("/usr/bin/unzip", "-q", Path.GetFullPath(earlierZip), "-d", Path.Combine(work, "earlier"));
+                turn++;
+                var earlierFolder = Path.Combine(work, $"earlier{turn}", Path.GetFileNameWithoutExtension(earlierZip));
+                var earlierUnzip = Capture("/usr/bin/unzip", "-q", Path.GetFullPath(earlierZip), "-d", Path.Combine(work, $"earlier{turn}"));
                 var earlierInstaller = Path.Combine(earlierFolder, "installer", "switchboard-install");
                 FromEarlier.Add(earlierInstaller);
                 var earlier = File.Exists(earlierInstaller) ? Capture(earlierInstaller, "--version").Output.Trim() : string.Empty;
                 FromEarlier.Add(earlier);
                 Check("the earlier release unpacks, and its installer names another version than this one", earlierUnzip.ExitCode == 0 && earlier.Length > 0 && earlier != version, $"'{earlier}'");
 
-                root = Path.Combine(work, "root2");
-                home = Path.Combine(work, "home2");
+                root = Path.Combine(work, $"root{turn}");
+                home = Path.Combine(work, $"home{turn}");
                 Directory.CreateDirectory(home);
                 (apiPort, webPort, engineUiPort, proxyPort, oldControllerPort) = (FreePort(), FreePort(), FreePort(), FreePort(), FreePort());
                 lastRead = null;
@@ -829,6 +845,15 @@ static class Verification
                 {
                     Attend();
                     await Task.Delay(100);
+                }
+
+                // What is asked of the earlier release goes by what it is, and not by its name. One whose installer
+                // made keys and certificates serves over TLS, keeps the store this release keeps, and is asked as
+                // this release is. One that made none is of the shape release 0.2.1 has, and is asked as below.
+                if (Directory.Exists(Sandboxed($"{InstalledPrefix}/identity")))
+                {
+                    await FromOneThatServesOverTls(version, installer, earlier, earlierInstaller, earlierStage.ExitCode == 0 && asTakenOver != asStaged, Last(earlierStage.Output), upgrading);
+                    continue;
                 }
 
                 Check($"release {earlier} is staged by its own installer and runs as it does on a Mac that has it: its daemon answers without TLS",
@@ -1327,6 +1352,100 @@ static class Verification
             }
 
             started.Clear();
+        }
+
+        // What a Mac that runs an earlier release of today's shape goes through: one that serves over TLS with keys
+        // its installer made, keeps the store this release keeps, and has today's routes. It was staged by its
+        // own installer, and its three jobs run. This release's installer upgrades it, goes back to it, and
+        // upgrades it again; the store is one and the same throughout, so what was issued and recorded before
+        // has to be there after each step.
+        async Task FromOneThatServesOverTls(string version, string installer, string earlier, string earlierInstaller, bool stagedAndTakenOver, string staging, string[] upgrading)
+        {
+            const string ofDaemon = "local.switchboard.daemon", ofWeb = "local.switchboard.web", ofEngine = "local.switchboard.engine";
+            var (plain, api, web) = ($"http://127.0.0.1:{apiPort}", $"https://127.0.0.1:{apiPort}", $"https://switchboard.localhost:{webPort}");
+            var (daemons, dashboards) = (Sandboxed($"{InstalledPrefix}/identity/daemon.crt"), Sandboxed($"{InstalledPrefix}/identity/dashboard.crt"));
+            var (cli, data) = (Sandboxed($"{InstalledPrefix}/current/cli/switchboard"), Sandboxed($"{InstalledPrefix}/data"));
+
+            bool OneStore() => File.Exists(Path.Combine(data, Store)) && !File.Exists(Path.Combine(data, FormerStore));
+            async Task<bool> Up() => await Eventually(async () => (await Get($"{api}/health")).IsSuccessStatusCode) && await Eventually(async () => (await Get(web)).IsSuccessStatusCode);
+            async Task<bool> Accepted(string url, string? bearer) => await Eventually(async () =>
+            {
+                using var answer = await Send(HttpMethod.Get, url, bearer);
+                return answer.StatusCode == HttpStatusCode.OK;
+            });
+
+            Check($"release {earlier} is staged by its own installer and runs as it does on a Mac that has it: its daemon answers over TLS, by the key made for it, and not without",
+                stagedAndTakenOver && running.Count == jobs.Length && await Up() && await GetsNoAnswer(http, $"{plain}/health")
+                && Held(ofDaemon).Count == 2 && Held(ofWeb).Count == 2,
+                $"{staging} | {Tail("daemon")}");
+
+            var before = Issue(cli, data, "from-before", "Observe", "Control", "Administer");
+            var chosen = await Json(HttpMethod.Put, $"{api}/v1/network/routing/proxy-groups/Exit/selection", before, """{"proxy":"REJECT"}""");
+            Check("a token is issued with its command and a change is made with it, in the store this release keeps too",
+                before is not null && chosen?.GetProperty("selected").GetString() == "REJECT" && OneStore(), string.Join(", ", Directory.GetFiles(data).Select(Path.GetFileName)));
+
+            using var engine = ToEngine(Job(ofEngine).Arguments[^1]);
+            var enginePid = running[ofEngine].Id;
+            var (daemonPid, webPid) = (running[ofDaemon].Id, running[ofWeb].Id);
+            var namedARuntime = NamesARuntime(Job(ofDaemon).Environment);
+            var (daemonsBefore, dashboardsBefore) = (PinAt(daemons), PinAt(dashboards));
+
+            var planned = Capture(installer, ["plan", .. upgrading]);
+            Check("this release's plan says what an upgrade does beyond its steps, speaks of no store to delete, and changes nothing",
+                planned.ExitCode == 0
+                && planned.Output.Contains($"'upgrade' to release {version} also makes the daemon's key and certificate again", StringComparison.Ordinal)
+                && !planned.Output.Contains("does not read the one an earlier release kept", StringComparison.Ordinal)
+                && daemonsBefore is not null && daemonsBefore.Equals(PinAt(daemons)) && (await Get($"{api}/health")).IsSuccessStatusCode, planned.Output);
+
+            var up = await AsLaunchdWould(installer, ["upgrade", .. upgrading]);
+            Check("the upgrade completes and says that the engine was not touched", up.ExitCode == 0 && up.Output.Contains($"The daemon and the web gateway run release {version}. The engine was not touched.", StringComparison.Ordinal), up.Output);
+            Check("the daemon and the web gateway were restarted, and the engine is the same process",
+                running[ofDaemon].Id != daemonPid && running[ofWeb].Id != webPid && running[ofEngine].Id == enginePid && !running[ofEngine].HasExited);
+            Check("what the earlier release was started with is kept, to go back to", Directory.Exists(Sandboxed($"{InstalledPrefix}/state/definitions/{earlier}")));
+            Check("the job definitions this release wrote name no .NET runtime, whatever the earlier release's named",
+                !NamesARuntime(Job(ofDaemon).Environment) && !NamesARuntime(Job(ofWeb).Environment));
+
+            var daemonsThen = PinAt(daemons);
+            Check("the daemon answers over TLS by a key made anew, and the dashboard's certificate is the one from before, so an account that trusts it has nothing to do",
+                await Up() && daemonsThen is not null && !daemonsThen.Equals(daemonsBefore) && dashboardsBefore is not null && dashboardsBefore.Equals(PinAt(dashboards)), Tail("daemon"));
+            Check("the store is the one the earlier release kept, brought up to date and not replaced: the token issued before is still accepted, through the web gateway too",
+                OneStore() && !up.Output.Contains("Deleted the store", StringComparison.Ordinal)
+                && await Accepted($"{api}/v1/network/engine", before) && await Accepted($"{web}/v1/network/engine", before), Tail("daemon"));
+            Check("the engine still uses what was chosen before the upgrade",
+                Parse(await engine.GetStringAsync("proxies")).GetProperty("proxies").GetProperty("Exit").GetProperty("now").GetString() == "REJECT");
+            var sound = Capture(installer, ["verify", .. upgrading]);
+            Check("this release's check finds the installation sound", sound.ExitCode == 0 && !sound.Output.Contains("FAILED", StringComparison.Ordinal), sound.Output);
+
+            (daemonPid, webPid) = (running[ofDaemon].Id, running[ofWeb].Id);
+            var back = await AsLaunchdWould(installer, ["rollback", .. upgrading]);
+            Check($"going back completes, and release {earlier} runs again from the job definitions it was started with",
+                back.ExitCode == 0 && back.Output.Contains($"The daemon and the web gateway now run release {earlier}. The engine was not touched.", StringComparison.Ordinal)
+                && NamesARuntime(Job(ofDaemon).Environment) == namedARuntime, back.Output);
+            Check("its programs answer again over TLS, the engine is the same process, and it reads the store it was upgraded with: the token issued before is accepted",
+                await Up() && running[ofDaemon].Id != daemonPid && running[ofWeb].Id != webPid && running[ofEngine].Id == enginePid && !running[ofEngine].HasExited
+                && OneStore() && await Accepted($"{api}/v1/network/engine", before), Tail("daemon"));
+            var itsOwnCheck = Capture(earlierInstaller, ["verify", .. upgrading]);
+            Check("the earlier release's own installer finds the installation sound", itsOwnCheck.ExitCode == 0 && !itsOwnCheck.Output.Contains("FAILED", StringComparison.Ordinal), itsOwnCheck.Output);
+
+            var again = await AsLaunchdWould(installer, ["upgrade", .. upgrading]);
+            Check("upgrading again completes, the daemon answers by a key made anew, and the token issued before is still accepted",
+                again.ExitCode == 0 && await Up() && PinAt(daemons) is { } madeAnew && !madeAnew.Equals(daemonsThen) && await Accepted($"{api}/v1/network/engine", before), again.Output);
+
+            var verdict = Capture(cli, "--data-dir", data, "platform", "audit", "verify");
+            var trail = await Json(HttpMethod.Get, $"{api}/v1/platform/audit?limit=50", before);
+            var recorded = trail?.GetProperty("entries").EnumerateArray().ToList() ?? [];
+            Check("its audit trail holds what the earlier release recorded, the token and the change, and verifies",
+                verdict.ExitCode == 0 && trail?.GetProperty("integrity") is { ValueKind: JsonValueKind.Object } found && found.GetProperty("intact").GetBoolean()
+                && recorded.Any(entry => entry.GetProperty("action").GetString() == "SelectProxy" && entry.GetProperty("requestedValue").GetString() == "REJECT")
+                && recorded.Any(entry => entry.GetProperty("action").GetString() == "IssueAccessToken"),
+                $"{verdict.Output} {string.Join(' ', recorded.Select(entry => entry.GetProperty("action").GetString()))}");
+
+            var stopped = await AsLaunchdWould(installer, ["uninstall", "--sandbox-root", root]);
+            StopAll();
+            var removed = Capture(installer, "uninstall", "--purge", "--sandbox-root", root);
+            var left = Directory.Exists(root) ? Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Where(file => Path.GetFileName(file) is not (".switchboard-rehearsal" or ".DS_Store")).ToList() : [];
+            Check("and this release stops and removes all of it, what was kept of the earlier release with it",
+                stopped.ExitCode == 0 && running.Count == 0 && removed.ExitCode == 0 && left.Count == 0, string.Join(", ", left.Take(5)));
         }
 
         // What a program said before it could log, which launchd would keep, and then the last of its own log.

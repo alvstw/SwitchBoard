@@ -114,18 +114,20 @@ How a change is made here, whatever the change is.
 - **Documents move with behaviour.** The release documents, this file, the guides, and the `local/` store
   change in the same piece of work as the code they describe. A record says what was verified, how, and what
   was not.
-- **Release notes are for the person who uses SwitchBoard**: a few plain lines on what is new for them, what
-  changed, and what they have to do. No internals; the other documents hold the detail. `guides/releases.md`.
-- **Before saying it is done**: the build has no warnings, every test passes, formatting is clean, generated
-  code is current, the dashboard's check passes, and, when a release would differ, a release builds and
-  verifies. Say which of these were run. `guides/commands.md` has the commands.
+- **Release notes are two.** The public ones ship, for the person who uses SwitchBoard: a few plain lines, no
+  internals, versions only. The private ones have every release, betas too, and never ship. `guides/releases.md`.
+- **The command line is concise.** What a word is called, its help, and what it prints say only what matters.
+- **Before saying it is done**: `dotnet run --file tools/check.cs` passes, which is the build with no warning,
+  every test, the formatting, the generated code, and the dashboard's check; and, when a release would
+  differ, a release builds and verifies. Say which of these were run. `guides/commands.md` has the commands.
 - **Report plainly.** Say what was done, what was verified and how, and what could not be. Something that needs
   root has not been tried until an administrator has run it.
 
 # Ground Rules
 - **Always confirm with the owner before releasing a new version.** Every time, and before the act: before a
-  version is named or tagged, or a release kept or handed over. Pushing a tag releases: the owner pushes it,
-  or says to release that version. A build made to check something is thrown away. `guides/releases.md`.
+  version is named or tagged, or a release kept or handed over. A version is released by the release tool, here
+  or on GitHub, when the owner says to release it. A build made to check is thrown away. `guides/releases.md`.
+- **The files of a GitHub release are built on GitHub's runner and nowhere else.** A zip built here is never uploaded.
 - **Commits.** Commit only when the owner asks. A commit is the owner's: no line of a commit or a tag names an
   assistant or a tool as author or co-author. One change in one commit, saying what changed and why in plain
   sentences. Lock files and generated code go with it. Never commit build output, `local/`, or a configuration file.
@@ -139,8 +141,7 @@ How a change is made here, whatever the change is.
 - Warnings are errors, in every project and configuration, and in the dashboard. Never switch one off: no
   `NoWarn`, no pragma, no suppression attribute, no inline lint exemption. Fix the cause.
 - Always use UTC.
-- Do not create `docs/`. Design and operations records live in the Git-ignored `./local/` store: read
-  `local/README.md` first, and keep the store current. `guides/` is for the guides this file indexes only.
+- Do not create `docs/`. Designs and records live in the Git-ignored `local/` store. `guides/` holds the guides only.
 
 # Domain-Driven Design
 - The domain model drives the design. Start a change in the owner's `Domain` project, in the language of

@@ -58,47 +58,175 @@ public sealed class EngineFingerprintTests
 
 public sealed class ReleaseOrderTests
 {
-    // SECURITY INVARIANT: an installation only moves forward. The same release may be installed again, a later
-    // one may follow, and what follows a dash names a build, not a place in the order.
-    [Theory]
-    [InlineData("1.0.0", "1.0.0")]
-    [InlineData("nightly", "nightly")]
-    [InlineData("1.0.0", "1.0.1")]
-    [InlineData("1.0.0", "1.1.0")]
-    [InlineData("1.9.0", "1.10.0")]
-    [InlineData("0.2.1", "0.3.0-check")]
-    [InlineData("0.3.0", "0.3.0-next")]
-    [InlineData("0.3.0-next", "0.3.0")]
-    public void A_release_that_is_the_same_or_not_older_may_follow(string installed, string offered)
+    /// <summary>
+    /// Releases as the order has them, lowest first. For one number: each alpha, then each beta, then the version
+    /// itself. A dev build stands just below what it is on the way to, and above everything below that. Numbers
+    /// come before all of it, and are numbers: 0.10.0 is above 0.9.0, and alpha.10 above alpha.2.
+    /// </summary>
+    private static readonly string[] LowestFirst =
+    [
+        "0.2.0",
+        "0.2.1",
+        "0.3.0-alpha.1",
+        "0.3.0-alpha.2",
+        "0.3.0-alpha.10",
+        "0.3.0-beta.1",
+        "0.3.0-beta.2-dev.20261012T004501Z",
+        "0.3.0-beta.2-dev.20261012T004502Z",
+        "0.3.0-beta.2",
+        "0.3.0-dev.20261011T000000Z",
+        "0.3.0",
+        "0.3.1-alpha.1-dev.20261101T120000Z",
+        "0.3.1-alpha.1",
+        "0.3.1",
+        "0.9.0",
+        "0.10.0-beta.1",
+        "0.10.0",
+        "1.0.0-dev.20270101T000000Z",
+        "1.0.0",
+    ];
+
+    public static TheoryData<string, string> EveryPair()
     {
-        Assert.Null(ReleaseOrder.Refusal(installed, offered));
+        var pairs = new TheoryData<string, string>();
+        for (var lower = 0; lower < LowestFirst.Length; lower++)
+        {
+            for (var higher = lower + 1; higher < LowestFirst.Length; higher++)
+            {
+                pairs.Add(LowestFirst[lower], LowestFirst[higher]);
+            }
+        }
+
+        return pairs;
     }
 
+    // SECURITY INVARIANT: an installation only moves forward. A release that stands lower in the order than the
+    // one installed is never installed over it, and that holds between the stages of one version as between
+    // versions: an alpha is older than a beta, a beta is older than the version it led to, and a dev build is
+    // older than what it was on the way to. Every pair of the order is tried, each way.
     [Theory]
-    [InlineData("1.0.1", "1.0.0")]
-    [InlineData("1.10.0", "1.9.0")]
-    [InlineData("2.0.0", "1.99.99")]
-    [InlineData("0.3.0-check", "0.2.1")]
-    [InlineData("1.0.0", "1.0")]
-    public void A_release_that_is_older_is_refused_with_the_way_back(string installed, string offered)
+    [MemberData(nameof(EveryPair))]
+    public void A_release_that_stands_higher_may_follow_and_one_that_stands_lower_is_refused_with_the_way_back(string lower, string higher)
     {
-        var refusal = ReleaseOrder.Refusal(installed, offered);
+        Assert.Null(ReleaseOrder.Refusal(installed: lower, offered: higher));
 
+        var refusal = ReleaseOrder.Refusal(installed: higher, offered: lower);
         Assert.NotNull(refusal);
-        Assert.Contains($"Release {offered} is older than release {installed}", refusal, StringComparison.Ordinal);
+        Assert.Contains($"Release {lower} is older than release {higher}, which is installed", refusal, StringComparison.Ordinal);
         Assert.Contains("use 'rollback'", refusal, StringComparison.Ordinal);
     }
 
-    // Two names that are not in an order: neither is installed over the other.
+    // The same release may be installed again, whatever its name is: that changes nothing in the order.
     [Theory]
-    [InlineData("1.0.0", "nightly")]
-    [InlineData("nightly", "1.0.0")]
-    [InlineData("1.0.0", "v2")]
-    [InlineData("1.0.0", "2")]
-    [InlineData("1.0.0", "1.0.0+rebuilt")]
-    public void A_name_that_cannot_be_compared_is_refused_and_never_taken_for_newer(string installed, string offered)
+    [InlineData("1.0.0")]
+    [InlineData("0.3.0-beta.1")]
+    [InlineData("0.3.0-alpha.2")]
+    [InlineData("0.3.0-beta.2-dev.20261012T004502Z")]
+    [InlineData("nightly")]
+    public void The_same_release_may_be_installed_again(string release)
     {
-        Assert.Contains("one of the two names is not a version", ReleaseOrder.Refusal(installed, offered), StringComparison.Ordinal);
+        Assert.Null(ReleaseOrder.Refusal(release, release));
+    }
+
+    // What the owner asked of the order: a beta is never installed over the release it led to, nor an alpha over
+    // a beta. Before the order knew of stages, 0.3.0-beta.1 and 0.3.0 were one place and either went over the other.
+    [Theory]
+    [InlineData("0.3.0", "0.3.0-beta.1")]
+    [InlineData("0.3.0", "0.3.0-beta.2")]
+    [InlineData("0.3.0", "0.3.0-alpha.1")]
+    [InlineData("0.3.0-beta.1", "0.3.0-alpha.9")]
+    [InlineData("0.3.0-beta.2", "0.3.0-beta.1")]
+    [InlineData("0.3.0-alpha.3", "0.3.0-alpha.2")]
+    public void A_stage_of_a_version_is_not_installed_over_what_came_after_it(string installed, string offered)
+    {
+        Assert.Contains($"Release {offered} is older than release {installed}", ReleaseOrder.Refusal(installed, offered), StringComparison.Ordinal);
+        Assert.Null(ReleaseOrder.Refusal(installed: offered, offered: installed));
+    }
+
+    // The way a Mac takes from the oldest release that can be upgraded to a version: each step forward goes,
+    // and each step back is refused.
+    [Theory]
+    [InlineData("0.2.1", "0.3.0-beta.1")]
+    [InlineData("0.3.0-beta.1", "0.3.0-beta.2")]
+    [InlineData("0.3.0-beta.2", "0.3.0")]
+    public void The_way_from_the_oldest_upgradable_release_to_a_version_goes_forward_and_never_back(string from, string to)
+    {
+        Assert.Null(ReleaseOrder.Refusal(installed: from, offered: to));
+        Assert.Contains($"Release {from} is older than release {to}", ReleaseOrder.Refusal(installed: to, offered: from), StringComparison.Ordinal);
+    }
+
+    // A dev build is on the way to a version, so it is installed over the release before that version, and
+    // that version's own release is installed over it. This is not semantic versioning's own precedence, which
+    // would put what follows "beta.2" above beta.2: here nothing may go backwards.
+    [Theory]
+    [InlineData("0.3.0-beta.1", "0.3.0-beta.2-dev.20261012T004502Z", "0.3.0-beta.2")]
+    [InlineData("0.3.0-beta.2", "0.3.0-dev.20261012T004502Z", "0.3.0")]
+    [InlineData("0.2.1", "0.3.0-alpha.1-dev.20261012T004502Z", "0.3.0-alpha.1")]
+    [InlineData("0.3.0", "0.3.1-dev.20261012T004502Z", "0.3.1")]
+    public void A_dev_build_goes_over_the_release_before_it_and_under_the_release_it_leads_to(string before, string dev, string leadsTo)
+    {
+        Assert.Null(ReleaseOrder.Refusal(installed: before, offered: dev));
+        Assert.Null(ReleaseOrder.Refusal(installed: dev, offered: leadsTo));
+        Assert.NotNull(ReleaseOrder.Refusal(installed: dev, offered: before));
+        Assert.NotNull(ReleaseOrder.Refusal(installed: leadsTo, offered: dev));
+    }
+
+    [Fact]
+    public void Two_dev_builds_of_one_version_are_ordered_by_their_time()
+    {
+        var (earlier, later) = ("0.3.0-dev.20261012T004502Z", "0.3.0-dev.20261012T004503Z");
+
+        Assert.Null(ReleaseOrder.Refusal(installed: earlier, offered: later));
+        Assert.Contains($"Release {earlier} is older than release {later}", ReleaseOrder.Refusal(installed: later, offered: earlier), StringComparison.Ordinal);
+
+        // By the day before the hour: a build of the last second of a year is before one of the next year's first.
+        Assert.Null(ReleaseOrder.Refusal(installed: "0.3.0-dev.20261231T235959Z", offered: "0.3.0-dev.20270101T000000Z"));
+    }
+
+    // Two names that are not in an order: neither is installed over the other. A name is in the order only in
+    // the forms a version and a dev build have, written the one way each is written.
+    [Theory]
+    [InlineData("nightly")]
+    [InlineData("v2")]
+    [InlineData("2")]
+    [InlineData("1.0")]
+    [InlineData("1.2.3.4")]
+    [InlineData("01.2.3")]
+    [InlineData("1.0.0+rebuilt")]
+    [InlineData("2.0.0-check")]
+    [InlineData("2.0.0-next")]
+    [InlineData("2.0.0-try")]
+    [InlineData("2.0.0-rc.1")]
+    [InlineData("2.0.0-beta")]
+    [InlineData("2.0.0-beta.0")]
+    [InlineData("2.0.0-beta.01")]
+    [InlineData("2.0.0-Beta.1")]
+    [InlineData("2.0.0-beta.1-alpha.1")]
+    [InlineData("2.0.0-adhoc.20261011T134502Z")]
+    [InlineData("2.0.0-dev")]
+    [InlineData("2.0.0-dev.2026")]
+    [InlineData("2.0.0-dev.20261012T004502Z-beta.1")]
+    [InlineData("2.0.0 ")]
+    [InlineData("")]
+    public void A_name_that_cannot_be_placed_is_refused_both_ways_and_never_taken_for_newer(string unplaced)
+    {
+        Assert.Contains("one of the two names is not a version", ReleaseOrder.Refusal(installed: "1.0.0", offered: unplaced), StringComparison.Ordinal);
+        Assert.Contains("one of the two names is not a version", ReleaseOrder.Refusal(installed: unplaced, offered: "1.0.0"), StringComparison.Ordinal);
+        Assert.Null(ReleaseOrder.Numbered(unplaced));
+        Assert.Null(ReleaseOrder.Place(unplaced));
+    }
+
+    // The number of a release is asked where only the number matters: whether an installation is of the oldest
+    // release that can be upgraded in place, or of a later one, whatever stage or build of it it is.
+    [Theory]
+    [InlineData("0.2.1", "0.2.1")]
+    [InlineData("0.3.0-beta.1", "0.3.0")]
+    [InlineData("0.3.0-alpha.12", "0.3.0")]
+    [InlineData("0.3.0-beta.2-dev.20261012T004502Z", "0.3.0")]
+    [InlineData("10.20.30", "10.20.30")]
+    public void The_number_of_a_release_is_its_three_numbers_whatever_follows_them(string release, string number)
+    {
+        Assert.Equal(Version.Parse(number), ReleaseOrder.Numbered(release));
     }
 }
 

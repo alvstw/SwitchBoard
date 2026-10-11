@@ -471,7 +471,9 @@ public sealed partial class CliTests
         Assert.Matches(@"As of\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}Z", output);
         var rows = output.Split(Environment.NewLine).Where(line => line.StartsWith("| ", StringComparison.Ordinal)).Skip(2).ToList();
         Assert.Equal(ProtectionFacts.All.Select(facts => facts.Name), rows.Select(row => row.Split('|')[1].Trim()));
-        Assert.All(rows, row => Assert.Contains(row.Split('|')[3].Trim(), new[] { "protected", "exposed", "not read", "-" }));
+        // Every way a reading can stand, "unverified" among them: on a version of macOS a source was not verified
+        // on, which is what a build runner's Mac may well run, a switch that reads the protecting way says so.
+        Assert.All(rows, row => Assert.Contains(row.Split('|')[3].Trim(), new[] { "protected", "exposed", "unverified", "not read", "-" }));
 
         // Reading posture is not a control action, and the command stores nothing for it.
         Assert.Empty((await store.RequestAsync(new GetRecentControlAudit(50))).Value.Entries);

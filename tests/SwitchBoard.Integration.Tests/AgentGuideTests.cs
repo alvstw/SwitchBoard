@@ -107,6 +107,10 @@ public sealed partial class AgentGuideTests
 
         Assert.Contains("**Always confirm with the owner before releasing a new version.**", Section("Ground Rules"), StringComparison.Ordinal);
         Assert.Contains("Commit only when the owner asks.", Section("Ground Rules"), StringComparison.Ordinal);
+        Assert.Contains("**The files of a GitHub release are built on GitHub's runner and nowhere else.**", Section("Ground Rules"), StringComparison.Ordinal);
+        Assert.Contains("**The command line is concise.**", Section("Every Change"), StringComparison.Ordinal);
+        Assert.Contains("**Release notes are two.**", Section("Every Change"), StringComparison.Ordinal);
+        Assert.Contains("**The `switchboard` command is concise.**", Guides["guides/user.md"], StringComparison.Ordinal);
         Assert.Contains("1. **Domain-driven design is the first-class design principle.**", principles, StringComparison.Ordinal);
         Assert.Contains("**Depend on a rootful process as little as possible.**", principles, StringComparison.Ordinal);
         Assert.Contains("good physical boundaries and good security boundaries", principles, StringComparison.Ordinal);

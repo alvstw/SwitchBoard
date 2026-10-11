@@ -253,6 +253,22 @@ public sealed class AuditTrailRetentionTests : IDisposable
         Assert.Contains($"{value} was given", refused.ToString(), StringComparison.Ordinal);
     }
 
+    // The same refusal on a machine that is slow at the wrong moment: whoever waits for the daemon to start is
+    // held up, so the daemon has refused, and let its host go, before the waiting begins. What comes back is
+    // still why it refused. Without the factory holding the daemon's start until it is waited for, this is
+    // "cannot access a disposed object", which is how these tests failed on a small machine and never here.
+    [Fact]
+    public void A_setting_outside_its_range_is_told_as_that_however_slow_the_one_that_waits_is()
+    {
+        using var slow = new DaemonFactory { HeldUpBeforeWaiting = TimeSpan.FromMilliseconds(300) };
+        slow.Settings["Platform:Retention:AuditDays"] = "0";
+
+        var refused = Assert.ThrowsAny<Exception>(() => slow.CreateClient());
+
+        Assert.Contains("Platform:Retention:AuditDays", refused.ToString(), StringComparison.Ordinal);
+        Assert.Contains("0 was given", refused.ToString(), StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("Platform:Retention:AuditDays", "30")]
     [InlineData("Platform:Retention:AuditDays", "3650")]

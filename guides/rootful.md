@@ -41,7 +41,9 @@ Read this when you touch a program that runs as root, the installer, `release/`,
   or stopped for being the engine. One of another account has to be named by the administrator.
 - Every deletion goes by descriptor and follows no link, and nothing of an account is deleted while a process
   of that account runs.
-- An installation only moves forward. No command installs a release older than the one installed, and
+- An installation only moves forward, in the order `ReleaseOrder` gives every release: numbers first, then
+  each alpha, each beta, and the version itself, with a dev build just below what it leads to. A beta is
+  older than the version it led to. No command installs a release older than the one installed, and
   `rollback` is the way back. It keeps the current release and the one before; the run that installs a new one
   deletes the others it made, after `plan` has shown them.
 - A store that is replaced is not brought up to date: the release that replaces it gives its own another

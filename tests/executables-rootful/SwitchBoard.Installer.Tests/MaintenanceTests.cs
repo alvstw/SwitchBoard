@@ -202,8 +202,10 @@ public sealed class MaintenanceTests : IDisposable
     // SECURITY INVARIANT: an installation only moves forward. An older release is one whose faults are known.
     [Theory]
     [InlineData("1.1.0", "1.0.0")]
-    [InlineData("1.1.0", "1.0.9-check")]
-    [InlineData("1.1.0-check", "1.0.0")]
+    [InlineData("1.1.0", "1.0.9-beta.1")]
+    [InlineData("1.1.0-dev.20261012T004502Z", "1.0.0")]
+    [InlineData("1.1.0", "1.1.0-beta.2")]
+    [InlineData("1.1.0-beta.1", "1.1.0-alpha.3")]
     [InlineData("2.0.0", "1.9.9")]
     public async Task An_upgrade_to_a_release_older_than_the_one_installed_is_refused_and_says_to_use_rollback(string installed, string offered)
     {
@@ -433,7 +435,8 @@ public sealed class MaintenanceTests : IDisposable
 
     [Theory]
     [InlineData(Layout.OldestUpgradable)]
-    [InlineData(Layout.OldestUpgradable + "-check")]
+    [InlineData(Layout.OldestUpgradable + "-dev.20261001T000000Z")]
+    [InlineData("0.3.0-beta.1")]
     [InlineData("0.3.0")]
     [InlineData("1.0.0")]
     public async Task An_installation_of_the_oldest_upgradable_release_or_a_later_one_is_upgraded(string installed)

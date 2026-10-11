@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using SwitchBoard.Machine.Domain.Posture;
 using SwitchBoard.Machine.Internal.Posture;
@@ -123,6 +124,54 @@ public sealed class DaemonFactory : WebApplicationFactory<Program>
         var client = CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
         return client;
+    }
+
+    /// <summary>
+    /// Holds up whoever waits for the daemon to start, for this long, before the waiting begins. It stands for
+    /// a machine that is slow at exactly the wrong moment, and is set by the one test that proves a refusal to
+    /// start is still told as it is then.
+    /// </summary>
+    public TimeSpan HeldUpBeforeWaiting { get; init; }
+
+    // The daemon's own code runs on a thread of its own, and when it refuses to start it lets its host go.
+    // Whoever made the factory waits for the start on another thread, and has to ask the host for something
+    // to begin waiting. Left to chance, a daemon that refuses quickly has let its host go before the waiting
+    // began, and what comes back is "cannot access a disposed object" and not why the daemon refused: it did
+    // so on a small, busy machine, and never on a fast one. So the daemon's start is held until the waiting
+    // has begun, and then let go: a refusal is always told as the daemon's own.
+    protected override IHost CreateHost(IHostBuilder builder)
+    {
+        var start = new HeldStart();
+        builder.ConfigureServices((_, services) =>
+        {
+            services.RemoveAll<IHostLifetime>();
+            services.AddSingleton<IHostLifetime>(start);
+        });
+
+        var host = builder.Build();
+        if (HeldUpBeforeWaiting > TimeSpan.Zero)
+        {
+            Thread.Sleep(HeldUpBeforeWaiting);
+        }
+
+        // Starting returns once the wait for the daemon's own start has been set up, and only then is the
+        // daemon let past the first thing its host does when it starts.
+        var started = host.StartAsync();
+        start.IsWaitedFor();
+        started.GetAwaiter().GetResult();
+        return host;
+    }
+
+    /// <summary>What a host asks before it starts anything, answered only once its start is waited for.</summary>
+    private sealed class HeldStart : IHostLifetime
+    {
+        private readonly TaskCompletionSource _waitedFor = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void IsWaitedFor() => _waitedFor.TrySetResult();
+
+        public Task WaitForStartAsync(CancellationToken cancellationToken) => _waitedFor.Task.WaitAsync(cancellationToken);
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)

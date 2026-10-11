@@ -1,0 +1,57 @@
+# Testing
+
+Read this when you write or change a test, a fixture, a stand-in, or a rehearsal.
+
+- **Tests at the level of the rule.** A domain rule is tested on the aggregate, a use case on its handler with
+  fakes, a boundary in the architecture tests, and a promise to the user in the release verification.
+- **Made-up data in real shapes.** A fixture never comes from anyone's machine, and it is written the way real
+  files are written, in more than one style. A fixture in only its author's style proves little: the first real
+  configuration this project met was refused for a layout that no fixture had.
+- **Rehearse in the state the real thing is in.** A trial that leaves out what is always there when it counts
+  proves the easy case. Every trial of staging ran with no engine running, though staging exists to adopt a
+  running one; the first trial beside a running engine stopped on a file the engine keeps locked.
+- xUnit. Handlers are tested as functions with fakes, in their owner's test project; the started bus, the
+  store, and the CLI are tested in `SwitchBoard.Integration.Tests`; API tests host the real daemon in memory
+  with a fake engine. Tests never touch a real engine. The installer is tested in its own sandbox mode with
+  scripted accounts, processes, and launchd.
+- No test of a program reads the Mac it runs on by accident: `DaemonFactory` takes every source of posture
+  out, as it takes out every probe, and a test names its own. A source is tested against fixture files in a
+  folder of the test's own and against answers the test writes in place of each system call.
+- A real source is asked by its own tests as the module asks it, and no other way: through the module's own
+  record of posture, so against the module's deadline, and taken with the version of macOS it was read on. A
+  call a test makes by itself is given up at that same deadline. A test never calls a real source's `Read`: one
+  that hung would hang the run, and a reading nobody took says nothing of whether it is verified.
+- What the Mac the tests run on says is that Mac's business, and a real source is held only to answering with
+  a reading of a kind its protection can have. One thing is not the Mac's business: a call that reads memory
+  by numbers written here. On a version it is verified on, such a call is held to having answered, and
+  something it read out of each structure is held to a second way of asking that does not go by those numbers.
+- A layout, a constant, or a release that nothing holds can be changed without a test failing. Change it and
+  see: a test that still passes holds nothing. A count the code under test keeps of itself is such a test.
+  Measure what the property is about: for what must be released, the process.
+- A check that needs what a Mac may not have, as a compiler and an SDK, or a version of macOS a source was
+  verified on, says so when it does not run. It is reported as skipped, with the reason, and never as passed.
+- What a source is held to on a version nobody verified is tried on the Mac the tests run on, by telling the
+  record that this Mac runs such a version: every real source is asked, and nothing it answers stands
+  protected.
+- Nothing the Mac the tests run on says goes into a fixture, a comment, or the words of a failure. Two lists
+  of names are compared, and the failure says that they differ, and not who was named.
+- The same holds for this Mac's own routes. `DaemonFactory` puts a made-up Mac where the source of the route
+  table, the lease, and the resolved router would be, and the test's own word where the engine's on its
+  tunnel would be; the composition the tests of the whole run on takes the real source out as well. The
+  reading of the kernel's table is tested over bytes a test builds a record at a time, among them tables the
+  kernel never hands over: cut short, with a record of no length, too long, or of another version or kind.
+  What the system's configuration hands over is answered by a test in its place, which also counts what it
+  handed over and got back. The rules are tested over readings a test makes up. One test asks the real
+  source, once, and holds it only to answering with a reading of the shape a reading has.
+- A test that moves a made-up clock waits for what it is testing to be waiting on that clock, and asks the
+  clock whether it is: `WatchedClock` is a `FakeTimeProvider` that knows which waits are on it. A wait that
+  begins after the clock was moved ends that much later, so a test that lets a moment of real time go by and
+  then moves the clock passes on an idle machine and fails on a busy one. No test of the routes sleeps to
+  let something happen: each waits for something the reader, the record, or the daemon does, and a limit on
+  that waiting is only there to end a test that would otherwise never end.
+- A test closes the pooled connections of its own store, and never every pool of the process: `StorePools`
+  does it by the store's file. Test classes run side by side, each with a store of its own, and a test that
+  closes them all closes another's under it, which then fails once in many runs and only on a busy machine.
+- What a check must never say is tried by taking away what it needs: a rule over values that were not told
+  has a test in which nothing was told, and it ends in "cannot be told" and never in "in order".
+- The dashboard's tests run on Node's own test runner; `npm run check` is its build gate.

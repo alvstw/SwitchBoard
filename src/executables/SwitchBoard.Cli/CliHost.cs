@@ -4,22 +4,26 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using SwitchBoard.Application;
-using SwitchBoard.Application.Contracts.Audit;
-using SwitchBoard.Domain.Shared.Audit;
-using SwitchBoard.Engine.Mihomo;
-using SwitchBoard.Persistence;
-using SwitchBoard.Persistence.Storage;
-using SwitchBoard.Shared.Results;
+using SwitchBoard.Composition;
+using SwitchBoard.Kernel.Results;
+using SwitchBoard.Output;
+using SwitchBoard.Platform.Abstractions.Storage;
+using SwitchBoard.Platform.Contracts.Audit;
 using Wolverine;
 
 namespace SwitchBoard.Cli;
 
-/// <summary>Composition root for one CLI invocation: the same application and bus the daemon runs, hosted briefly.</summary>
+/// <summary>Composition root for one CLI invocation: the same modules and bus the daemon runs, hosted briefly.</summary>
 internal static class CliHost
 {
     public const int Success = 0;
     public const int Refused = 2;
+
+    /// <summary>
+    /// What a command that checks something ends with when it could check and what it found does not hold: the
+    /// audit trail was walked, and does not verify. It is not a refusal, which would say nothing was found out.
+    /// </summary>
+    public const int DoesNotHold = 3;
 
     /// <summary>
     /// The CLI acts for whoever runs it; ownership of the data directory is what authorises them. When it is
@@ -41,31 +45,46 @@ internal static class CliHost
     /// Runs a command against a started bus with an up-to-date database. A failure the model defines becomes a
     /// message on the error stream and a non-zero exit code.
     /// </summary>
+    public static Task<int> RunAsync(
+        ParseResult parseResult,
+        Option<DirectoryInfo?> dataDirectory,
+        Func<IMessageBus, IServiceProvider, IOutput, CancellationToken, Task<UnitResult<Error>>> command,
+        CancellationToken cancellationToken) =>
+        RunAsync(
+            parseResult,
+            dataDirectory,
+            (bus, services, output, cancellation) => command(bus, services, output, cancellation).Map(() => Success),
+            cancellationToken);
+
+    /// <summary>
+    /// The same, for a command whose answer decides what it exits with: it showed what it found, and says with
+    /// its exit code whether that holds.
+    /// </summary>
     public static async Task<int> RunAsync(
         ParseResult parseResult,
         Option<DirectoryInfo?> dataDirectory,
-        Func<IMessageBus, IServiceProvider, TextWriter, CancellationToken, Task<UnitResult<Error>>> command,
+        Func<IMessageBus, IServiceProvider, IOutput, CancellationToken, Task<Result<int, Error>>> command,
         CancellationToken cancellationToken)
     {
-        var output = parseResult.InvocationConfiguration.Output;
-        var error = parseResult.InvocationConfiguration.Error;
+        var output = CliOutput.For(parseResult.InvocationConfiguration.Output);
+        var error = CliOutput.For(parseResult.InvocationConfiguration.Error);
 
         using var host = BuildHost(parseResult.GetValue(dataDirectory)?.FullName);
         await host.StartAsync(cancellationToken);
         try
         {
             await using var scope = host.Services.CreateAsyncScope();
-            await scope.ServiceProvider.GetRequiredService<DatabaseMigrator>().MigrateAsync(cancellationToken);
+            await scope.ServiceProvider.GetRequiredService<IDatabaseMigrator>().MigrateAsync(cancellationToken);
 
             var bus = scope.ServiceProvider.GetRequiredService<IMessageBus>();
             var result = await command(bus, scope.ServiceProvider, output, cancellationToken);
-            if (result.TryGetError(out var refusal))
+            if (!result.TryGetValue(out var exitCode, out var refusal))
             {
-                await error.WriteLineAsync(refusal.Message);
+                error.Error(refusal.Message);
                 return Refused;
             }
 
-            return Success;
+            return exitCode;
         }
         finally
         {
@@ -92,9 +111,7 @@ internal static class CliHost
         builder.Logging.ClearProviders();
 
         builder.Services.AddOptions<StorageOptions>().BindConfiguration(StorageOptions.SectionName);
-        builder.Services.AddSwitchBoardApplication();
-        builder.Services.AddSwitchBoardPersistence();
-        builder.Services.AddMihomoEngine();
+        builder.Services.AddSwitchBoard();
 
         return builder.Build();
     }

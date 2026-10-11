@@ -7,5 +7,24 @@
     <ProjectReference Include="../../src/executables/SwitchBoard.Cli/SwitchBoard.Cli.csproj" />
     <ProjectReference Include="../../src/executables/SwitchBoard.Daemon/SwitchBoard.Daemon.csproj" />
     <ProjectReference Include="../../tools/SwitchBoard.CodeGen/SwitchBoard.CodeGen.csproj" />
+    <ProjectReference Include="../../src/foundation/SwitchBoard.Output/SwitchBoard.Output.csproj" />
+    <ProjectReference Include="../../src/foundation/SwitchBoard.Transport/SwitchBoard.Transport.csproj" />
+    <ProjectReference Include="../../src/platform/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="../../src/composition/SwitchBoard.Composition/SwitchBoard.Composition.csproj" />
+    <ProjectReference Include="../../src/platform/SwitchBoard.Platform.Contracts/SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="../../src/platform/SwitchBoard.Platform.Abstractions/SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="../../src/platform/SwitchBoard.Platform.Internal/SwitchBoard.Platform.Internal.csproj" />
+    <ProjectReference Include="../../src/platform/SwitchBoard.Platform.Domain/SwitchBoard.Platform.Domain.csproj" />
+    <ProjectReference Include="../../src/platform/SwitchBoard.Platform.Application/SwitchBoard.Platform.Application.csproj" />
+    <ProjectReference Include="../../src/platform/SwitchBoard.Platform.Persistence/SwitchBoard.Platform.Persistence.csproj" />
+    <ProjectReference Include="../../src/modules/Network/SwitchBoard.Network.Contracts/SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="../../src/modules/Network/SwitchBoard.Network.Internal/SwitchBoard.Network.Internal.csproj" />
+    <ProjectReference Include="../../src/modules/Network/SwitchBoard.Network.Domain/SwitchBoard.Network.Domain.csproj" />
+    <ProjectReference Include="../../src/modules/Network/SwitchBoard.Network.Application/SwitchBoard.Network.Application.csproj" />
+    <ProjectReference Include="../../src/modules/Network/SwitchBoard.Network.Mihomo/SwitchBoard.Network.Mihomo.csproj" />
+    <ProjectReference Include="../../src/modules/Network/SwitchBoard.Network.Mihomo.WebUi/SwitchBoard.Network.Mihomo.WebUi.csproj" />
+    <ProjectReference Include="../../src/modules/Machine/SwitchBoard.Machine.Contracts/SwitchBoard.Machine.Contracts.csproj" />
+    <ProjectReference Include="../../src/modules/Machine/SwitchBoard.Machine.Internal/SwitchBoard.Machine.Internal.csproj" />
+    <ProjectReference Include="../../src/modules/Machine/SwitchBoard.Machine.Domain/SwitchBoard.Machine.Domain.csproj" />
   </ItemGroup>
 </Project>

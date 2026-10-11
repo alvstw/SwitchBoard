@@ -383,14 +383,6 @@
         "resolved": "8.6.5",
         "contentHash": "t+sUVrIwvo7UmsgHGgOG9F0GDZSRIm47u2ylH17Gvcv1q5hNEwgD5GoBlFyc0kh/pebmPyrAgvGsR/65ZBaXlg=="
       },
-      "Spectre.Console": {
-        "type": "Transitive",
-        "resolved": "0.55.0",
-        "contentHash": "2TVhUHFsDux0Z+y2Hv4bFsOMuON4SuotEEKkMparFkp5Rm259naaaEQrN4Sv6C1cbsiGKPjfkJDGgUp+hZPjTw==",
-        "dependencies": {
-          "Spectre.Console.Ansi": "0.55.0"
-        }
-      },
       "Spectre.Console.Ansi": {
         "type": "Transitive",
         "resolved": "0.55.0",
@@ -428,49 +420,197 @@
         "resolved": "10.0.0",
         "contentHash": "uaFRda9NjtbJRkdx311eXlAA3n2em7223c1A8d1VWyl+4FL9vkG7y2lpPfBU9HYdj/9KgdRNdn1vFK8ZYCYT/A=="
       },
-      "switchboard.application": {
+      "switchboard.composition": {
         "type": "Project",
         "dependencies": {
-          "SwitchBoard.Application.Contracts": "[1.0.0, )",
-          "SwitchBoard.Domain": "[1.0.0, )",
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Machine.Application": "[1.0.0, )",
+          "SwitchBoard.Machine.Contracts": "[1.0.0, )",
+          "SwitchBoard.Machine.Domain": "[1.0.0, )",
+          "SwitchBoard.Machine.Internal": "[1.0.0, )",
+          "SwitchBoard.Machine.MacOS": "[1.0.0, )",
+          "SwitchBoard.Network.Application": "[1.0.0, )",
+          "SwitchBoard.Network.Contracts": "[1.0.0, )",
+          "SwitchBoard.Network.Domain": "[1.0.0, )",
+          "SwitchBoard.Network.Internal": "[1.0.0, )",
+          "SwitchBoard.Network.MacOS": "[1.0.0, )",
+          "SwitchBoard.Network.Mihomo": "[1.0.0, )",
+          "SwitchBoard.Network.Persistence": "[1.0.0, )",
+          "SwitchBoard.Platform.Abstractions": "[1.0.0, )",
+          "SwitchBoard.Platform.Application": "[1.0.0, )",
+          "SwitchBoard.Platform.Contracts": "[1.0.0, )",
+          "SwitchBoard.Platform.Domain": "[1.0.0, )",
+          "SwitchBoard.Platform.Internal": "[1.0.0, )",
+          "SwitchBoard.Platform.Persistence": "[1.0.0, )",
           "WolverineFx": "[6.48.3, )"
         }
       },
-      "switchboard.application.contracts": {
+      "switchboard.kernel": {
         "type": "Project",
         "dependencies": {
-          "SwitchBoard.Domain.Shared": "[1.0.0, )"
+          "CSharpFunctionalExtensions": "[3.7.0, )"
         }
       },
-      "switchboard.domain": {
-        "type": "Project",
-        "dependencies": {
-          "SwitchBoard.Domain.Shared": "[1.0.0, )",
-          "SwitchBoard.Shared": "[1.0.0, )"
-        }
-      },
-      "switchboard.domain.shared": {
+      "switchboard.machine.abstractions": {
         "type": "Project"
       },
-      "switchboard.engine.mihomo": {
+      "switchboard.machine.application": {
+        "type": "Project",
+        "dependencies": {
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Machine.Abstractions": "[1.0.0, )",
+          "SwitchBoard.Machine.Contracts": "[1.0.0, )",
+          "SwitchBoard.Machine.Domain": "[1.0.0, )",
+          "SwitchBoard.Machine.Internal": "[1.0.0, )",
+          "WolverineFx": "[6.48.3, )"
+        }
+      },
+      "switchboard.machine.contracts": {
+        "type": "Project",
+        "dependencies": {
+          "SwitchBoard.Platform.Contracts": "[1.0.0, )"
+        }
+      },
+      "switchboard.machine.domain": {
+        "type": "Project",
+        "dependencies": {
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Machine.Contracts": "[1.0.0, )"
+        }
+      },
+      "switchboard.machine.internal": {
+        "type": "Project",
+        "dependencies": {
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Machine.Contracts": "[1.0.0, )",
+          "SwitchBoard.Machine.Domain": "[1.0.0, )"
+        }
+      },
+      "switchboard.machine.macos": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.Extensions.Options.ConfigurationExtensions": "[10.0.12, )",
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Machine.Contracts": "[1.0.0, )",
+          "SwitchBoard.Machine.Domain": "[1.0.0, )",
+          "SwitchBoard.Machine.Internal": "[1.0.0, )"
+        }
+      },
+      "switchboard.network.abstractions": {
+        "type": "Project"
+      },
+      "switchboard.network.application": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.Extensions.Options.ConfigurationExtensions": "[10.0.12, )",
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Network.Abstractions": "[1.0.0, )",
+          "SwitchBoard.Network.Contracts": "[1.0.0, )",
+          "SwitchBoard.Network.Domain": "[1.0.0, )",
+          "SwitchBoard.Network.Internal": "[1.0.0, )",
+          "SwitchBoard.Platform.Abstractions": "[1.0.0, )",
+          "SwitchBoard.Platform.Contracts": "[1.0.0, )",
+          "WolverineFx": "[6.48.3, )"
+        }
+      },
+      "switchboard.network.contracts": {
+        "type": "Project",
+        "dependencies": {
+          "SwitchBoard.Platform.Contracts": "[1.0.0, )"
+        }
+      },
+      "switchboard.network.domain": {
+        "type": "Project",
+        "dependencies": {
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Network.Contracts": "[1.0.0, )"
+        }
+      },
+      "switchboard.network.internal": {
+        "type": "Project",
+        "dependencies": {
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Network.Contracts": "[1.0.0, )",
+          "SwitchBoard.Network.Domain": "[1.0.0, )"
+        }
+      },
+      "switchboard.network.macos": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.Extensions.Options.ConfigurationExtensions": "[10.0.12, )",
+          "SwitchBoard.Network.Contracts": "[1.0.0, )",
+          "SwitchBoard.Network.Domain": "[1.0.0, )",
+          "SwitchBoard.Network.Internal": "[1.0.0, )"
+        }
+      },
+      "switchboard.network.mihomo": {
         "type": "Project",
         "dependencies": {
           "Microsoft.Extensions.Http": "[10.0.12, )",
           "Microsoft.Extensions.Options.ConfigurationExtensions": "[10.0.12, )",
-          "SwitchBoard.Domain": "[1.0.0, )"
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Network.Contracts": "[1.0.0, )",
+          "SwitchBoard.Network.Domain": "[1.0.0, )",
+          "SwitchBoard.Network.Internal": "[1.0.0, )"
         }
       },
-      "switchboard.persistence": {
+      "switchboard.network.persistence": {
         "type": "Project",
         "dependencies": {
           "Microsoft.EntityFrameworkCore.Sqlite": "[10.0.12, )",
-          "SwitchBoard.Domain": "[1.0.0, )"
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Network.Contracts": "[1.0.0, )",
+          "SwitchBoard.Network.Domain": "[1.0.0, )",
+          "SwitchBoard.Network.Internal": "[1.0.0, )",
+          "SwitchBoard.Platform.Abstractions": "[1.0.0, )"
         }
       },
-      "switchboard.shared": {
+      "switchboard.platform.abstractions": {
         "type": "Project",
         "dependencies": {
-          "CSharpFunctionalExtensions": "[3.7.0, )"
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Platform.Contracts": "[1.0.0, )",
+          "WolverineFx": "[6.48.3, )"
+        }
+      },
+      "switchboard.platform.application": {
+        "type": "Project",
+        "dependencies": {
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Platform.Abstractions": "[1.0.0, )",
+          "SwitchBoard.Platform.Contracts": "[1.0.0, )",
+          "SwitchBoard.Platform.Domain": "[1.0.0, )",
+          "SwitchBoard.Platform.Internal": "[1.0.0, )",
+          "WolverineFx": "[6.48.3, )"
+        }
+      },
+      "switchboard.platform.contracts": {
+        "type": "Project"
+      },
+      "switchboard.platform.domain": {
+        "type": "Project",
+        "dependencies": {
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Platform.Contracts": "[1.0.0, )"
+        }
+      },
+      "switchboard.platform.internal": {
+        "type": "Project",
+        "dependencies": {
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Platform.Contracts": "[1.0.0, )",
+          "SwitchBoard.Platform.Domain": "[1.0.0, )"
+        }
+      },
+      "switchboard.platform.persistence": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.EntityFrameworkCore.Sqlite": "[10.0.12, )",
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Platform.Abstractions": "[1.0.0, )",
+          "SwitchBoard.Platform.Contracts": "[1.0.0, )",
+          "SwitchBoard.Platform.Domain": "[1.0.0, )",
+          "SwitchBoard.Platform.Internal": "[1.0.0, )"
         }
       },
       "CSharpFunctionalExtensions": {
@@ -555,6 +695,15 @@
           "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.12",
           "Microsoft.Extensions.Options": "10.0.12",
           "Microsoft.Extensions.Primitives": "10.0.12"
+        }
+      },
+      "Spectre.Console": {
+        "type": "CentralTransitive",
+        "requested": "[0.57.2, )",
+        "resolved": "0.55.0",
+        "contentHash": "2TVhUHFsDux0Z+y2Hv4bFsOMuON4SuotEEKkMparFkp5Rm259naaaEQrN4Sv6C1cbsiGKPjfkJDGgUp+hZPjTw==",
+        "dependencies": {
+          "Spectre.Console.Ansi": "0.55.0"
         }
       },
       "WolverineFx": {

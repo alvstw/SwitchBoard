@@ -1,0 +1,44 @@
+#!/bin/sh
+# Operator entry point for an installed SwitchBoard.
+#
+# The CLI administers access tokens, so it runs as the service account that owns the data directory. Only an
+# administrator can do that: sudo asks for the administrator's own password, and the audit trail records who
+# invoked it.
+#
+# SECURITY INVARIANT: every run asks again. With -k, sudo neither uses nor renews the ticket it keeps for a few
+# minutes after a password, so nothing else that runs in this terminal in that time can issue itself a token.
+#
+# Words between @ signs are filled in by the installer.
+set -eu
+
+PREFIX="@PREFIX@"
+
+# SECURITY INVARIANT: the command starts in a directory that only root can write, whatever directory it was
+# typed in. A program looks for some of what it loads in the directory it was started in, and sudo keeps that
+# directory: started in one that another account can write, it could be handed that account's code to run as
+# the service's account, or as the person whose own trust settings the three words below change. No word that
+# goes through sudo takes a path of the caller's, and the three below take none that is not a full path.
+cd /
+
+# SECURITY INVARIANT: the three words about the dashboard's certificate are for the account of whoever types
+# them. Whether an account trusts that certificate is the account's own, so for exactly these three the
+# command runs as that person and never through sudo: no administrator is asked, and neither root nor the
+# service's account touches anybody's trust settings. It is told where the certificate is and on which port
+# the dashboard is served, and nothing of the store or of the engine. Every other word, and these three
+# written in any other order, goes the way below it.
+if [ "$#" -ge 3 ] && [ "$1" = "platform" ] && [ "$2" = "dashboard" ]; then
+  case "$3" in
+    show|trust|untrust)
+      export DOTNET_EnableDiagnostics=0
+      export SWITCHBOARD_DASHBOARD_CERTIFICATE="$PREFIX/identity/dashboard.crt"
+      export Web__Port="@WEB_PORT@"
+      exec "$PREFIX/current/cli/switchboard" "$@"
+      ;;
+  esac
+fi
+
+exec /usr/bin/sudo -k -u @SERVICE_ACCOUNT@ \
+  DOTNET_EnableDiagnostics=0 \
+  Storage__DataDirectory="$PREFIX/data" \
+  Mihomo__Controller="unix:$PREFIX/run/engine/mihomo.sock" \
+  "$PREFIX/current/cli/switchboard" "$@"

@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The SwitchBoard web gateway: what a browser talks to. It serves the dashboard's files and passes API calls on
+  to the daemon. A system job so that it starts at boot whichever account logs in, but it runs as an account of
+  its own that is neither root, nor a person, nor the daemon's: it can read the dashboard's files and reach the
+  daemon's loopback port, and nothing else. It listens on loopback only.
+
+  launchd holds its port. The two sockets under Sockets are made by launchd when the job is loaded and handed
+  to the web gateway, which listens on them and never binds a port for itself. SECURITY INVARIANT: each is on a
+  loopback address that is written here and is no setting's to change, 127.0.0.1 and ::1, and there is no other.
+
+  It serves over TLS with a key and a certificate of its own, made by the installer on this Mac, and not with
+  the daemon's: its key's directory is entered only by its own account's group. Of the daemon it is given the
+  certificate alone, which anyone may read, so that it accepts the daemon by its key and by nothing else.
+
+  Words between @ signs are filled in by the installer.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>@LABEL_PREFIX@.web</string>
+	<key>UserName</key>
+	<string>@WEB_ACCOUNT@</string>
+	<key>GroupName</key>
+	<string>@WEB_ACCOUNT@</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@PREFIX@/current/web/SwitchBoard.WebGateway</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@PREFIX@/current/web</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>ASPNETCORE_ENVIRONMENT</key>
+		<string>Production</string>
+		<key>DOTNET_ENVIRONMENT</key>
+		<string>Production</string>
+		<key>DOTNET_EnableDiagnostics</key>
+		<string>0</string>
+		<key>Web__Port</key>
+		<string>@WEB_PORT@</string>
+		<key>Web__DaemonPort</key>
+		<string>@API_PORT@</string>
+		<key>Web__DashboardDirectory</key>
+		<string>@PREFIX@/current/dashboard</string>
+		<key>Web__DaemonCertificate</key>
+		<string>@PREFIX@/identity/daemon.crt</string>
+		<key>Web__LogDirectory</key>
+		<string>@LOG_DIRECTORY@/web</string>
+		<key>Transport__Certificate</key>
+		<string>@PREFIX@/identity/dashboard.crt</string>
+		<key>Transport__Key</key>
+		<string>@PREFIX@/identity/web/dashboard.key</string>
+		<key>Transport__KeyScratch</key>
+		<string>@PREFIX@/run/web/scratch</string>
+	</dict>
+	<key>Sockets</key>
+	<dict>
+		<key>Dashboard</key>
+		<array>
+			<dict>
+				<key>SockType</key>
+				<string>stream</string>
+				<key>SockProtocol</key>
+				<string>TCP</string>
+				<key>SockFamily</key>
+				<string>IPv4</string>
+				<key>SockNodeName</key>
+				<string>127.0.0.1</string>
+				<key>SockServiceName</key>
+				<integer>@WEB_PORT@</integer>
+			</dict>
+			<dict>
+				<key>SockType</key>
+				<string>stream</string>
+				<key>SockProtocol</key>
+				<string>TCP</string>
+				<key>SockFamily</key>
+				<string>IPv6</string>
+				<key>SockNodeName</key>
+				<string>::1</string>
+				<key>SockServiceName</key>
+				<integer>@WEB_PORT@</integer>
+			</dict>
+		</array>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>StandardOutPath</key>
+	<string>@LOG_DIRECTORY@/web.log</string>
+	<key>StandardErrorPath</key>
+	<string>@LOG_DIRECTORY@/web.log</string>
+</dict>
+</plist>

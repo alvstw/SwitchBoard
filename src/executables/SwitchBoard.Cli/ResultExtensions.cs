@@ -1,5 +1,5 @@
 using CSharpFunctionalExtensions;
-using SwitchBoard.Shared.Results;
+using SwitchBoard.Kernel.Results;
 
 namespace SwitchBoard.Cli;
 

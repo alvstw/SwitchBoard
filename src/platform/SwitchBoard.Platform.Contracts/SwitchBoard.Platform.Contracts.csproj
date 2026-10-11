@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The platform's values: access and audit messages and what they answer, permissions, and the kinds
+    of request. Values only: no port, no package.
+  -->
+</Project>

@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The platform's ports: what every module's handlers and every program are handed.
+  -->
+  <ItemGroup>
+    <PackageReference Include="WolverineFx" />
+    <ProjectReference Include="../SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="../SwitchBoard.Platform.Contracts/SwitchBoard.Platform.Contracts.csproj" />
+  </ItemGroup>
+</Project>

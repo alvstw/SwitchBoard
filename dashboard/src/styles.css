@@ -1,98 +1,133 @@
+/* The dashboard's look: temperate. Words in the system's sans, data in its monospaced face, so no font file is
+   shipped. Colour is kept for two jobs: a status, and a mark drawn from data.
+
+   Everything here builds to one stylesheet served from the dashboard's own origin. The web gateway's content
+   security policy allows no inline style, so nothing in the app writes a style element or a style attribute. */
+
+@import "tailwindcss";
+
+/* The tokens. Each colour is written once, as light-dark(light, dark): the page follows the system's
+   appearance unless a theme is chosen, and a chosen theme only switches color-scheme.
+
+   theme.test.ts reads this block and measures every status colour against every surface, in both themes:
+   text at 4.5 to 1 or better, a mark at 3 to 1 or better. Change a value here and that test decides. */
 :root {
   color-scheme: light dark;
-  --ink: light-dark(#1b1f24, #e6e8eb);
-  --muted: light-dark(#5b6470, #9aa3ad);
-  --line: light-dark(#d9dde2, #333a42);
-  --surface: light-dark(#ffffff, #1c2026);
-  --page: light-dark(#f4f5f7, #121418);
-  --accent: light-dark(#0b5cad, #6ab0f3);
-  --warn-ink: light-dark(#7a4b00, #f0c674);
-  --warn-surface: light-dark(#fff4d6, #3a2f12);
-  --fail-ink: light-dark(#9b1c1c, #f19a9a);
-  font: 15px/1.45 system-ui, sans-serif;
+
+  --page: light-dark(#f4f4f1, #0b0d0e);
+  --surface: light-dark(#fcfcfb, #121516);
+  --raised: light-dark(#efeeea, #191d1f);
+  --line: light-dark(#e1e0d9, #252a2d);
+  --line-2: light-dark(#c3c2b7, #383f43);
+
+  --ink: light-dark(#0b0b0b, #e8ebea);
+  --ink-2: light-dark(#52514e, #adb5b3);
+  --muted: light-dark(#6b6a65, #7c8683);
+  --accent: light-dark(#0b5cad, #6cb6ff);
+
+  /* A status's shape is drawn in the first of each pair, and words about it are written in the second. */
+  --good: light-dark(#0b8f0b, #0ca30c);
+  --good-ink: light-dark(#0b7a0b, #0ca30c);
+  --warn: light-dark(#b87503, #fab219);
+  --warn-ink: light-dark(#8a5a00, #fab219);
+  --crit: light-dark(#d03b3b, #d03b3b);
+  --crit-ink: light-dark(#b92d2d, #ef6b65);
+
+  --warn-wash: light-dark(#fff4d6, #2a2210);
+  --crit-wash: light-dark(#fde8e8, #2b1414);
 }
 
-body {
-  margin: 0;
-  background: var(--page);
-  color: var(--ink);
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
+
+@theme inline {
+  --color-*: initial;
+  --color-page: var(--page);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-line-2: var(--line-2);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-good: var(--good);
+  --color-good-ink: var(--good-ink);
+  --color-warn: var(--warn);
+  --color-warn-ink: var(--warn-ink);
+  --color-crit: var(--crit);
+  --color-crit-ink: var(--crit-ink);
+  --color-warn-wash: var(--warn-wash);
+  --color-crit-wash: var(--crit-wash);
+
+  --font-sans: system-ui, -apple-system, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+
+  --text-2xs: 10.5px;
+  --text-2xs--line-height: 1.3;
+  --text-xs: 11.5px;
+  --text-xs--line-height: 1.45;
+  --text-sm: 12px;
+  --text-sm--line-height: 1.5;
+  --text-base: 13px;
+  --text-base--line-height: 1.45;
+  --text-md: 14px;
+  --text-md--line-height: 1.35;
+
+  --radius-xs: 2px;
+  --radius-sm: 3px;
+  --radius-md: 4px;
+  --radius-lg: 6px;
+
+  --breakpoint-sm: 40rem;
+  --breakpoint-md: 56rem;
+  --breakpoint-lg: 72rem;
+  --breakpoint-xl: 88rem;
 }
 
-.bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.6rem 1.25rem;
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    background: var(--page);
+    color: var(--ink);
+    font: 13px/1.45 var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* One ring for everything that takes the keyboard, and only when the keyboard is what moved it there. */
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+    border-radius: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+
+  button:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  /* The field for a number keeps its digits and loses the stepper, which is too small to aim at. */
+  input[type="number"] {
+    appearance: textfield;
+  }
 }
 
-h1 { font-size: 1.15rem; margin: 0; }
-h2 { font-size: 1rem; margin: 0 0 0.6rem; }
-h3 { font-size: 0.95rem; margin: 0 0 0.4rem; }
-
-main {
-  display: grid;
-  gap: 1rem;
-  max-width: 62rem;
-  margin: 1rem auto;
-  padding: 0 1rem;
+/* Motion carries no meaning here, so there is almost none; what there is stops for whoever asked it to. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }
-
-section {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 1rem 1.25rem;
-}
-
-dl {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.25rem 1.25rem;
-  margin: 0;
-}
-
-dt { color: var(--muted); }
-dd { margin: 0; overflow-wrap: anywhere; }
-
-button, input {
-  font: inherit;
-  color: inherit;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  padding: 0.3rem 0.7rem;
-}
-
-button { cursor: pointer; }
-button:disabled { cursor: default; opacity: 0.6; }
-button.quiet { border-color: transparent; color: var(--accent); font-size: 0.9rem; }
-input[type='number'] { width: 4.5rem; }
-
-.group + .group { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--line); }
-.kind { color: var(--muted); font-weight: normal; font-size: 0.85rem; }
-.members { display: flex; flex-wrap: wrap; gap: 0.4rem; list-style: none; margin: 0; padding: 0; }
-.member.selected { border-color: var(--accent); color: var(--accent); font-weight: 600; opacity: 1; }
-.confirm { margin: 0.6rem 0 0; }
-
-.hint { color: var(--muted); margin: 0.4rem 0; }
-.failure { color: var(--fail-ink); margin: 0 0 0.6rem; }
-.warning {
-  color: var(--warn-ink);
-  background: var(--warn-surface);
-  border-radius: 6px;
-  padding: 0.5rem 0.75rem;
-  margin: 0 0 0.75rem;
-}
-
-.secret { user-select: all; overflow-wrap: anywhere; }
-
-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
-th, td { text-align: left; padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { color: var(--muted); font-weight: normal; }
-tr.refused td { color: var(--fail-ink); }
-
-.gate { max-width: 26rem; margin-top: 12vh; }
-.gate form { display: grid; gap: 0.5rem; margin: 1rem 0; }
-.gate input { padding: 0.5rem 0.7rem; }

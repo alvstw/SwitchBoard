@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>SwitchBoard.Transport</RootNamespace>
+    <!--
+      What the programs share about how they reach each other: the identities the installer makes, what a
+      certificate of SwitchBoard's may be, the binding of a client to the daemon's key, and the sockets launchd
+      holds. Used by the installer, which runs as root, so it depends on nothing: no package, not even one
+      that only takes part in the build, and no other project. DependencyTreeTests holds it to that. It is
+      compiled natively with the programs that are, and they are what checks it for that.
+    -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+</Project>

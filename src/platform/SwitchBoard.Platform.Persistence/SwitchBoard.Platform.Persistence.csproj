@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <ProjectReference Include="../SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="../SwitchBoard.Platform.Contracts/SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="../SwitchBoard.Platform.Abstractions/SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="../SwitchBoard.Platform.Internal/SwitchBoard.Platform.Internal.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="../SwitchBoard.Platform.Domain/SwitchBoard.Platform.Domain.csproj" PrivateAssets="compile" />
+  </ItemGroup>
+</Project>

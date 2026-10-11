@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The SwitchBoard daemon. A system job so that it starts at boot whichever account logs in, but it runs as the
+  dedicated service account, never as root and never as a person's account. It listens on loopback only.
+
+  launchd holds its port. The two sockets under Sockets are made by launchd when the job is loaded and handed
+  to the daemon, which listens on them and never binds a port for itself: while the job is loaded nothing else
+  can take the port, whatever the daemon is doing. SECURITY INVARIANT: each is on a loopback address that is
+  written here and is no setting's to change, 127.0.0.1 and ::1, and there is no other.
+
+  It serves over TLS with a key and a certificate that the installer made on this Mac. The key's directory is
+  entered only by the service account's group. The directory named scratch is the service account's alone:
+  this Mac keeps a served key in a store of its own while a program runs, and the daemon has it kept there.
+
+  the engine UI gateway is allowed here, which only means it can be opened: it listens for nobody until someone
+  with the Administer permission opens it through the API, and it closes again by itself.
+
+  Words between @ signs are filled in by the installer.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>@LABEL_PREFIX@.daemon</string>
+	<key>UserName</key>
+	<string>@SERVICE_ACCOUNT@</string>
+	<key>GroupName</key>
+	<string>@SERVICE_ACCOUNT@</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@PREFIX@/current/daemon/SwitchBoard.Daemon</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@PREFIX@/current/daemon</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>ASPNETCORE_ENVIRONMENT</key>
+		<string>Production</string>
+		<key>DOTNET_ENVIRONMENT</key>
+		<string>Production</string>
+		<key>DOTNET_EnableDiagnostics</key>
+		<string>0</string>
+		<key>App__Port</key>
+		<string>@API_PORT@</string>
+		<key>App__LogDirectory</key>
+		<string>@LOG_DIRECTORY@/daemon</string>
+		<key>Transport__Certificate</key>
+		<string>@PREFIX@/identity/daemon.crt</string>
+		<key>Transport__Key</key>
+		<string>@PREFIX@/identity/daemon/daemon.key</string>
+		<key>Transport__KeyScratch</key>
+		<string>@PREFIX@/run/daemon/scratch</string>
+		<key>Storage__DataDirectory</key>
+		<string>@PREFIX@/data</string>
+		<key>Mihomo__Controller</key>
+		<string>unix:@PREFIX@/run/engine/mihomo.sock</string>
+		<key>Mihomo__WatchedTcpControllers__0</key>
+		<string>http://127.0.0.1:@FORMER_CONTROLLER_PORT@</string>
+		<key>EngineUi__Enabled</key>
+		<string>true</string>
+		<key>EngineUi__Port</key>
+		<string>@ENGINE_UI_PORT@</string>
+	</dict>
+	<key>Sockets</key>
+	<dict>
+		<key>Api</key>
+		<array>
+			<dict>
+				<key>SockType</key>
+				<string>stream</string>
+				<key>SockProtocol</key>
+				<string>TCP</string>
+				<key>SockFamily</key>
+				<string>IPv4</string>
+				<key>SockNodeName</key>
+				<string>127.0.0.1</string>
+				<key>SockServiceName</key>
+				<integer>@API_PORT@</integer>
+			</dict>
+			<dict>
+				<key>SockType</key>
+				<string>stream</string>
+				<key>SockProtocol</key>
+				<string>TCP</string>
+				<key>SockFamily</key>
+				<string>IPv6</string>
+				<key>SockNodeName</key>
+				<string>::1</string>
+				<key>SockServiceName</key>
+				<integer>@API_PORT@</integer>
+			</dict>
+		</array>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>StandardOutPath</key>
+	<string>@LOG_DIRECTORY@/daemon.log</string>
+	<key>StandardErrorPath</key>
+	<string>@LOG_DIRECTORY@/daemon.log</string>
+</dict>
+</plist>

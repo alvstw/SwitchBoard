@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>switchboard-install</AssemblyName>
+    <RootNamespace>SwitchBoard.Installer</RootNamespace>
+    <!-- Declares a program that runs as root. Its dependency tree is its own; see Directory.Packages.props here. -->
+    <RunsAsRoot>true</RunsAsRoot>
+    <RuntimeIdentifiers>osx-arm64;osx-x64</RuntimeIdentifiers>
+    <!--
+      A release publishes it as native code, with the part of .NET it uses compiled into its own file. The one
+      program that runs as root then loads no runtime from anywhere, takes no startup hook, and needs nothing
+      on the Mac to start. Its lock file gains the compiler's own packages; DependencyTreeTests names them.
+      Building and testing run it the ordinary way, so the release verification, which tools/release.cs
+      includes, tries every one of its commands again on the file a release ships, with no .NET runtime to be
+      found.
+    -->
+    <PublishAot>true</PublishAot>
+    <!-- For the one system call the installer makes directly: an atomic rename. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Installer.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <!--
+      The installer is the one tool that runs as root, so it depends on nothing of SwitchBoard's runtime and on
+      as little else as possible: the base class library, the command-line parser, and the two libraries of the
+      foundation, which themselves depend on nothing. The output library is what every program writes through.
+      The transport library is what the installer and the programs it installs have to agree on: what a
+      certificate of SwitchBoard's may be, how one is made, how a client binds to a key, and the names a job
+      declares its sockets under.
+    -->
+    <PackageReference Include="System.CommandLine" />
+    <ProjectReference Include="../../foundation/SwitchBoard.Output/SwitchBoard.Output.csproj" />
+    <ProjectReference Include="../../foundation/SwitchBoard.Transport/SwitchBoard.Transport.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../../release/macos/local.switchboard.engine.plist" LogicalName="engine.plist" />
+    <EmbeddedResource Include="../../../release/macos/local.switchboard.daemon.plist" LogicalName="daemon.plist" />
+    <EmbeddedResource Include="../../../release/macos/local.switchboard.web.plist" LogicalName="web.plist" />
+    <EmbeddedResource Include="../../../release/macos/switchboard" LogicalName="switchboard" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Network.Mihomo.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Yarp.ReverseProxy" />
+    <ProjectReference Include="../../../platform/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="../SwitchBoard.Network.Contracts/SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="../SwitchBoard.Network.Internal/SwitchBoard.Network.Internal.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="../SwitchBoard.Network.Domain/SwitchBoard.Network.Domain.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="../SwitchBoard.Network.Mihomo/SwitchBoard.Network.Mihomo.csproj" PrivateAssets="compile" />
+  </ItemGroup>
+</Project>

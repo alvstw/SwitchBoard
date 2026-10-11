@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The network module's values: its messages and what they answer. Values only: no port, no package.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../../../platform/SwitchBoard.Platform.Contracts/SwitchBoard.Platform.Contracts.csproj" />
+  </ItemGroup>
+</Project>

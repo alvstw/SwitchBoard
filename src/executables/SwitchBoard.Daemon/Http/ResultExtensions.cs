@@ -1,6 +1,6 @@
 using CSharpFunctionalExtensions;
 using Microsoft.AspNetCore.Http.HttpResults;
-using SwitchBoard.Shared.Results;
+using SwitchBoard.Kernel.Results;
 
 namespace SwitchBoard.Daemon.Http;
 

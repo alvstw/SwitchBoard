@@ -1,12 +1,10 @@
-using SwitchBoard.Application.Audit;
-using SwitchBoard.Application.Contracts.Access;
-using SwitchBoard.Application.Contracts.Audit;
-using SwitchBoard.Application.Contracts.Engine;
-using SwitchBoard.Application.Contracts.Routing;
-using SwitchBoard.Domain.Routing;
-using SwitchBoard.Domain.Shared.Access;
-using SwitchBoard.Domain.Shared.Audit;
-using SwitchBoard.Shared.Results;
+using SwitchBoard.Kernel.Results;
+using SwitchBoard.Network.Contracts.Engine;
+using SwitchBoard.Network.Contracts.Routing;
+using SwitchBoard.Network.Domain.Routing;
+using SwitchBoard.Platform.Abstractions.Audit;
+using SwitchBoard.Platform.Contracts.Access;
+using SwitchBoard.Platform.Contracts.Audit;
 
 namespace SwitchBoard.Integration.Tests;
 
@@ -19,7 +17,7 @@ public sealed class MessageBusTests
     private static readonly ActorDto Operator = new(ActorKind.LocalOperator, null, "operator");
 
     private static async Task<IReadOnlyList<ControlAuditEntryDto>> AuditAsync(TemporaryStore store) =>
-        (await store.RequestAsync(new GetRecentControlAudit(50))).Value;
+        (await store.RequestAsync(new GetRecentControlAudit(50))).Value.Entries;
 
     [Fact]
     public async Task A_query_is_answered_with_a_typed_result()
@@ -55,6 +53,24 @@ public sealed class MessageBusTests
             Assert.Equal(Operator, entry.Actor);
         });
         Assert.Equal(("Exit", "tokyo", "seattle"), (audit[0].Target, audit[0].PreviousValue, audit[0].RequestedValue));
+    }
+
+    // SECURITY INVARIANT: the audit entry is written without the caller's cancellation token. A caller that
+    // goes away in the middle of its own command has still made the attempt, and the attempt is recorded.
+    [Fact]
+    public async Task A_control_command_is_audited_even_when_its_caller_goes_away_in_the_middle()
+    {
+        await using var store = await TemporaryStore.CreateAsync();
+        using var caller = new CancellationTokenSource();
+        store.Engine.WhileApplying = caller.Cancel;
+
+        // Whether the bus still answers a caller that has gone is not the point, so either is accepted.
+        await Record.ExceptionAsync(() => store.RequestAsync(new SelectProxy("Exit", "seattle", Operator), caller.Token));
+
+        Assert.True(caller.IsCancellationRequested);
+        Assert.Equal("seattle", Assert.Single(store.Engine.Applied).Current.Value);
+        var entry = Assert.Single(await AuditAsync(store));
+        Assert.Equal((ControlActionKind.SelectProxy, "Exit", "seattle"), (entry.Action, entry.Target, entry.RequestedValue));
     }
 
     [Fact]

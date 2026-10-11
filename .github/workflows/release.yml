@@ -1,0 +1,207 @@
+name: Release
+
+# A tag named v<version> is the owner's go-ahead for that version's release. The tag is tested, and then its
+# release is built from it here, on a clean Mac, verified by installing and using it in a sandbox, and published
+# with its SHA-256. That build is the version's release: nothing built anywhere else is kept under its name. A
+# version names one build for good, so this never builds over a release that is published: a fix is a new version.
+#
+# Run by hand, from the Actions page, it is a rehearsal: the same tests, the same build, and the same
+# verification of the branch as it is, as an ad-hoc release named by its time of building. That one is left as
+# an artifact of the run, to download and try. Nothing is tagged and nothing is published.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  # The Mac a release is built for here: Apple silicon, which is what the runner is.
+  RUNTIME: osx-arm64
+  # The engine a release is verified against: mihomo's own release for Apple silicon, held to its SHA-256.
+  ENGINE_VERSION: v1.19.31
+  ENGINE_SHA256: d131f44b3deb2a8356f7ac75048ad67a10d53243323951c4f3cda7b672922963
+
+jobs:
+  test:
+    name: Test
+    uses: ./.github/workflows/ci.yml
+
+  # Builds and verifies. It runs what the packages and the engine bring with them, so its token can only read.
+  build:
+    name: Build and verify
+    needs: test
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      # All of the history's tags come with it: the release tool places the version among them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The tag names the version, and that version is not published
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME and VERSION says $version. A tag names the version it is on: v$version."
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::$GITHUB_REF_NAME is already published. A version names one build for good: a fix is a new version."
+            exit 1
+          fi
+
+      # No cache of packages here: a release is built from what the lock files name, fetched for this build.
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: dashboard/.node-version
+
+      - name: What the tree says
+        run: dotnet run --file tools/release.cs -- status
+
+      - name: Fetch the engine a release is verified against
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/engine"
+          cd "$RUNNER_TEMP/engine"
+          asset="mihomo-darwin-arm64-$ENGINE_VERSION"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --output "$asset.gz" \
+            "https://github.com/MetaCubeX/mihomo/releases/download/$ENGINE_VERSION/$asset.gz"
+          echo "$ENGINE_SHA256  $asset.gz" | shasum -a 256 --check --strict
+          gunzip "$asset.gz"
+          mv "$asset" mihomo
+          chmod 0755 mihomo
+          ./mihomo -v
+
+      # An upgrade is proven from the oldest release that can be upgraded in place, from its own zip as it was
+      # published. The release tool looks for that zip where releases are kept, so it is put there.
+      - name: Fetch the release an upgrade is proven from
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          oldest=$(dotnet run --file tools/release.cs -- upgrades-from)
+          if [ -z "$oldest" ]; then
+            echo "This version is the oldest that can be upgraded in place, so there is no upgrade to prove."
+            exit 0
+          fi
+          if ! [[ "$oldest" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+            echo "::error::The release tool did not name a version to upgrade from: '$oldest'."
+            exit 1
+          fi
+          zip="switchboard-$oldest-$RUNTIME.zip"
+          mkdir -p local/releases "$RUNNER_TEMP/earlier"
+          if ! gh release download "v$oldest" --repo "$GITHUB_REPOSITORY" --pattern "$zip" --dir local/releases; then
+            if [ "$GITHUB_EVENT_NAME" = push ]; then
+              echo "::error::$zip is not published as release v$oldest, so the upgrade from it cannot be proven, and a release is not published without that."
+              exit 1
+            fi
+            echo "::warning::$zip is not published as release v$oldest. This rehearsal goes on, and the upgrade is not proven."
+            exit 0
+          fi
+          # The zip has to be the one its version names: by its tag's own words where the tag gives a SHA-256,
+          # and otherwise by the SHA-256 published beside it.
+          named=$(git tag --list --format='%(contents)' "v$oldest" | sed -n 's/^SHA-256[[:space:]]\{1,\}\([0-9a-f]\{64\}\)[[:space:]]*$/\1/p' | head -n 1)
+          if [ -z "$named" ]; then
+            gh release download "v$oldest" --repo "$GITHUB_REPOSITORY" --pattern "$zip.sha256" --dir "$RUNNER_TEMP/earlier"
+            named=$(cut -d ' ' -f 1 "$RUNNER_TEMP/earlier/$zip.sha256")
+          fi
+          actual=$(shasum -a 256 "local/releases/$zip" | cut -d ' ' -f 1)
+          if [ "$named" != "$actual" ]; then
+            echo "::error::$zip is not the release v$oldest names: its SHA-256 is $actual, and the one named is $named."
+            exit 1
+          fi
+          echo "$zip is the release v$oldest names: SHA-256 $actual."
+
+      # SECURITY INVARIANT: what is published has been seen to work. The release tool keeps a release only after
+      # unzipping it, installing it into a sandbox with its own installer, and using every program in it.
+      - name: Build the version's release from its tag, and verify it
+        if: github.event_name == 'push'
+        run: dotnet run --file tools/release.cs -- bundle --keep --engine-binary "$RUNNER_TEMP/engine/mihomo"
+
+      - name: Build an ad-hoc release of the branch as it is, and verify it
+        if: github.event_name != 'push'
+        run: dotnet run --file tools/release.cs -- adhoc --engine-binary "$RUNNER_TEMP/engine/mihomo"
+
+      - name: Gather the release, its SHA-256, and its notes
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out/assets"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            cp "local/releases/switchboard-$(cat VERSION)-$RUNTIME.zip" "$out/assets/"
+          else
+            cp local/releases/adhoc/switchboard-*-"$RUNTIME".zip "$out/assets/"
+          fi
+          cd "$out/assets"
+          for zip in switchboard-*.zip; do
+            shasum -a 256 "$zip" > "$zip.sha256"
+            cat "$zip.sha256"
+          done
+          cd "$GITHUB_WORKSPACE"
+          dotnet run --file tools/release.cs -- notes | sed '1{/^## /d;}' > "$out/notes.md"
+          {
+            echo
+            echo "---"
+            echo
+            for sum in "$out"/assets/*.sha256; do
+              echo "\`$(cut -d ' ' -f 3 "$sum")\`: SHA-256 \`$(cut -d ' ' -f 1 "$sum")\`"
+            done
+            echo
+            echo "Built from \`$GITHUB_REF_NAME\`, commit \`$GITHUB_SHA\`, on GitHub's macOS runner, and verified there:"
+            echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } >> "$out/notes.md"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/out
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  # Publishes what was built, and runs nothing of the repository's: this is the one job whose token can write.
+  publish:
+    name: Publish
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out
+
+      - name: It is what was built
+        working-directory: out/assets
+        run: sha256sum --check --strict ./*.sha256
+
+      # A version with a dash in its name, such as 0.3.0-beta.1, comes before the version itself: a prerelease.
+      - name: Publish the release
+        run: |
+          set -euo pipefail
+          prerelease=false
+          case "$GITHUB_REF_NAME" in *-*) prerelease=true ;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease="$prerelease" \
+            --title "SwitchBoard ${GITHUB_REF_NAME#v}" --notes-file out/notes.md out/assets/*

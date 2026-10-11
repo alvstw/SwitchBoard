@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>SwitchBoard.Output</RootNamespace>
+    <!--
+      Used by every program, the ones that run as root included, so it depends on nothing: no package, not even
+      one that only takes part in the build, and no other project. DependencyTreeTests holds it to that.
+    -->
+  </PropertyGroup>
+</Project>

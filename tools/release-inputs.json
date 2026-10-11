@@ -1,0 +1,11 @@
+{
+  "Microsoft.AspNetCore.App.Runtime.osx-arm64/10.0.12": "yxiNGqHQPwU5ecdxXX8eI07UaQ596TQvydUx8f93p3WF2vJyynw7U9zUK0QspzNix2NzmNxMouUjvXAIO+4BTw==",
+  "Microsoft.AspNetCore.App.Runtime.osx-x64/10.0.12": "+atcf2Tu2z6hT+MuJQHcHsysHnbw8MS4flOLaPlzhhts6PygqK9g5QDOrSFjOsMoLurbccyr4MxanIP0UEGpkA==",
+  "Microsoft.NETCore.App.Crossgen2.osx-arm64/10.0.12": "Lsw9zALZkoKvYWMfMbNNcCNH5UcZGfi60Dylr3A7vkUIbHDTY+c0IFLO9I6YKA3pBFCVBeoUOoQuF2m7N8QJ6w==",
+  "Microsoft.NETCore.App.Host.osx-x64/10.0.12": "YWj0a7N/Le5f90ObETvI/TBH8JhNG/Ke2euy1Cu1b872T2G3FWNOfzNgu1zKoSPuKUPr9qtDL3bDRX2NSw8q8Q==",
+  "Microsoft.NETCore.App.Runtime.NativeAOT.osx-arm64/10.0.12": "Qt7NCMotrQFrpukryPBpKeF/AawvptJv+v+c0Q3L29Y/ptFO8nFor+g8xKasWq4XNLL/hT/x+QBC7gacjeiIUQ==",
+  "Microsoft.NETCore.App.Runtime.NativeAOT.osx-x64/10.0.12": "EtH/Fy2Vule8tBGJczbLBItkg3RcQc7o0Qg6aRqMWDEXpLc/bDkS4ndZ9bFgo8IKA+IT/MghRJgC7c+V8CEjug==",
+  "Microsoft.NETCore.App.Runtime.osx-arm64/10.0.12": "8rDt9QoxwXsA6a0tVl9b4fD5my0EZtXvJndCEFESf/H5hSlqvi26RBwfnvyiz3b8wS2pdP8G6H7xqdRJbSVkwg==",
+  "Microsoft.NETCore.App.Runtime.osx-x64/10.0.12": "iPpHFMcrH8KdkNomgTAX/T3SoBBTWb9iWVIFhHqFfU4lwXo67QK0JbMA9kG53i1VEYMrdbhQwRzoHyAKF4voBg==",
+  "runtime.osx-arm64.Microsoft.DotNet.ILCompiler/10.0.12": "YXd3x+3Wk3Rf4L1Lk1cCWNuHj9chmQw9iHy7hg3OTGi1WSvH7VVZiOiMpg8GXzGjC5aUwwn0vMVFv6ouyRlSPw=="
+}

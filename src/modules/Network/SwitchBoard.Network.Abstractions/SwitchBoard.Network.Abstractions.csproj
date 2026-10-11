@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The network module's ports: what a program that hosts the module is handed. Everything may reference it,
+    so it references nothing private and no package.
+  -->
+</Project>

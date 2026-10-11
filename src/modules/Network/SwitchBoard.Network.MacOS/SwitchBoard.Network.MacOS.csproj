@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!--
+      The probes that ask from this Mac itself, as a host and as a client: its own interfaces, the system
+      resolver, the engine's proxy port, and the way a program's request takes; and the source of this Mac's
+      own routes: a call into the kernel for the route table and one into the system's configuration for the
+      lease, each into a library named by its full path. It starts no program and changes no route.
+      Private to its owner. Only the owner's own projects, composition, and tests may reference it; the
+      build enforces that by where a project is.
+    -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Network.MacOS.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
+    <ProjectReference Include="../SwitchBoard.Network.Contracts/SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="../SwitchBoard.Network.Internal/SwitchBoard.Network.Internal.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="../SwitchBoard.Network.Domain/SwitchBoard.Network.Domain.csproj" PrivateAssets="compile" />
+  </ItemGroup>
+</Project>

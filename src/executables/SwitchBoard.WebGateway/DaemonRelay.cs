@@ -6,6 +6,13 @@ namespace SwitchBoard.WebGateway;
 /// <summary>Passes one API call on to the daemon and its answer back.</summary>
 internal sealed class DaemonRelay(IHttpForwarder forwarder, IOptions<WebGatewayOptions> options) : IDisposable
 {
+    /// <summary>
+    /// How long a connection to the daemon is kept with nothing on it. The daemon closes an idle connection
+    /// after thirty seconds; the gateway lets go of one in half that, so it never sends a request on a
+    /// connection the daemon is closing. The dashboard asks again every five seconds, so one in use stays.
+    /// </summary>
+    internal static readonly TimeSpan IdleConnectionLifetime = TimeSpan.FromSeconds(15);
+
     private static readonly ForwarderRequestConfig Config = new() { ActivityTimeout = TimeSpan.FromSeconds(30) };
 
     private readonly string _daemon = options.Value.Daemon.ToString();
@@ -20,7 +27,17 @@ internal sealed class DaemonRelay(IHttpForwarder forwarder, IOptions<WebGatewayO
         UseCookies = false,
         AutomaticDecompression = System.Net.DecompressionMethods.None,
         ConnectTimeout = TimeSpan.FromSeconds(5),
+        PooledConnectionIdleTimeout = IdleConnectionLifetime,
         ActivityHeadersPropagator = null,
+
+        // SECURITY INVARIANT: the daemon is accepted by its key and by nothing else: not by a name, not by an
+        // authority, not by what this Mac's trust store says. A pin that was never read accepts nothing, so a
+        // gateway that could not read the daemon's certificate passes no call on at all.
+        SslOptions =
+        {
+            RemoteCertificateValidationCallback = options.Value.ReadDaemonPin().GetValueOrDefault().Accepts(),
+            EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13,
+        },
     });
 
     public async Task ForwardAsync(HttpContext context)

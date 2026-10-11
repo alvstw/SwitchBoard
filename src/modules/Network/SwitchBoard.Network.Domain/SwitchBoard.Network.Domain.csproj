@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The network module's pure model: the engine as SwitchBoard sees it, proxy groups, and their rules.
+    Private to its owner. Only the owner's own projects, composition, and tests may reference it; the
+    build enforces that by where a project is.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../../../platform/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="../SwitchBoard.Network.Contracts/SwitchBoard.Network.Contracts.csproj" />
+  </ItemGroup>
+</Project>

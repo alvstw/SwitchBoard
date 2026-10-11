@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The machine module's pure model: a protection, a reading of it, posture as every protection's latest
+    reading, and the versions of macOS a source was verified on.
+    Private to its owner. Only the owner's own projects, composition, and tests may reference it; the
+    build enforces that by where a project is.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../../../platform/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="../SwitchBoard.Machine.Contracts/SwitchBoard.Machine.Contracts.csproj" />
+  </ItemGroup>
+</Project>

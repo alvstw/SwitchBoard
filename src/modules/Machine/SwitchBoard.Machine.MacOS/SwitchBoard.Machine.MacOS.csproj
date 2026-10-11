@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!--
+      The adapter to this Mac itself, and the only code of the machine module that asks macOS anything: a few
+      calls into the system's own libraries, each named by its full path, and a few of its files, read with a
+      size limit and through no link. It starts no program and opens no connection.
+      Private to its owner. Only the owner's own projects, composition, and tests may reference it; the
+      build enforces that by where a project is.
+    -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Machine.MacOS.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Options.ConfigurationExtensions" />
+    <ProjectReference Include="../../../platform/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="../SwitchBoard.Machine.Contracts/SwitchBoard.Machine.Contracts.csproj" />
+    <ProjectReference Include="../SwitchBoard.Machine.Internal/SwitchBoard.Machine.Internal.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="../SwitchBoard.Machine.Domain/SwitchBoard.Machine.Domain.csproj" PrivateAssets="compile" />
+  </ItemGroup>
+</Project>

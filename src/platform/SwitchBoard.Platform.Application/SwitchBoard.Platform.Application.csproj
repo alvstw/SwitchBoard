@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The platform's handlers, the audit middleware, and the method that registers the module.
+    Private to its owner. Only the owner's own projects, composition, and tests may reference it; the
+    build enforces that by where a project is.
+  -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Platform.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="WolverineFx" />
+    <ProjectReference Include="../SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="../SwitchBoard.Platform.Contracts/SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="../SwitchBoard.Platform.Abstractions/SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="../SwitchBoard.Platform.Internal/SwitchBoard.Platform.Internal.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="../SwitchBoard.Platform.Domain/SwitchBoard.Platform.Domain.csproj" PrivateAssets="compile" />
+  </ItemGroup>
+</Project>

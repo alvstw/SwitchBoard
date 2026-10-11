@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Reflection;
-using SwitchBoard.Application;
 using SwitchBoard.CodeGen;
 
 namespace SwitchBoard.Integration.Tests;
@@ -12,9 +11,9 @@ public sealed class GeneratedPipelineTests
 
     // SECURITY INVARIANT: the handler pipeline is generated ahead of time and committed. If a handler, a
     // middleware, or a bus policy changes without regenerating, the committed code would no longer describe what
-    // the application is configured to do; this test fails first.
+    // the modules are configured to do; this test fails first.
     [Fact]
-    public async Task The_committed_pipeline_code_is_what_the_application_generates_now()
+    public async Task The_committed_pipeline_code_is_what_the_modules_generate_now()
     {
         var fresh = Directory.CreateTempSubdirectory("switchboard-codegen-").FullName;
         try
@@ -40,16 +39,22 @@ public sealed class GeneratedPipelineTests
     }
 
     // In static mode the bus knows only the handler classes listed in the generated registry. A handler class
-    // that exists in the assembly but not in the registry would compile, pass its own unit tests, and never run.
+    // that exists in a module but not in the registry would compile, pass its own unit tests, and never run.
+    // That is what would happen to every handler of a module that composition did not name, so the handlers
+    // are looked for in every module that was built, not in the ones composition lists.
     [Fact]
     public void Every_handler_class_is_in_the_committed_registry_and_has_generated_code()
     {
         var registry = File.ReadAllText(Path.Combine(Committed, "WolverineHandlers", "GeneratedHandlerRegistry.cs"));
         var generatedFiles = Directory.EnumerateFiles(Path.Combine(Committed, "WolverineHandlers")).Select(Path.GetFileName).ToList();
 
-        var handlers = typeof(ApplicationServiceCollectionExtensions).Assembly.GetTypes()
+        var modules = Directory.EnumerateFiles(AppContext.BaseDirectory, "SwitchBoard.*.Application.dll")
+            .Select(file => Assembly.Load(new AssemblyName(Path.GetFileNameWithoutExtension(file))))
+            .ToList();
+        Assert.True(modules.Count >= 2, "The modules' handler assemblies were not found.");
+
+        var handlers = modules.SelectMany(module => module.GetTypes())
             .Where(type => type.IsPublic && type.Name.EndsWith("Handler", StringComparison.Ordinal))
-            .Where(type => type.Namespace?.StartsWith("SwitchBoard.Application", StringComparison.Ordinal) == true)
             .Where(type => type.GetMethods(BindingFlags.Public | BindingFlags.Static).Any(method => method.Name == "Handle"))
             .ToList();
         Assert.True(handlers.Count >= 14, "The handler classes were not discovered.");

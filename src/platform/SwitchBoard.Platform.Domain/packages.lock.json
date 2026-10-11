@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "dependencies": {
+    "net10.0": {
+      "CSharpFunctionalExtensions.Analyzers": {
+        "type": "Direct",
+        "requested": "[1.4.1, )",
+        "resolved": "1.4.1",
+        "contentHash": "aVDSuj/25pJGI+abaj5nKihPqi/713t6qecrEbvQ7yMnpd60NlY/x3KQbQMvZmBpcAv2UCkYTeuAA5i9fYhGkg=="
+      },
+      "switchboard.kernel": {
+        "type": "Project",
+        "dependencies": {
+          "CSharpFunctionalExtensions": "[3.7.0, )"
+        }
+      },
+      "switchboard.platform.contracts": {
+        "type": "Project"
+      },
+      "CSharpFunctionalExtensions": {
+        "type": "CentralTransitive",
+        "requested": "[3.7.0, )",
+        "resolved": "3.7.0",
+        "contentHash": "eMZp8tc88O96eEFutiIskF3LE8lFY3fjbNRGfNa1ca0CD9sB8A00r5ltyYDih/7UFdJdVbhVq7tGeHI8xj6DlQ=="
+      }
+    }
+  }
+}

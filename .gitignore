@@ -37,6 +37,7 @@ coverage.*
 appsettings.*.Local.json
 *.pfx
 *.p12
+*.key
 
 # Local runtime state is deliberately never source controlled.
 /data/

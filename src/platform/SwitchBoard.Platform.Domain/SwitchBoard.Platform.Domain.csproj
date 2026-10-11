@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The platform's pure model: access tokens and the audit trail. No I/O, not even as an interface.
+    Private to its owner. Only the owner's own projects, composition, and tests may reference it; the
+    build enforces that by where a project is.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="../SwitchBoard.Platform.Contracts/SwitchBoard.Platform.Contracts.csproj" />
+  </ItemGroup>
+</Project>

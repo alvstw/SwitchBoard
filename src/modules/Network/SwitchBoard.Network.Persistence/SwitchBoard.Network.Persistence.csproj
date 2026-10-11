@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The network module's own tables, in the one database. The platform decides where the database is and
+    brings every owner's tables up to date; what this module stores, and how, is known only here.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <ProjectReference Include="../../../platform/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="../../../platform/SwitchBoard.Platform.Abstractions/SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="../SwitchBoard.Network.Contracts/SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="../SwitchBoard.Network.Internal/SwitchBoard.Network.Internal.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="../SwitchBoard.Network.Domain/SwitchBoard.Network.Domain.csproj" PrivateAssets="compile" />
+  </ItemGroup>
+</Project>

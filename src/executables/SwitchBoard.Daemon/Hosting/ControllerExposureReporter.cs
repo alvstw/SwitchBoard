@@ -1,7 +1,5 @@
-using CSharpFunctionalExtensions;
-using SwitchBoard.Application.Contracts.Engine;
-using SwitchBoard.Application.Messaging;
-using SwitchBoard.Domain.Shared.Engine;
+using SwitchBoard.Network.Contracts.Engine;
+using SwitchBoard.Platform.Abstractions.Messaging;
 using Wolverine;
 
 namespace SwitchBoard.Daemon.Hosting;

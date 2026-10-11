@@ -31,13 +31,32 @@
     <NuGetAuditLevel>low</NuGetAuditLevel>
   </PropertyGroup>
   <!--
+    The same source builds the same files wherever it is checked out. Without this, the names the compiler
+    gives to types that a source generator declares local to a file are derived from that file's full path, so
+    a release would only reproduce in the directory it was first built in. It is for release builds only:
+    a debugger needs the real paths.
+  -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+  </PropertyGroup>
+  <!--
     A program's version is the release's name and nothing else. Left alone, the SDK appends the Git commit, so
     the same source would build different files depending on whether, and at which commit, it was built. A
-    release has to build the same from the same source; tools/verify-release.cs compares the version by name.
+    release has to build the same from the same source; the release verification, which tools/release.cs
+    includes, compares the version by name.
   -->
   <PropertyGroup>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
+  <!--
+    SwitchBoard is a macOS-only app, and every assembly says so once, here. The compiler then knows that what
+    a Mac offers may be used wherever it is needed, and no code asks which system it runs on.
+  -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.Versioning.SupportedOSPlatformAttribute">
+      <_Parameter1>macos</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
   <ItemGroup Condition="'$(IsTestProject)' == 'true'">
     <Using Include="Xunit" />
   </ItemGroup>

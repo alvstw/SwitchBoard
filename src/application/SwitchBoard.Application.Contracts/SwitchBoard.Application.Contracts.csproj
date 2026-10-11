@@ -1,5 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="../../domain/SwitchBoard.Domain.Shared/SwitchBoard.Domain.Shared.csproj" />
-  </ItemGroup>
-</Project>

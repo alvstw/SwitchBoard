@@ -5,13 +5,32 @@
     <RootNamespace>SwitchBoard.Cli</RootNamespace>
     <!-- A release publishes this as one executable for a named kind of Mac, so both kinds are in the lock file. -->
     <RuntimeIdentifiers>osx-arm64;osx-x64</RuntimeIdentifiers>
+    <!--
+      A release publishes it with the .NET runtime inside its own file, so that it needs none on the Mac, and
+      compiled ahead of time, so that it does not compile itself each time it starts. It cannot be native code
+      as the installer and the web gateway are, because Entity Framework Core cannot. The setting is here, and
+      not only in the release tool, because the restore has to fetch the compiler for it, and a release
+      restores once, from the lock files: tools/release-inputs.json records that compiler's hash.
+    -->
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <!-- The words that change an account's trust settings call macOS's security library directly. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Integration.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <!-- Arguments are parsed by System.CommandLine. Everything shown goes through IOutput; on a terminal, Spectre.Console draws it. -->
+    <PackageReference Include="Spectre.Console" />
     <PackageReference Include="System.CommandLine" />
-    <ProjectReference Include="../../application/SwitchBoard.Application.Contracts/SwitchBoard.Application.Contracts.csproj" />
-    <ProjectReference Include="../../application/SwitchBoard.Application/SwitchBoard.Application.csproj" />
-    <ProjectReference Include="../../adapters/SwitchBoard.Engine.Mihomo/SwitchBoard.Engine.Mihomo.csproj" />
-    <ProjectReference Include="../../adapters/SwitchBoard.Persistence/SwitchBoard.Persistence.csproj" />
+    <ProjectReference Include="../../foundation/SwitchBoard.Output/SwitchBoard.Output.csproj" />
+    <ProjectReference Include="../../foundation/SwitchBoard.Transport/SwitchBoard.Transport.csproj" />
+    <ProjectReference Include="../../platform/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="../../platform/SwitchBoard.Platform.Contracts/SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="../../platform/SwitchBoard.Platform.Abstractions/SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="../../modules/Network/SwitchBoard.Network.Contracts/SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="../../modules/Machine/SwitchBoard.Machine.Contracts/SwitchBoard.Machine.Contracts.csproj" />
+    <ProjectReference Include="../../composition/SwitchBoard.Composition/SwitchBoard.Composition.csproj" />
   </ItemGroup>
 </Project>

@@ -5,6 +5,46 @@ and what changed since the release before it. A build made to try something, a d
 here. This file is in no release. What a user reads is `release/documents/RELEASE-NOTES.md`, which has the
 versions only, and the beta being built while there is one.
 
+## 0.3.0-beta.4
+
+Not released yet. To be the second release built on GitHub, and the first whose record of publication
+`publish` writes itself. It is also the first to be published with GitHub's immutable releases on, and the
+first to be proven as an upgrade from a release that GitHub built.
+
+Since 0.3.0-beta.3:
+
+- **The release tool records what GitHub published.** A release built there gets a second annotated tag,
+  `published/v<version>`, on the commit its version tag is on, naming the zip, its SHA-256 and the version
+  tag's object. `publish` writes it last, after the public release has read back as sent; the Publish job run
+  again finishes a record that is missing; `record <zip>` makes the same tag on a Mac. The tool holds an
+  earlier release's zip to the hash a tag names: the version's own tag when it was built on a Mac, its
+  publication tag when GitHub built it. Before this, no version could be released after 0.3.0-beta.3,
+  whose tag names no hash. The record of 0.3.0-beta.3 was made by `record` and is on GitHub.
+- `status` says a tag or a record it cannot read in that tag's own line and goes on. Only what `gh` printed
+  and then ended by itself is taken for its answer. With `--from`, which release a zip is comes from its
+  file's name, nothing of it is read before its hash is held, and a path that is not a full one works.
+- **The release tool's tests keep to their own repository.** Run from a Git worktree, where `.git` is a file,
+  they had set the real repository's author and deleted its release tags. They now copy nothing named `.git`,
+  stop before any Git command that writes unless the repository is their own folder's, and keep Git from
+  looking above it.
+- **The first piece of the Machine module's tamper watch is in, and does nothing yet**, as the owner ruled:
+  the Tampering context, a store of its own with its first migration, and two handlers. No source reads a
+  real set, nothing hosts the reading, and no route or command reaches the handlers. What a person can see of
+  it is nothing; what an upgrade does differently is create two empty tables and a history table when the
+  daemon or the command first opens the store.
+
+Known:
+
+- `publish` has not yet written a record on GitHub, nor run with immutable releases on. What `gh` prints with
+  its headers, and what GitHub hands back for a tag's message, are stand-ins in the tests.
+- The tamper watch's first piece was reviewed and is not yet sound to build on: the baseline is read in two
+  statements with no transaction; a read is cut at a number of rows with no sign that anything was cut; some
+  stored values that are not understood still stand as approved; a stored row's type prints the identity;
+  expected failures of the store come out as exceptions. None can be reached in this release. Its first
+  migration ships here and is not edited afterwards: what the mends change in the tables comes as a new one.
+- Moving to it from 0.3.0-beta.1, beta.2 or beta.3: `plan`, then `upgrade`, from the new folder. Tokens and
+  the audit trail are kept.
+
 ## 0.3.0-beta.3
 
 2026-10-12, commit `5a434a5`, tag `v0.3.0-beta.3`. The first release built on GitHub: proven and tagged on

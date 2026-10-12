@@ -12,7 +12,11 @@ namespace SwitchBoard.Machine.Contracts.Tampering;
 /// </param>
 /// <param name="ApprovedAt">When a set was last approved, or null when nothing has ever been.</param>
 /// <param name="Sets">One for each watched set, in the order a person reads them.</param>
-public sealed record TamperingDto(DateTimeOffset AsOf, string Digest, DateTimeOffset? ApprovedAt, IReadOnlyList<WatchedSetDto> Sets);
+public sealed record TamperingDto(DateTimeOffset AsOf, string Digest, DateTimeOffset? ApprovedAt, IReadOnlyList<WatchedSetDto> Sets)
+{
+    // A record would print what it holds, and its members are a map of this Mac's weak places.
+    public override string ToString() => $"{Sets.Count} watched sets, as of {AsOf:O}";
+}
 
 /// <param name="Set">Which set it is.</param>
 /// <param name="State">What it comes to, held against the baseline.</param>
@@ -41,11 +45,17 @@ public sealed record WatchedSetDto(
     IReadOnlyList<MemberDto> Members,
     SetApprovalDto? Approval,
     IReadOnlyList<MemberChangeDto> Changes,
-    bool WithNewMacOS);
+    bool WithNewMacOS)
+{
+    public override string ToString() => $"{Set}: {State}, {Members.Count} members, {Changes.Count} changes";
+}
 
 /// <param name="Identity">What the member is, in words that survive an update of the file it came from.</param>
 /// <param name="Fingerprint">What it is made of, as a SHA-256, so that a change shows without its content being kept.</param>
-public sealed record MemberDto(string Identity, string Fingerprint);
+public sealed record MemberDto(string Identity, string Fingerprint)
+{
+    public override string ToString() => "a member of a watched set";
+}
 
 /// <param name="At">When the set was approved.</param>
 /// <param name="By">Who approved it, as the audit trail names them.</param>
@@ -56,4 +66,7 @@ public sealed record SetApprovalDto(DateTimeOffset At, string By, string? OnMacO
 /// <param name="Identity">The member's identity.</param>
 /// <param name="Approved">Its fingerprint as approved, or null for one that was added.</param>
 /// <param name="Now">Its fingerprint now, or null for one that was removed.</param>
-public sealed record MemberChangeDto(MemberChangeKind Kind, string Identity, string? Approved, string? Now);
+public sealed record MemberChangeDto(MemberChangeKind Kind, string Identity, string? Approved, string? Now)
+{
+    public override string ToString() => $"a member {Kind.ToString().ToLowerInvariant()}";
+}

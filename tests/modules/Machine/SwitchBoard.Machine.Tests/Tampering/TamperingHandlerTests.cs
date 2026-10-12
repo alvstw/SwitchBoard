@@ -43,10 +43,14 @@ public sealed class TamperingHandlerTests
 
     private static WatchedSetDto Set(TamperingDto answer, WatchedSet set) => answer.Sets.Single(entry => entry.Set == set);
 
-    // What a person is shown of an answer, set by set, in values that compare.
+    // What a person is shown of an answer, set by set, in values that compare. A member prints none of what it is,
+    // so what it is is written out here.
     private static string Shape(TamperingDto answer) => string.Join(
         '\n',
-        answer.Sets.Select(set => $"{set.Set} {set.State} {set.Approval} {string.Join(',', set.Members)} {string.Join(',', set.Changes)}")
+        answer.Sets.Select(set =>
+                $"{set.Set} {set.State} {set.Approval} "
+                + $"{string.Join(',', set.Members.Select(member => $"{member.Identity}={member.Fingerprint}"))} "
+                + $"{string.Join(',', set.Changes.Select(change => $"{change.Kind} {change.Identity} {change.Approved} {change.Now}"))}")
             .Prepend($"{answer.Digest} {answer.ApprovedAt:O}"));
 
     [Fact]

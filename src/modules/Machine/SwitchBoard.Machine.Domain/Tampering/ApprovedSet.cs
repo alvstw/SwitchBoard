@@ -54,4 +54,8 @@ public sealed record ApprovedMember(ApprovedMemberId Id, Member Member)
 public sealed record StoredSet(string? Id, long? Set, DateTimeOffset? At, string? By, bool OnHeld, string? On);
 
 /// <summary>An approved member as the store holds it, taken as it is, with the identity of the approval of the set it belongs to.</summary>
-public sealed record StoredMember(string? Id, string? SetId, string? Identity, string? Fingerprint);
+public sealed record StoredMember(string? Id, string? SetId, string? Identity, string? Fingerprint)
+{
+    // What the store holds is input, and its identity is a member's: neither is printed.
+    public override string ToString() => "a member as the store holds it";
+}

@@ -1,5 +1,7 @@
 using SwitchBoard.Kernel.Results;
+using SwitchBoard.Machine.Application.Tampering;
 using SwitchBoard.Machine.Contracts.Tampering;
+using SwitchBoard.Machine.Domain.Posture;
 using SwitchBoard.Machine.Domain.Tampering;
 using SwitchBoard.Machine.Tests.Fakes;
 
@@ -72,6 +74,56 @@ public sealed class ValuesTests
         Assert.DoesNotContain("example", member.ToString(), StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("example", member.Identity.ToString(), StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("example", $"{member}", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // SECURITY INVARIANT: nothing that holds a member's identity prints it: not the model's records, not a row as
+    // the store holds it, and not the records of an answer. Interpolated into a log line or an exception, each
+    // says what it is and how many, and never which.
+    [Fact]
+    public void Nothing_that_holds_a_members_identity_prints_it()
+    {
+        const string Secret = "com.example.secret-agent";
+        var at = new DateTimeOffset(2026, 10, 12, 8, 0, 0, TimeSpan.Zero);
+        var running = MacOSVersion.Create("27.0.1").Value;
+        var member = MadeUp.Member(Secret);
+        var reading = SetReading.Of(WatchedSet.LaunchItems, [member], "fake:LaunchItems", at, "Made up.").TakenOn(running, VerifiedVersions.Of("27.0.1", "27.0.1"));
+        var inventory = Inventory.From(at, running, [reading]);
+        var stored = new StoredMember(Guid.CreateVersion7(at).ToString("D"), "01900000-0000-7000-8000-000000000001", Secret, member.Fingerprint.Value);
+        var baseline = MachineBaseline.Stored([new StoredSet("01900000-0000-7000-8000-000000000001", (int)WatchedSet.LaunchItems, at, "test-operator", false, null)], [stored]);
+        var comparison = baseline.Compare(Inventory.From(at, running, [SetReading.Of(WatchedSet.LaunchItems, [MadeUp.Member(Secret, "second")], "fake:LaunchItems", at, "Made up.").TakenOn(running, VerifiedVersions.Of("27.0.1", "27.0.1"))]))
+            .Single(compared => compared.Reading.Set == WatchedSet.LaunchItems);
+        var answer = baseline.ToDto(inventory);
+        var set = answer.Sets.Single(held => held.Set == WatchedSet.LaunchItems);
+        var changed = Assert.Single(comparison.Changes);
+        var changeDto = new MemberChangeDto(changed.Kind, changed.Identity.Value, changed.Approved?.Value, changed.Now?.Value);
+
+        object[] holders =
+        [
+            member, member.Identity, reading, inventory, stored, Assert.Single(baseline.Sets), Assert.Single(Assert.Single(baseline.Sets).Members),
+            comparison, changed, answer, set, Assert.Single(set.Members), changeDto,
+        ];
+
+        Assert.All(holders, holder => Assert.DoesNotContain("secret", holder.ToString(), StringComparison.OrdinalIgnoreCase));
+        Assert.All(holders, holder => Assert.DoesNotContain("secret", $"{holder}", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // A record prints every value it holds unless it says otherwise, so every record of the watch's that holds an
+    // identity, or what holds one, says how it prints. A class that does not prints its name.
+    [Fact]
+    public void Every_record_of_the_watch_that_holds_an_identity_says_how_it_prints()
+    {
+        string[] holding = ["Identity", "Member", "Members", "Changes", "Sets", "Readings", "Reading"];
+        var holders = new[] { typeof(Member).Assembly, typeof(MemberDto).Assembly }
+            .SelectMany(assembly => assembly.GetTypes())
+            .Where(type => type.Namespace?.EndsWith(".Tampering", StringComparison.Ordinal) == true)
+            .Where(type => type.GetProperties().Any(property => holding.Contains(property.Name)))
+            .ToList();
+
+        Assert.Contains(typeof(StoredMember), holders);
+        Assert.Contains(typeof(MemberDto), holders);
+        Assert.All(holders, type => Assert.False(
+            type.GetMethod(nameof(ToString), Type.EmptyTypes)!.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), inherit: false),
+            $"{type.Name} prints every value it holds."));
     }
 
     [Fact]

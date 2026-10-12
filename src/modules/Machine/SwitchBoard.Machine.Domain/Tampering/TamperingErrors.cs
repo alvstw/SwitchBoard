@@ -19,3 +19,10 @@ public sealed record NothingReadToApproveError()
 /// </summary>
 public sealed record BaselineNotWholeError()
     : UnavailableError("The store holds more approved sets or members than a baseline can, so it was written around SwitchBoard. It is not read: nothing in it is taken as approved, and no approval is written over it.");
+
+/// <summary>
+/// Another approval was written while this one read the watched sets: of two approvals at once, the slower is
+/// refused, so that an approval of what was read earlier never takes the place of one of what was read later.
+/// </summary>
+public sealed record BaselineApprovedMeanwhileError()
+    : BusinessRuleError("Another approval was written while this one read the watched sets, so this one is refused and nothing of it is stored. Look again, and approve what is there then.");

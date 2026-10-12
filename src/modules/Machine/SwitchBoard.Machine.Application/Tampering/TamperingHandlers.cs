@@ -41,18 +41,29 @@ public static class ApproveMachineBaselineHandler
             return trace.Complete(Result.Failure<TamperingDto, Error>(unnamed));
         }
 
+        // SECURITY INVARIANT: of two approvals at once, the slower is refused, whichever program each is in. The
+        // baseline's revision is read first, and then the sets, in a reading that begins after it and joins none
+        // under way. Under the store's write lock, which every program takes, the approval is held against that
+        // revision, and refused where another approval was written since.
+        var before = await baselines.GetAsync(cancellation);
+        if (!before.TryGetValue(out var held, out var notRead))
+        {
+            return trace.Complete(Result.Failure<TamperingDto, Error>(notRead));
+        }
+
+        var revision = held.Revision;
+
         // What is there now is read there and then, and the approval is held against it: an approval takes what
         // is on this Mac as it approves, and only when that is what whoever approves was shown.
-        var inventory = await inventories.ReadNowAsync(cancellation);
-        var now = timeProvider.GetUtcNow();
+        var inventory = await inventories.ReadAfreshAsync(cancellation);
 
         // Read, decided, and written as one step that nothing comes between, so that what this records as the
-        // approval before is the one that was there.
+        // approval before is the one that was there. It is dated as it is decided, once the lock is had.
         var approved = await baselines.ApproveAsync(
             baseline =>
             {
                 trace.ObservePreviousValue(baseline.ApprovedAt is { } at ? at.ToString("O", CultureInfo.InvariantCulture) : NeverApproved);
-                return baseline.Approve(inventory, command.Digest, approver, now)
+                return baseline.Approve(inventory, command.Digest, approver, timeProvider.GetUtcNow(), revision)
                     .Map(approval => (approval, baseline.ToDto(inventory)));
             },
             cancellation);

@@ -16,4 +16,11 @@ public interface IInventoryRecord
     /// reading is under way at a time: whoever asks while one is, waits for that one.
     /// </summary>
     Task<Inventory> ReadNowAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Reads every set in a reading that begins after this is asked for, within the sources' deadline, and keeps
+    /// what they answer. It never joins a reading already under way, which may have read a set before this was
+    /// asked: it waits for that one to end, and then reads again.
+    /// </summary>
+    Task<Inventory> ReadAfreshAsync(CancellationToken cancellationToken);
 }

@@ -506,6 +506,44 @@ public sealed class MachineBaselineStoreTests
         Assert.Empty(await QueryAsync(store, "SELECT name FROM sqlite_master WHERE name LIKE 'ef_temp_%'", reader => reader.GetString(0)));
     }
 
+    // ---- two approvals at once -----------------------------------------------------------------------------------
+
+    // SECURITY INVARIANT: of two approvals at once, the slower is refused, whichever program each is in. Each
+    // reads the baseline's revision before it reads the sets afresh, and is held against it again under the
+    // store's write lock, which every program takes: the approval written first stands, and the other stores
+    // nothing.
+    [Fact]
+    public async Task Of_two_approvals_at_once_in_two_programs_the_slower_is_refused_and_the_other_stands()
+    {
+        await using var store = await StoreAsync();
+        var theirs = new StandInSet(WatchedSet.LaunchItems, [.. _launchItems.Members]);
+        await using var other = await TemporaryStore.OpenAsync(store.DataDirectory, services =>
+        {
+            services.RemoveAll<IRunningSystem>();
+            services.AddSingleton<IRunningSystem>(new StandInSystem());
+            services.AddSingleton<IWatchedSetSource>(theirs);
+        });
+        var shown = await ShownAsync(store);
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var slowerMayGoOn = new ManualResetEventSlim();
+        _launchItems.BeforeNextAnswer(() =>
+        {
+            reading.SetResult();
+            slowerMayGoOn.Wait(TimeSpan.FromSeconds(4));
+        });
+
+        var slower = store.RequestAsync(new ApproveMachineBaseline(shown.Digest, Operator));
+        await reading.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        var faster = await other.RequestAsync(new ApproveMachineBaseline((await ShownAsync(other)).Digest, new ActorDto(ActorKind.LocalOperator, null, "faster")));
+        slowerMayGoOn.Set();
+        var refused = await slower;
+
+        Assert.True(faster.IsSuccess, faster.IsFailure ? faster.Error.Message : null);
+        Assert.IsType<BaselineApprovedMeanwhileError>(refused.Error);
+        Assert.Equal(["faster"], await QueryAsync(store, "SELECT approved_by FROM machine_baseline_set", reader => reader.GetString(0)));
+        Assert.Equal(SetState.AsApproved, LaunchItems(await ShownAsync(store)).State);
+    }
+
     // ---- read whole or not at all --------------------------------------------------------------------------------
 
     // SECURITY INVARIANT: the baseline is read whole or not at all. Its sets and their members are read of one
@@ -638,6 +676,8 @@ public sealed class MachineBaselineStoreTests
     /// <summary>A watched set that a test fills with made-up members.</summary>
     private sealed class StandInSet(WatchedSet set, params Member[] members) : IWatchedSetSource
     {
+        private Action? _beforeNextAnswer;
+
         public string Name => $"stand-in {set}";
 
         public WatchedSet Set => set;
@@ -648,7 +688,14 @@ public sealed class MachineBaselineStoreTests
 
         public IReadOnlyList<Member> Members { get; set; } = members;
 
-        public SetReading Read(DateTimeOffset at) => SetReading.Of(set, Members, Source, at, $"{Members.Count} made-up members.");
+        /// <summary>Has it do something before it answers, the next time it is asked and no other.</summary>
+        public void BeforeNextAnswer(Action what) => Volatile.Write(ref _beforeNextAnswer, what);
+
+        public SetReading Read(DateTimeOffset at)
+        {
+            Interlocked.Exchange(ref _beforeNextAnswer, null)?.Invoke();
+            return SetReading.Of(set, Members, Source, at, $"{Members.Count} made-up members.");
+        }
     }
 
     /// <summary>The macOS the test says this Mac runs: the one the stand-in was verified on.</summary>

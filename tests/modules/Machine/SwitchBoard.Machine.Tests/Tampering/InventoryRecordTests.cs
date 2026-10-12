@@ -68,6 +68,37 @@ public sealed class InventoryRecordTests
         Assert.Equal(2, source.Asked);
     }
 
+    // A fresh reading begins after it is asked for. A set that changed after a reading under way had read it is
+    // read as it is now: the reading under way is waited for, and is not taken for the fresh one.
+    [Fact]
+    public async Task A_fresh_reading_begins_after_it_is_asked_for_and_never_joins_one_under_way()
+    {
+        using var release = new ManualResetEventSlim();
+        var source = new FakeSetSource(WatchedSet.LaunchItems, MadeUp.Member("a"));
+        source.Answer = at =>
+        {
+            var members = source.Members;
+            if (source.Asked == 1)
+            {
+                release.Wait(TimeSpan.FromSeconds(30));
+            }
+
+            return SetReading.Of(WatchedSet.LaunchItems, members, source.Source, at, "Made up.");
+        };
+        var record = Record(source);
+
+        var underWay = record.ReadNowAsync(CancellationToken.None);
+        await UntilAsync(() => source.Asked == 1);
+        source.Members = [MadeUp.Member("a"), MadeUp.Member("b")];
+        var fresh = record.ReadAfreshAsync(CancellationToken.None);
+        release.Set();
+
+        Assert.Single((await underWay).Of(WatchedSet.LaunchItems).Members);
+        Assert.Equal(2, (await fresh).Of(WatchedSet.LaunchItems).Members.Count);
+        Assert.Equal(2, source.Asked);
+        Assert.Same(await fresh, await record.LatestAsync(CancellationToken.None));
+    }
+
     // SECURITY INVARIANT: a source is asked on every version of macOS, and what it reads where it was not
     // verified is marked unverified and never stands as approved. It is said once.
     [Theory]

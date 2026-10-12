@@ -20,6 +20,9 @@ internal sealed class FakeBaselineRepository : IBaselineRepository
     /// <summary>How many sets were written.</summary>
     public int Writes { get; private set; }
 
+    /// <summary>What an approval waits for before its step begins, as one waits for the store's write lock.</summary>
+    public Func<Task>? BeforeTheStep { get; set; }
+
     public Task<Result<MachineBaseline, Error>> GetAsync(CancellationToken cancellationToken)
     {
         lock (_gate)
@@ -28,10 +31,15 @@ internal sealed class FakeBaselineRepository : IBaselineRepository
         }
     }
 
-    public Task<Result<TResult, Error>> ApproveAsync<TResult>(
+    public async Task<Result<TResult, Error>> ApproveAsync<TResult>(
         Func<MachineBaseline, Result<(BaselineApproval Approval, TResult Result), Error>> approve,
         CancellationToken cancellationToken)
     {
+        if (BeforeTheStep is { } waits)
+        {
+            await waits();
+        }
+
         lock (_gate)
         {
             var decided = approve(MachineBaseline.Stored([.. Sets], [.. Members]));
@@ -49,7 +57,7 @@ internal sealed class FakeBaselineRepository : IBaselineRepository
                 }
             }
 
-            return Task.FromResult(decided.Map(outcome => outcome.Result));
+            return decided.Map(outcome => outcome.Result);
         }
     }
 }

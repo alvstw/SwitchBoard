@@ -31,7 +31,7 @@ public sealed class MachineBaselineTests
     private static MachineBaseline Approved(Inventory inventory, DateTimeOffset? at = null)
     {
         var baseline = MachineBaseline.NeverApproved();
-        Assert.True(baseline.Approve(inventory, inventory.Digest, Operator, at ?? At).IsSuccess);
+        Assert.True(baseline.Approve(inventory, inventory.Digest, Operator, at ?? At, baseline.Revision).IsSuccess);
         return baseline;
     }
 
@@ -66,7 +66,7 @@ public sealed class MachineBaselineTests
         var now = Of(Read(WatchedSet.LaunchItems, MadeUp.Member("a"), MadeUp.Member("b")), Read(WatchedSet.SystemExtensions));
         var instant = At.AddTicks(TimeSpan.TicksPerMillisecond - 1);
 
-        var approval = baseline.Approve(now, now.Digest, Operator, instant).Value;
+        var approval = baseline.Approve(now, now.Digest, Operator, instant, baseline.Revision).Value;
 
         Assert.Null(approval.PreviousAt);
         Assert.Equal([WatchedSet.LaunchItems, WatchedSet.SystemExtensions], approval.Approved.Select(set => set.Set));
@@ -95,7 +95,7 @@ public sealed class MachineBaselineTests
         var now = Of(Read(WatchedSet.LaunchItems, MadeUp.Member("a"), MadeUp.Member("arrived since")));
         var baseline = MachineBaseline.NeverApproved();
 
-        var refused = baseline.Approve(now, shown.Digest, Operator, At);
+        var refused = baseline.Approve(now, shown.Digest, Operator, At, baseline.Revision);
 
         Assert.IsType<InventoryNotAsSeenError>(refused.Error);
         Assert.Null(baseline.ApprovedAt);
@@ -112,7 +112,7 @@ public sealed class MachineBaselineTests
     {
         var now = Of(Read(WatchedSet.LaunchItems));
 
-        Assert.IsType<InvalidValueError>(MachineBaseline.NeverApproved().Approve(now, digest, Operator, At).Error);
+        Assert.IsType<InvalidValueError>(MachineBaseline.NeverApproved().Approve(now, digest, Operator, At, MachineBaseline.NeverApproved().Revision).Error);
     }
 
     // The same digest in capitals names the same bytes, and is still refused: what is not written as it was
@@ -122,7 +122,40 @@ public sealed class MachineBaselineTests
     {
         var now = Of(Read(WatchedSet.LaunchItems));
 
-        Assert.True(MachineBaseline.NeverApproved().Approve(now, now.Digest.ToUpperInvariant(), Operator, At).IsFailure);
+        Assert.True(MachineBaseline.NeverApproved().Approve(now, now.Digest.ToUpperInvariant(), Operator, At, MachineBaseline.NeverApproved().Revision).IsFailure);
+    }
+
+    // SECURITY INVARIANT: of two approvals at once, the slower is refused. An approval names the revision of the
+    // baseline it read before it read the sets, and is refused where another approval was written since: what
+    // was read earlier never takes the place of what was read later.
+    [Fact]
+    public void An_approval_of_a_baseline_approved_again_since_its_revision_was_read_is_refused_and_changes_nothing()
+    {
+        var now = Of(Read(WatchedSet.LaunchItems, MadeUp.Member("a")));
+        var before = MachineBaseline.NeverApproved().Revision;
+        var meanwhile = Approved(now);
+        var held = meanwhile.Sets;
+
+        var refused = meanwhile.Approve(now, now.Digest, Operator, At.AddMinutes(1), before);
+
+        Assert.IsType<BaselineApprovedMeanwhileError>(refused.Error);
+        Assert.Equal(held, meanwhile.Sets);
+        Assert.True(meanwhile.Approve(now, now.Digest, Operator, At.AddMinutes(1), meanwhile.Revision).IsSuccess);
+    }
+
+    [Fact]
+    public void A_baseline_read_again_has_the_same_revision_and_one_approved_again_has_another()
+    {
+        var stored = MachineBaseline.Stored([StoredSetOf(WatchedSet.LaunchItems), StoredSetOf(WatchedSet.SystemExtensions)], []);
+        var again = MachineBaseline.Stored([StoredSetOf(WatchedSet.SystemExtensions), StoredSetOf(WatchedSet.LaunchItems)], []);
+        var revision = stored.Revision;
+        var now = Of(Read(WatchedSet.LaunchItems, MadeUp.Member("a")));
+
+        Assert.Equal(revision, again.Revision);
+        Assert.Equal(revision.GetHashCode(), again.Revision.GetHashCode());
+        Assert.True(stored.Approve(now, now.Digest, Operator, At, revision).IsSuccess);
+        Assert.NotEqual(revision, stored.Revision);
+        Assert.NotEqual(MachineBaseline.NeverApproved().Revision, revision);
     }
 
     [Fact]
@@ -131,7 +164,7 @@ public sealed class MachineBaselineTests
         var now = Of(NotRead(WatchedSet.LaunchItems));
         var baseline = MachineBaseline.NeverApproved();
 
-        Assert.IsType<NothingReadToApproveError>(baseline.Approve(now, now.Digest, Operator, At).Error);
+        Assert.IsType<NothingReadToApproveError>(baseline.Approve(now, now.Digest, Operator, At, baseline.Revision).Error);
         Assert.Empty(baseline.Sets);
     }
 
@@ -144,7 +177,7 @@ public sealed class MachineBaselineTests
         var later = At.AddDays(1);
         var now = Of(Read(WatchedSet.LaunchItems, MadeUp.Member("b")), NotRead(WatchedSet.SystemExtensions));
 
-        var approval = baseline.Approve(now, now.Digest, Approver.Create("dashboard").Value, later).Value;
+        var approval = baseline.Approve(now, now.Digest, Approver.Create("dashboard").Value, later, baseline.Revision).Value;
 
         Assert.Equal(At, approval.PreviousAt);
         Assert.Equal([WatchedSet.LaunchItems], approval.Approved.Select(set => set.Set));

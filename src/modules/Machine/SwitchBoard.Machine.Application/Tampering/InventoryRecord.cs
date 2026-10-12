@@ -95,6 +95,30 @@ internal sealed class InventoryRecord : IInventoryRecord
         return reading.WaitAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Reads every source in a reading that begins after it was asked for. A reading under way may have asked a
+    /// source before then, so it is not joined: the fresh one begins when it ends, and is the one whoever asks
+    /// next joins.
+    /// </summary>
+    public Task<Inventory> ReadAfreshAsync(CancellationToken cancellationToken)
+    {
+        Task<Inventory> reading;
+        lock (_gate)
+        {
+            reading = _reading is { IsCompleted: false } underWay ? AfterAsync(underWay) : Task.Run(ReadAsync, CancellationToken.None);
+            _reading = reading;
+        }
+
+        return reading.WaitAsync(cancellationToken);
+    }
+
+    // What the reading under way comes to is its own to answer for: the fresh one waits for its end, however it ends.
+    private async Task<Inventory> AfterAsync(Task underWay)
+    {
+        await Task.WhenAny(underWay);
+        return await Task.Run(ReadAsync, CancellationToken.None);
+    }
+
     private async Task<Inventory> ReadAsync()
     {
         var running = RunningVersion();

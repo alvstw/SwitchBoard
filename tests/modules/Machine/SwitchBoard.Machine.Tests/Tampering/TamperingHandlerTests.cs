@@ -78,6 +78,55 @@ public sealed class TamperingHandlerTests
         Assert.Equal(0, _store.Writes);
     }
 
+    // SECURITY INVARIANT: of two approvals at once, the slower is refused. Each reads the baseline's revision
+    // before it reads the sets afresh, and is refused under the store's write lock where another approval was
+    // written since: the one that stands is the one that was written first, and the other stores nothing.
+    [Fact]
+    public async Task Of_two_approvals_at_once_the_slower_is_refused_and_the_other_stands()
+    {
+        var shown = await GetAsync();
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowerMayGoOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waited = 0;
+        _store.BeforeTheStep = () =>
+        {
+            if (Interlocked.Exchange(ref waited, 1) == 1)
+            {
+                return Task.CompletedTask;
+            }
+
+            reached.SetResult();
+            return slowerMayGoOn.Task;
+        };
+
+        var slower = ApproveAsync(shown.Digest);
+        await reached.Task;
+        var faster = await ApproveAsync(shown.Digest, new ActorDto(ActorKind.LocalOperator, null, "faster"));
+        slowerMayGoOn.SetResult();
+        var refused = await slower;
+
+        Assert.True(faster.IsSuccess);
+        Assert.IsType<BaselineApprovedMeanwhileError>(refused.Error);
+        Assert.Equal("faster", Set(await GetAsync(), WatchedSet.LaunchItems).Approval!.By);
+        Assert.Equal(2, _store.Writes);
+    }
+
+    // An approval is dated when it is decided, under the store's write lock, and not before it waited for it.
+    [Fact]
+    public async Task An_approval_is_dated_as_it_is_decided_and_not_before_it_waited_for_the_store()
+    {
+        var shown = await GetAsync();
+        _store.BeforeTheStep = () =>
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            return Task.CompletedTask;
+        };
+
+        var approved = await ApproveAsync(shown.Digest);
+
+        Assert.Equal(Start.AddMinutes(1), Set(approved.Value, WatchedSet.LaunchItems).Approval!.At);
+    }
+
     [Fact]
     public async Task Approving_what_was_shown_stores_it_answers_every_set_as_approved_and_is_audited()
     {

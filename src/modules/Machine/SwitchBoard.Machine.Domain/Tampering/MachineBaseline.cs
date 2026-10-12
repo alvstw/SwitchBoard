@@ -27,6 +27,9 @@ public sealed class MachineBaseline : AggregateRoot<MachineBaselineId>
     /// <summary>What is approved, one entry for each set that ever was, in the order a person reads them.</summary>
     public IReadOnlyList<ApprovedSet> Sets => [.. _sets.Values.OrderBy(set => set.Set)];
 
+    /// <summary>Which approvals it holds: another approval since, here or in another program, makes another.</summary>
+    public BaselineRevision Revision => new(_sets.Values.Select(set => set.Id));
+
     /// <summary>When a set was last approved, or null when none ever was.</summary>
     public DateTimeOffset? ApprovedAt => _sets.Count > 0 ? _sets.Values.Max(set => set.At) : null;
 
@@ -88,10 +91,12 @@ public sealed class MachineBaseline : AggregateRoot<MachineBaselineId>
     /// Takes what is on this Mac now as approved, set by set. Every set that was read is approved as it was read,
     /// replacing what was approved of it before; a set that could not be read keeps what was approved of it, or
     /// stays not approved. It names the digest of the inventory whoever approves was shown, and is refused when
-    /// that is not the inventory it is approving.
+    /// that is not the inventory it is approving. It names too the revision of the baseline read before the
+    /// inventory was, and is refused when another approval was written since.
     /// </summary>
-    public Result<BaselineApproval, Error> Approve(Inventory now, string? digest, Approver by, DateTimeOffset at)
+    public Result<BaselineApproval, Error> Approve(Inventory now, string? digest, Approver by, DateTimeOffset at, BaselineRevision readBefore)
     {
+        ArgumentNullException.ThrowIfNull(readBefore);
         ArgumentNullException.ThrowIfNull(now);
         ArgumentNullException.ThrowIfNull(by);
 
@@ -99,6 +104,14 @@ public sealed class MachineBaseline : AggregateRoot<MachineBaselineId>
         {
             return new InvalidValueError(
                 $"The digest is the one the watched sets were answered with: {TamperingConsts.DigestLength} characters of lowercase hexadecimal.");
+        }
+
+        // SECURITY INVARIANT: of two approvals at once, the slower is refused. An approval names the revision of
+        // the baseline it read before it read the sets, and is refused where another approval was written since:
+        // what was read earlier never takes the place of what was read later.
+        if (!readBefore.Equals(Revision))
+        {
+            return new BaselineApprovedMeanwhileError();
         }
 
         // SECURITY INVARIANT: what is approved is what was looked at. The sets are read again on their own, and

@@ -295,6 +295,10 @@ public sealed class MachineBaselineStoreTests
     [InlineData("UPDATE machine_baseline_member SET id = upper(id)", SetState.Changed)]
     [InlineData("UPDATE machine_baseline_member SET id = '00000000-0000-0000-0000-000000000000' WHERE rowid = (SELECT min(rowid) FROM machine_baseline_member)", SetState.Changed)]
     [InlineData("PRAGMA foreign_keys = OFF; UPDATE machine_baseline_member SET set_id = '01900000-0000-7000-8000-000000000099'", SetState.Changed)]
+    [InlineData("UPDATE machine_baseline_set SET approved_by = CAST(CAST(approved_by AS BLOB) || x'ff' AS TEXT)", SetState.NotApproved)]
+    [InlineData("UPDATE machine_baseline_set SET approved_on = CAST(CAST(approved_on AS BLOB) || x'c0' AS TEXT)", SetState.NotApproved)]
+    [InlineData("UPDATE machine_baseline_member SET identity = CAST(CAST(identity AS BLOB) || x'ff' AS TEXT) WHERE rowid = (SELECT min(rowid) FROM machine_baseline_member)", SetState.Changed)]
+    [InlineData("UPDATE machine_baseline_member SET identity = CAST(x'eda080' AS TEXT) WHERE rowid = (SELECT min(rowid) FROM machine_baseline_member)", SetState.Changed)]
     public async Task A_row_written_around_the_checks_is_not_taken_as_approved(string sql, SetState stands)
     {
         await using var store = await StoreAsync();
@@ -310,6 +314,30 @@ public sealed class MachineBaselineStoreTests
         Assert.True(baseline.NotUnderstood > 0);
 
         Assert.Equal(SetState.AsApproved, LaunchItems(await ApprovedAsync(store)).State);
+    }
+
+    // SECURITY INVARIANT: a stored text is taken as the text its bytes are, or not at all. The tables can say how
+    // long a text is and that it holds no NUL, but not that its bytes are text: a replacement character someone
+    // wrote stands as written, and bytes that are no text are not understood, never read as that character.
+    [Fact]
+    public async Task A_replacement_character_that_was_written_stands_and_bytes_that_are_no_text_are_not_understood()
+    {
+        await using var store = await StoreAsync();
+        await WriteByHandAsync(
+            store,
+            $"PRAGMA foreign_keys = ON; {SetInto} ('{SetId}', 1, 1760000000000, 'someone' || char(65533), NULL); "
+            + $"{MemberInto} ('{MemberId}', '{SetId}', 'a' || char(65533), '{Digest}'), ('01900000-0000-7000-8000-000000000011', '{SetId}', CAST(x'61ff' AS TEXT), '{Digest}')");
+
+        var baseline = (await BaselineAsync(store)).Value;
+
+        var held = Assert.Single(baseline.Sets);
+        Assert.Equal("someone�", held.By.Value);
+        Assert.Equal(["a�"], held.Members.Select(member => member.Member.Identity.Value));
+        Assert.Equal(1, baseline.NotUnderstood);
+
+        await WriteByHandAsync(store, "UPDATE machine_baseline_set SET approved_by = CAST(x'736f6d656f6e65ff' AS TEXT)");
+
+        Assert.Empty((await BaselineAsync(store)).Value.Sets);
     }
 
     // SECURITY INVARIANT: where the module's tables are not there, the baseline cannot be read: reading fails,

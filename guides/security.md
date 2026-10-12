@@ -191,8 +191,12 @@ Read this when your change is at something a caller, a browser, the engine, or a
     and of another kind is not taken for one that is not there, a name is checked and not cleaned, an identity
     is in the form the model makes, and two rows of one member are both dropped. What is not understood is
     dropped, and then shows as not approved or as added, never as approved. The rows are read with checks of
-    kind, of length in characters and in bytes, and of a NUL, and with a bound on their count. The tables
-    refuse the same values, and do not bound the count.
+    kind, of length in characters and in bytes, of a NUL, and of a key's and a fingerprint's form, and with a
+    bound on their count. A name, a version, and an identity are read as bytes and decoded strictly: bytes
+    that are not text are not understood, and a replacement character that was written stays apart from one a
+    decoder would put in. The tables refuse what fails those checks of kind, length, NUL, and form. They do
+    not bound the count, cannot tell that a text's bytes are text, and take values the model then refuses,
+    such as a name with a space before it or a number that is no watched set.
   - A store that another program holds, that cannot be opened, or that does not hold the baseline's tables is
     answered as unavailable, and nothing of an approval is stored.
   - A member's identity is a map of this Mac's weak places. It is in no log line, no exception, and no

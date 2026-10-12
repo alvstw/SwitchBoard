@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Unicode;
 using CSharpFunctionalExtensions;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -20,12 +21,14 @@ internal sealed class StoredSetRow
 
     public long? At { get; set; }
 
-    public string? By { get; set; }
+    /// <summary>The bytes of the name, as the store holds them.</summary>
+    public byte[]? By { get; set; }
 
     /// <summary>Whether a version is there at all, whatever it is.</summary>
     public bool OnHeld { get; set; }
 
-    public string? On { get; set; }
+    /// <summary>The bytes of the version, as the store holds them.</summary>
+    public byte[]? On { get; set; }
 }
 
 /// <summary>What one reading of a member's row gives: each value, or nothing where what is there cannot be one.</summary>
@@ -35,7 +38,8 @@ internal sealed class StoredMemberRow
 
     public string? SetId { get; set; }
 
-    public string? Identity { get; set; }
+    /// <summary>The bytes of the identity, as the store holds them.</summary>
+    public byte[]? Identity { get; set; }
 
     public string? Fingerprint { get; set; }
 }
@@ -67,16 +71,16 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
         + $"{Checked(BaselineTables.IsId(BaselineTables.Id), BaselineTables.Id, nameof(StoredSetRow.Id))}, "
         + $"{Checked(BaselineTables.IsSet(BaselineTables.WatchedSet), BaselineTables.WatchedSet, nameof(StoredSetRow.Set))}, "
         + $"{Checked(BaselineTables.IsInstant(BaselineTables.ApprovedAt), BaselineTables.ApprovedAt, nameof(StoredSetRow.At))}, "
-        + $"{Checked(BaselineTables.Bounded(BaselineTables.ApprovedBy, TamperingConsts.MaxApproverLength), BaselineTables.ApprovedBy, nameof(StoredSetRow.By))}, "
+        + $"{CheckedBytes(BaselineTables.Bounded(BaselineTables.ApprovedBy, TamperingConsts.MaxApproverLength), BaselineTables.ApprovedBy, nameof(StoredSetRow.By))}, "
         + $"{BaselineTables.ApprovedOn} IS NOT NULL AS \"{nameof(StoredSetRow.OnHeld)}\", "
-        + $"{Checked(BaselineTables.Bounded(BaselineTables.ApprovedOn, BaselineTables.MaxVersionLength), BaselineTables.ApprovedOn, nameof(StoredSetRow.On))} "
+        + $"{CheckedBytes(BaselineTables.Bounded(BaselineTables.ApprovedOn, BaselineTables.MaxVersionLength), BaselineTables.ApprovedOn, nameof(StoredSetRow.On))} "
         + string.Create(CultureInfo.InvariantCulture, $"FROM {BaselineTables.Sets} LIMIT {MostSetRows + 1}");
 
     private static readonly string ReadMembers =
         "SELECT "
         + $"{Checked(BaselineTables.IsId(BaselineTables.Id), BaselineTables.Id, nameof(StoredMemberRow.Id))}, "
         + $"{Checked(BaselineTables.IsId(BaselineTables.SetId), BaselineTables.SetId, nameof(StoredMemberRow.SetId))}, "
-        + $"{Checked(BaselineTables.Bounded(BaselineTables.Identity, TamperingConsts.MaxIdentityLength), BaselineTables.Identity, nameof(StoredMemberRow.Identity))}, "
+        + $"{CheckedBytes(BaselineTables.Bounded(BaselineTables.Identity, TamperingConsts.MaxIdentityLength), BaselineTables.Identity, nameof(StoredMemberRow.Identity))}, "
         + $"{Checked(BaselineTables.IsFingerprint(BaselineTables.Fingerprint), BaselineTables.Fingerprint, nameof(StoredMemberRow.Fingerprint))} "
         + string.Create(CultureInfo.InvariantCulture, $"FROM {BaselineTables.Members} LIMIT {MostMemberRows + 1}");
 
@@ -172,9 +176,17 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
         }
 
         return MachineBaseline.Stored(
-            [.. sets.Select(row => new StoredSet(row.Id, row.Set, row.At is { } at ? DateTimeOffset.FromUnixTimeMilliseconds(at) : null, row.By, row.OnHeld, row.On))],
-            [.. members.Select(row => new StoredMember(row.Id, row.SetId, row.Identity, row.Fingerprint))]);
+            [.. sets.Select(row => new StoredSet(row.Id, row.Set, row.At is { } at ? DateTimeOffset.FromUnixTimeMilliseconds(at) : null, TextOf(row.By), row.OnHeld, TextOf(row.On)))],
+            [.. members.Select(row => new StoredMember(row.Id, row.SetId, TextOf(row.Identity), row.Fingerprint))]);
     }
+
+    // SECURITY INVARIANT: a stored text is the text its bytes are, or nothing. The store reads a byte that is no
+    // character as the replacement character, and the tables can bound a text but cannot say that its bytes are
+    // text. So a name, a version, and an identity are read as bytes and decoded strictly: bytes that are not text
+    // whole are not understood, and a replacement character that was written stays apart from one a decoder puts
+    // in. A key and a fingerprint are read as text: their checks let through only bytes that are those characters.
+    private static string? TextOf(byte[]? stored) =>
+        stored is not null && Utf8.IsValid(stored) ? Encoding.UTF8.GetString(stored) : null;
 
     private async Task<Result<TResult, Error>> ApproveInOneStepAsync<TResult>(
         Func<MachineBaseline, Result<(BaselineApproval Approval, TResult Result), Error>> approve,
@@ -239,4 +251,6 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
     private static SqliteParameter ApprovalParameter(ApprovedSet set) => new("@id", SqliteType.Text) { Value = set.Id.ToString() };
 
     private static string Checked(string check, string column, string name) => $"CASE WHEN {check} THEN {column} END AS \"{name}\"";
+
+    private static string CheckedBytes(string check, string column, string name) => $"CASE WHEN {check} THEN CAST({column} AS BLOB) END AS \"{name}\"";
 }

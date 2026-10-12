@@ -1,6 +1,6 @@
 # Verified Commands
 
-Read this when you are about to build, test, run a tool, or start a program. The local commands have been tried as written. Both workflows have run to their end on GitHub, the Release workflow as a rehearsal on a branch; building a release from a tag there, and `publish`, have not yet run on GitHub.
+Read this when you are about to build, test, run a tool, or start a program. The local commands have been tried as written. Both workflows have run to their end on GitHub: the Release workflow as a rehearsal on a branch, and on a tag, where it built and published 0.3.0-beta.3.
 
 - `dotnet run --file tools/check.cs`: the one command for "before saying it is done". The locked restore, the
   build, the tests, the formatting, and the dashboard's install and check, in that order; it stops at the first

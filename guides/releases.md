@@ -38,10 +38,14 @@ Read this when your change would make a release differ, or when you build a rele
   is there. Test settings may shorten these limits and never lengthen them. Scratch cleanup failure is reported separately. A run cancelled or killed
   from outside reports nothing: inspect the tag's release on GitHub, its draft or public state and its assets
   before retrying; do not rebuild the version while a release may be there.
-  None of this sequence has yet run against GitHub. A person watches the first real use, including the
-  creation response, uploads and digest readbacks. The owner must set a GitHub tag ruleset for release tags
-  (`v*`) that prevents updates and deletions, with no bypass applicable to publication. That rule is what
-  closes the time between checking the remote tag and making the draft public; its existence is not assumed.
+  This sequence has run against GitHub once, to its end, for 0.3.0-beta.3; what it does when a step fails
+  has run only against stand-ins, in `ReleaseToolTests`. A GitHub tag ruleset for release tags (`v*`)
+  prevents updates and deletions, with no bypass applicable to publication. That rule is what closes the
+  time between checking the remote tag and making the draft public; the tool does not check that it is there.
+  The rule covers tags only. The files of a release are held by GitHub's immutable releases, which are on
+  for the repository: a release published while they are on can have no file added, changed or deleted.
+  0.3.0-beta.3 was published before, and its files can still be replaced by whoever may write to the
+  repository. The tool checks neither setting, and no word looks at a release's files again.
 - **How a version moves.** `set <version>` names it, or `bump` works the next one out. The work is done.
   `bundle` builds its release and verifies it, as a check, and deletes it. The owner says that it is to be
   released. The work is committed. `release` builds that commit, copied out of Git and nothing else, as a

@@ -224,12 +224,15 @@ public sealed partial class ReleaseDocumentTests : IDisposable
     }
 
     [Fact]
-    public void The_release_guides_say_what_has_not_run_and_what_a_hash_cannot_protect()
+    public void The_release_guides_say_what_has_run_only_against_stand_ins_and_what_a_hash_cannot_protect()
     {
         var guides = Path.Combine(RepositoryRoot(), "guides");
         var releases = File.ReadAllText(Path.Combine(guides, "releases.md"));
         var commands = File.ReadAllText(Path.Combine(guides, "commands.md"));
-        Assert.Contains("have not yet run on GitHub", commands, StringComparison.Ordinal);
+        Assert.Contains("on a tag, where it built and published", commands, StringComparison.Ordinal);
+        Assert.DoesNotContain("not yet run", commands, StringComparison.Ordinal);
+        Assert.Contains("has run only against stand-ins", releases, StringComparison.Ordinal);
+        Assert.Contains("The rule covers tags only", releases, StringComparison.Ordinal);
         Assert.Contains("as a kept release", releases, StringComparison.Ordinal);
         Assert.Contains("same account", releases, StringComparison.Ordinal);
         Assert.Contains("before any hash is taken", releases, StringComparison.Ordinal);

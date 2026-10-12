@@ -7,9 +7,17 @@ versions only, and the beta being built while there is one.
 
 ## 0.3.0-beta.3
 
-Not released yet. To be the first release built on GitHub: tagged here, built and published by the Release
-workflow. It goes that way before 0.3.0 does, so that building from a tag and `publish` are first used on a
-beta.
+2026-10-12, commit `5a434a5`, tag `v0.3.0-beta.3`. The first release built on GitHub: proven and tagged on
+the owner's Mac with `release --elsewhere`, then built from the tag, verified, and published by the Release
+workflow, started on the tag by hand (run 38215034475). The first use of `publish`.
+`switchboard-0.3.0-beta.3-osx-arm64.zip`, SHA-256 `2f242c8716a0ce8da9de785609ceccd91dce11c99fb50887c2ba5afd638839f2`.
+A prerelease on GitHub, with the zip and its `.sha256`. No zip built here was kept or uploaded.
+
+What was proven where. Here, before the tag: a build of the commit passed verification and upgraded from
+0.2.1 and from 0.3.0-beta.2, and the tag says so. On GitHub: what was built there passed verification,
+without an upgrade. Here again, afterwards: the published zip was downloaded, has the SHA-256 above, which is
+the one the build job put out and the digest GitHub holds, and `verify` passed with it as an upgrade from
+each of the two earlier zips. It has not been installed by an administrator.
 
 Since 0.3.0-beta.2:
 
@@ -21,6 +29,23 @@ Since 0.3.0-beta.2:
 - Moving to it from 0.3.0-beta.1 or 0.3.0-beta.2: `plan`, then `upgrade`, from the new folder. Tokens and
   the audit trail are kept, since a beta and this release use the same store. The public notes do not say
   this: they hold versions only.
+
+Known:
+
+- The next version cannot be released yet. `release` proves an upgrade from the newest release below it,
+  which is now this one, and holds that zip to the SHA-256 its tag names; the tag of a release built on
+  GitHub names none, so the tool refuses, with the zip or without it.
+- The two files on GitHub can be replaced by whoever may write to the repository. The rule on tags does not
+  cover them, and nothing looks at them again after `publish` has read them back. GitHub's immutable
+  releases were turned on for the repository afterwards; they hold releases published from then on, and
+  not this one.
+- `verify --from` with a path that is not a full one refuses, naming an earlier release with no name.
+- On GitHub's runner, macOS 26.6.2, four tests of `Machine.MacOS.Tests` are skipped: they compare what two
+  readers of this Mac's protections read with another way of asking, and those readers are verified on
+  27.0.1 only.
+- The .NET runtime and the SQLite binding inside the command and the daemon carry paths of the machines
+  that built those two. No path of SwitchBoard's source, of the runner's checkout, or of the owner's Mac is
+  in any program of the release.
 
 ## 0.3.0-beta.2
 

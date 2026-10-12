@@ -44,9 +44,10 @@ public sealed class PersistenceTests
         var second = await store.MigrateAsync();
 
         // The platform's tables, and then every other owner's: one door for the whole store.
-        Assert.Equal(2, first.Count);
+        Assert.Equal(3, first.Count);
         Assert.EndsWith("_CreateAccessTokensAndAuditTrail", first[0], StringComparison.Ordinal);
         Assert.EndsWith("_CreateRecoveryPolicy", first[1], StringComparison.Ordinal);
+        Assert.EndsWith("_CreateMachineBaseline", first[2], StringComparison.Ordinal);
         Assert.Empty(second);
     }
 
@@ -86,6 +87,8 @@ public sealed class PersistenceTests
                 "control_audit_chain_end|id|INTEGER",
                 "control_audit_chain_start|id|INTEGER",
                 "control_audit_entries|id|TEXT",
+                "machine_baseline_member|id|TEXT",
+                "machine_baseline_set|id|TEXT",
                 "network_recovery_policy|id|INTEGER",
             ],
             await AskByHandAsync(

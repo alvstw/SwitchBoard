@@ -75,8 +75,8 @@ Every owner has the same projects, named `SwitchBoard.<Owner>.<Role>`, so that k
 | Something a program hosts for as long as it runs | a port in the owner's `Abstractions`, what runs in the owner's `Application`, and its host in `src/executables/SwitchBoard.Daemon/Hosting/` |
 | Something that talks to mihomo | `SwitchBoard.Network.Mihomo`, and nowhere else |
 | Something that asks this Mac: an interface, a route, a resolver | `SwitchBoard.Network.MacOS` |
-| Something that reads this Mac's own state: a call into macOS, a file of its own, a property list | `SwitchBoard.Machine.MacOS`, one class for each source, behind `IProtectionSource`. What reads this Mac's network, its interfaces, its route table, its lease, is the Network module's and is in `SwitchBoard.Network.MacOS` |
-| A table, a mapping, a migration | the owner's `Persistence` project: `SwitchBoard.Platform.Persistence`, `SwitchBoard.Network.Persistence` |
+| Something that reads this Mac's own state: a call into macOS, a file of its own, a property list | `SwitchBoard.Machine.MacOS`, one class for each source, behind `IProtectionSource`, or `IWatchedSetSource` for a watched set. What reads this Mac's network, its interfaces, its route table, its lease, is the Network module's and is in `SwitchBoard.Network.MacOS` |
+| A table, a mapping, a migration | the owner's `Persistence` project: `SwitchBoard.Platform.Persistence`, `SwitchBoard.Network.Persistence`, `SwitchBoard.Machine.Persistence` |
 | The registration of any of these | the owner's `<Owner>Module`, or the adapter's own `Add…` method; then `AddSwitchBoard` in composition names it |
 | An HTTP route | `src/executables/SwitchBoard.Daemon/Endpoints/<Owner>/<Feature>/`, at `/v1/<owner>/<feature>/…` |
 | A command word | `src/executables/SwitchBoard.Cli/Commands/<Owner>/<Feature>/`, as `switchboard <owner> <feature> … <verb>` |

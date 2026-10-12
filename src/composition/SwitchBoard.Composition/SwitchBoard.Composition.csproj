@@ -23,6 +23,7 @@
     <ProjectReference Include="../../modules/Machine/SwitchBoard.Machine.Internal/SwitchBoard.Machine.Internal.csproj" PrivateAssets="compile" />
     <ProjectReference Include="../../modules/Machine/SwitchBoard.Machine.Domain/SwitchBoard.Machine.Domain.csproj" PrivateAssets="compile" />
     <ProjectReference Include="../../modules/Machine/SwitchBoard.Machine.Application/SwitchBoard.Machine.Application.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="../../modules/Machine/SwitchBoard.Machine.Persistence/SwitchBoard.Machine.Persistence.csproj" PrivateAssets="compile" />
     <ProjectReference Include="../../modules/Machine/SwitchBoard.Machine.MacOS/SwitchBoard.Machine.MacOS.csproj" PrivateAssets="compile" />
   </ItemGroup>
 </Project>

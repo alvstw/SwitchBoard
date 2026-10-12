@@ -1,15 +1,18 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using SwitchBoard.Machine.Abstractions.Posture;
+using SwitchBoard.Machine.Abstractions.Tampering;
 using SwitchBoard.Machine.Application.Posture;
+using SwitchBoard.Machine.Application.Tampering;
 using SwitchBoard.Machine.Internal.Posture;
+using SwitchBoard.Machine.Internal.Tampering;
 using Wolverine;
 
 namespace SwitchBoard.Machine.Application;
 
 /// <summary>
-/// The machine module as composition sees it: this Mac's own posture, read and never changed. Composition calls
-/// both methods; nothing else does.
+/// The machine module as composition sees it: this Mac's own posture, and its watched sets held against the
+/// baseline the owner approved, read and never changed. Composition calls both methods; nothing else does.
 /// </summary>
 public static class MachineModule
 {
@@ -22,6 +25,12 @@ public static class MachineModule
         services.TryAddSingleton<PostureRecord>();
         services.TryAddSingleton<IPostureRecord>(provider => provider.GetRequiredService<PostureRecord>());
         services.TryAddSingleton<IPostureReader, PostureReader>();
+
+        // The watched sets are kept the same way, and read on the same clock where a program hosts their reader.
+        // Where the baseline is stored, the module's persistence registers.
+        services.TryAddSingleton<InventoryRecord>();
+        services.TryAddSingleton<IInventoryRecord>(provider => provider.GetRequiredService<InventoryRecord>());
+        services.TryAddSingleton<IInventoryReader, InventoryReader>();
 
         return services;
     }
@@ -37,5 +46,7 @@ public static class MachineModule
         // Their implementations are internal to their assemblies, and this keeps the generated code independent
         // of which implementation a host or a test registers.
         options.CodeGeneration.AlwaysUseServiceLocationFor<IPostureRecord>();
+        options.CodeGeneration.AlwaysUseServiceLocationFor<IInventoryRecord>();
+        options.CodeGeneration.AlwaysUseServiceLocationFor<IBaselineRepository>();
     }
 }

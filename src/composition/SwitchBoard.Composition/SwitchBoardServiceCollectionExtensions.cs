@@ -2,6 +2,7 @@ using JasperFx.CodeGeneration;
 using Microsoft.Extensions.DependencyInjection;
 using SwitchBoard.Machine.Application;
 using SwitchBoard.Machine.MacOS;
+using SwitchBoard.Machine.Persistence;
 using SwitchBoard.Network.Application;
 using SwitchBoard.Network.MacOS;
 using SwitchBoard.Network.Mihomo;
@@ -32,6 +33,7 @@ public static class SwitchBoardServiceCollectionExtensions
         services.AddMacOSRoutes();
 
         services.AddMachineModule();
+        services.AddMachinePersistence();
         services.AddMacOSPosture();
 
         // SECURITY INVARIANT: extensions are never discovered by scanning assemblies. Only what is configured

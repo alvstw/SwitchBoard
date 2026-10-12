@@ -19,6 +19,7 @@ Read this when you are about to build, test, run a tool, or start a program. The
   runs as the caller, without opening or making a store.
 - `dotnet ef migrations add <Name> --project src/platform/SwitchBoard.Platform.Persistence --startup-project src/platform/SwitchBoard.Platform.Persistence --output-dir Migrations`
 - `dotnet ef migrations add <Name> --project src/modules/Network/SwitchBoard.Network.Persistence --startup-project src/modules/Network/SwitchBoard.Network.Persistence --output-dir Migrations`
+- `dotnet ef migrations add <Name> --project src/modules/Machine/SwitchBoard.Machine.Persistence --startup-project src/modules/Machine/SwitchBoard.Machine.Persistence --output-dir Migrations`
 - `dotnet run --file tools/release.cs -- status`: what the tree says of the version being worked on. Changes nothing.
 - `dotnet run --file tools/release.cs -- set <version>`: writes `VERSION`.
 - `dotnet run --file tools/release.cs -- bump <alpha|beta|release|patch|minor|major> [--alpha|--beta]`: works the

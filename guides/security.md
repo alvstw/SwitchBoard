@@ -173,6 +173,19 @@ Read this when your change is at something a caller, a browser, the engine, or a
     is told how many administrators there are. The names are in no detail, no log line, and no printed reading.
     The posture command reads as whoever runs it, without a store on an installed Mac, and shows the names
     that account may read from macOS.
+  - The tampering watch holds each watched set against the baseline the owner approved. A set that was not
+    read is `NotRead` against it, never as approved, and keeps nothing it held before. A set read on a version
+    its source was not verified on stands `Unverified` where it would stand `AsApproved`, and a change is
+    `Changed` wherever it is seen. Nothing approves but a person: the reading on the clock only reads.
+  - An approval names the digest of the inventory it was shown, and is refused unless the sets read there and
+    then are that inventory, member for member. The digest is of every set, whether it was read, and each
+    member's identity and fingerprint, and of nothing else, so that reading the same sets again does not make
+    what was looked at stale.
+  - The baseline in the store is input. A set or a member is approved only where every value of it is
+    understood; what is not is dropped, and then shows as not approved or as added, never as approved. The
+    rows are read with checks of kind and size and a bound on their count, and the tables refuse the same.
+  - A member's identity is a map of this Mac's weak places. It is in no log line, no exception, and no
+    `ToString` of the model, and a source that fails is logged by the kind of its failure, not its text.
   - "On" is not good news for every protection. What is shown as good or bad goes by a reading's `Standing`,
     which the model works out from which way the protection's switch means: a sharing service that is on
     stands exposed.

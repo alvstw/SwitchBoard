@@ -39,6 +39,7 @@ public sealed partial class ArchitectureTests
     private const string MachineDomain = "SwitchBoard.Machine.Domain";
     private const string MachineInternal = "SwitchBoard.Machine.Internal";
     private const string MachineApplication = "SwitchBoard.Machine.Application";
+    private const string MachinePersistence = "SwitchBoard.Machine.Persistence";
     private const string MachineMacOS = "SwitchBoard.Machine.MacOS";
     private const string Composition = "SwitchBoard.Composition";
     private const string Daemon = "SwitchBoard.Daemon";
@@ -113,14 +114,15 @@ public sealed partial class ArchitectureTests
         { MachineAbstractions, [] },
         { MachineDomain, [Kernel, MachineContracts] },
         { MachineInternal, [Kernel, MachineContracts, MachineDomain] },
-        { MachineApplication, [Kernel, MachineContracts, MachineAbstractions, MachineDomain, MachineInternal] },
+        { MachineApplication, [Kernel, PlatformContracts, PlatformAbstractions, MachineContracts, MachineAbstractions, MachineDomain, MachineInternal] },
+        { MachinePersistence, [Kernel, PlatformAbstractions, MachineContracts, MachineDomain, MachineInternal] },
         { MachineMacOS, [Kernel, MachineContracts, MachineDomain, MachineInternal] },
         {
             Composition,
             [
                 Kernel, PlatformContracts, PlatformAbstractions, PlatformDomain, PlatformInternal, PlatformApplication, PlatformPersistence,
                 NetworkContracts, NetworkDomain, NetworkInternal, NetworkApplication, NetworkPersistence, Mihomo, NetworkMacOS,
-                MachineContracts, MachineDomain, MachineInternal, MachineApplication, MachineMacOS,
+                MachineContracts, MachineDomain, MachineInternal, MachineApplication, MachinePersistence, MachineMacOS,
             ]
         },
         {
@@ -165,6 +167,7 @@ public sealed partial class ArchitectureTests
 
         // The machine module reads this Mac and sends nothing anywhere: none of it can name a connection.
         { MachineApplication, [EntityFramework, Sqlite, AspNetCore, FastEndpoints, Networking, Terminal] },
+        { MachinePersistence, [AspNetCore, FastEndpoints, Networking, Wolverine, JasperFx, ReverseProxy, Terminal] },
         { MachineMacOS, [EntityFramework, Sqlite, AspNetCore, FastEndpoints, Networking, Wolverine, JasperFx, ReverseProxy, Terminal] },
 
         // The one adapter that has to listen for a browser and relay the engine's own protocol.
@@ -237,6 +240,7 @@ public sealed partial class ArchitectureTests
     {
         Assert.Contains(References(PlatformPersistence), reference => Matches(reference, EntityFramework));
         Assert.Contains(References(NetworkPersistence), reference => Matches(reference, EntityFramework));
+        Assert.Contains(References(MachinePersistence), reference => Matches(reference, EntityFramework));
         Assert.Contains(Uses(Cli), reference => reference == NetworkContracts);
         Assert.Contains(References(Mihomo), reference => Matches(reference, Http));
         Assert.Contains(References(Mihomo), reference => Matches(reference, Sockets));
@@ -254,6 +258,8 @@ public sealed partial class ArchitectureTests
         Assert.Contains(Uses(NetworkApplication), reference => reference == PlatformAbstractions);
         Assert.Contains(Uses(PlatformDomain), reference => reference == Kernel);
         Assert.Contains(Uses(Composition), reference => reference == MachineApplication);
+        Assert.Contains(Uses(Composition), reference => reference == MachinePersistence);
+        Assert.Contains(Uses(MachineApplication), reference => reference == PlatformAbstractions);
         Assert.Contains(Uses(Composition), reference => reference == MachineMacOS);
         Assert.Contains(Uses(MachineMacOS), reference => reference == MachineInternal);
         Assert.Contains(Uses(Daemon), reference => reference == MachineAbstractions);
@@ -593,7 +599,7 @@ public sealed partial class ArchitectureTests
     public void Nothing_of_the_machine_module_can_reach_the_network()
     {
         var machine = Assemblies.Keys.Where(assembly => Owner(assembly) == "Machine").ToList();
-        Assert.Equal(6, machine.Count);
+        Assert.Equal(7, machine.Count);
 
         var violations =
             from assembly in machine
@@ -785,7 +791,7 @@ public sealed partial class ArchitectureTests
             .ToList();
         var controlCommands = RequestTypes().Select(request => request.Type).Where(type => typeof(IControlCommand).IsAssignableFrom(type)).ToList();
 
-        Assert.Equal(6, controlCommands.Count);
+        Assert.Equal(7, controlCommands.Count);
         Assert.Equal(controlCommands.Count, controlHandlers.Count);
         Assert.All(controlHandlers, handler => Assert.Contains(
             handler.GetParameters(),

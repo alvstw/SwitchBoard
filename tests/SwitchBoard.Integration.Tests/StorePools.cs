@@ -11,14 +11,15 @@ namespace SwitchBoard.Integration.Tests;
 internal static class StorePools
 {
     /// <summary>
-    /// Closes them, by every way a pooled connection to that file is opened here: the store's own, and the
-    /// two the tests open by hand. A connection opened with pooling off is in no pool.
+    /// Closes them, by every way a pooled connection to that file is opened here: the platform's own, the machine
+    /// module's, which waits for the store as long as its statements do, and the two the tests open by hand. A connection opened with pooling off is in no pool.
     /// </summary>
     public static void CloseFor(string databasePath)
     {
         string[] ways =
         [
             new SqliteConnectionStringBuilder { DataSource = databasePath, ForeignKeys = true }.ToString(),
+            new SqliteConnectionStringBuilder { DataSource = databasePath, ForeignKeys = true, DefaultTimeout = 5 }.ToString(),
             $"Data Source={databasePath}",
             $"Data Source={databasePath};Mode=ReadOnly",
         ];

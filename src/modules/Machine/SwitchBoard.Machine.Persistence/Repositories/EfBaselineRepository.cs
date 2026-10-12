@@ -45,6 +45,9 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
     /// <summary>The most rows of approved sets that are read: far more than there are sets, and no more.</summary>
     internal const int MostSetRows = 64;
 
+    private const string NotRead = "The baseline was not read";
+    private const string NotApproved = "Nothing was approved";
+
     /// <summary>The most members written by one statement. Each takes three values, well within what one statement may take.</summary>
     internal const int MembersInOneStatement = 200;
 
@@ -93,6 +96,43 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
 
     public async Task<Result<MachineBaseline, Error>> GetAsync(CancellationToken cancellationToken)
     {
+        try
+        {
+            return await ReadWholeAsync(cancellationToken);
+        }
+        catch (SqliteException refused)
+        {
+            if (await dbContext.AsExpectedAsync(refused, NotRead) is { } failed)
+            {
+                return failed;
+            }
+
+            throw;
+        }
+    }
+
+    public async Task<Result<TResult, Error>> ApproveAsync<TResult>(
+        Func<MachineBaseline, Result<(BaselineApproval Approval, TResult Result), Error>> approve,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ApproveInOneStepAsync(approve, cancellationToken);
+        }
+        catch (SqliteException refused)
+        {
+            // The step was taken back as it ended: nothing of the approval is stored.
+            if (await dbContext.AsExpectedAsync(refused, NotApproved) is { } failed)
+            {
+                return failed;
+            }
+
+            throw;
+        }
+    }
+
+    private async Task<Result<MachineBaseline, Error>> ReadWholeAsync(CancellationToken cancellationToken)
+    {
         // Inside the step an approval holds, the read is part of that step, and of the moment it holds.
         if (dbContext.Database.CurrentTransaction is not null)
         {
@@ -101,8 +141,8 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
 
         // SECURITY INVARIANT: the baseline is read whole or not at all. Its sets and their members are read of
         // one moment, so that an approval another program writes meanwhile is all of what is read or none of it.
-        // The step takes no lock until it first reads, and then only the one every reader takes: it holds no
-        // other reader up, and a writer only until both tables have been read.
+        // The step reads the moment its first statement saw, whatever is written after it: in the store's
+        // write-ahead log, it holds up no writer and no other reader.
         await dbContext.Database.OpenConnectionAsync(cancellationToken);
         try
         {
@@ -136,7 +176,7 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
             [.. members.Select(row => new StoredMember(row.Id, row.SetId, row.Identity, row.Fingerprint))]);
     }
 
-    public async Task<Result<TResult, Error>> ApproveAsync<TResult>(
+    private async Task<Result<TResult, Error>> ApproveInOneStepAsync<TResult>(
         Func<MachineBaseline, Result<(BaselineApproval Approval, TResult Result), Error>> approve,
         CancellationToken cancellationToken)
     {

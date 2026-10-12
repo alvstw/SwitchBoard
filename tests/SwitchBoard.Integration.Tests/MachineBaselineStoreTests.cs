@@ -12,6 +12,7 @@ using SwitchBoard.Machine.Domain.Posture;
 using SwitchBoard.Machine.Domain.Tampering;
 using SwitchBoard.Machine.Internal.Posture;
 using SwitchBoard.Machine.Internal.Tampering;
+using SwitchBoard.Platform.Abstractions.Storage;
 using SwitchBoard.Platform.Contracts.Access;
 using SwitchBoard.Platform.Contracts.Audit;
 
@@ -312,14 +313,81 @@ public sealed class MachineBaselineStoreTests
     }
 
     // SECURITY INVARIANT: where the module's tables are not there, the baseline cannot be read: reading fails,
-    // and is never answered with some baseline, or with none.
+    // and is never answered with some baseline, or with none. The failure is a value, which says what was not
+    // done and holds none of the store's own words, and nothing is approved.
     [Fact]
     public async Task Where_the_modules_tables_are_not_there_the_baseline_cannot_be_read()
     {
         await using var store = await StoreAsync();
+        var shown = await ShownAsync(store);
         await WriteByHandAsync(store, "DROP TABLE machine_baseline_member; DROP TABLE machine_baseline_set");
 
-        await Assert.ThrowsAsync<SqliteException>(() => BaselineAsync(store));
+        var read = await BaselineAsync(store);
+        var answered = await store.RequestAsync(new GetTampering());
+        var approved = await store.RequestAsync(new ApproveMachineBaseline(shown.Digest, Operator));
+
+        Assert.All([read.Error, answered.Error, approved.Error], error => Assert.IsType<StoreUnavailableError>(error));
+        Assert.All([read.Error, answered.Error, approved.Error], error => Assert.Contains("does not hold the baseline's tables", error.Message, StringComparison.Ordinal));
+        Assert.DoesNotContain("no such table", approved.Error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Something else holding the store is a failure handed back, once the wait for it is over: nothing is
+    // approved, and the store is as it was. The store keeps a write-ahead log, in which a writer holds up no
+    // reader: the baseline is still read meanwhile, as it was before the writer began.
+    [Fact]
+    public async Task A_store_held_by_something_else_is_a_failure_handed_back_and_nothing_is_approved()
+    {
+        await using var store = await StoreAsync();
+        var shown = await ShownAsync(store);
+        await using var holder = new SqliteConnection($"Data Source={store.DatabasePath};Pooling=False");
+        await holder.OpenAsync();
+        await using (var hold = holder.CreateCommand())
+        {
+            hold.CommandText = $"BEGIN IMMEDIATE; {ASet}";
+            await hold.ExecuteNonQueryAsync();
+        }
+
+        var approved = await store.InScopeAsync<IBaselineRepository, Result<bool, Error>>(baselines => baselines.ApproveAsync<bool>(
+            _ => throw new InvalidOperationException("Nothing is decided where the store's write lock was not had."),
+            CancellationToken.None));
+        var read = await BaselineAsync(store);
+        await using (var release = holder.CreateCommand())
+        {
+            release.CommandText = "ROLLBACK";
+            await release.ExecuteNonQueryAsync();
+        }
+
+        Assert.IsType<StoreUnavailableError>(approved.Error);
+        Assert.Contains("Nothing was approved: the store is held by something else", approved.Error.Message, StringComparison.Ordinal);
+        Assert.Empty(read.Value.Sets);
+        Assert.Null((await ShownAsync(store)).ApprovedAt);
+        Assert.Null(shown.ApprovedAt);
+    }
+
+    // A store that is not there is a failure handed back, and is not made again in its place.
+    [Fact]
+    public async Task A_store_that_is_not_there_is_a_failure_handed_back()
+    {
+        await using var store = await StoreAsync();
+        StorePools.CloseFor(store.DatabasePath);
+        Directory.Delete(store.DataDirectory, recursive: true);
+
+        var read = await BaselineAsync(store);
+
+        Assert.IsType<StoreUnavailableError>(read.Error);
+        Assert.False(Directory.Exists(store.DataDirectory));
+    }
+
+    // Being stopped is not a failure of the store: it stays what it is.
+    [Fact]
+    public async Task A_read_that_is_stopped_is_stopped_and_not_a_failure_of_the_store()
+    {
+        await using var store = await StoreAsync();
+        using var stopped = new CancellationTokenSource();
+        await stopped.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            store.InScopeAsync<IBaselineRepository, Result<MachineBaseline, Error>>(baselines => baselines.GetAsync(stopped.Token)));
     }
 
     // SECURITY INVARIANT: a text is read only where it is bounded whole. The store counts a text's characters only

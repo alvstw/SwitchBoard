@@ -11,14 +11,15 @@ public interface IBaselineRepository
     /// The stored baseline, or the baseline where nothing was ever approved, read whole or not at all. Whatever
     /// the rows hold, this answers: what is there and is not understood is not approved. It fails when the store
     /// holds more than a baseline can, with <see cref="BaselineNotWholeError"/>, and never takes part of what is
-    /// there for the whole of it.
+    /// there for the whole of it. It fails too, with an unavailable error, where something else holds the store,
+    /// its file cannot be opened, or it does not hold the baseline's tables.
     /// </summary>
     Task<Result<MachineBaseline, Error>> GetAsync(CancellationToken cancellationToken);
 
     /// <summary>
     /// Reads the baseline, hands it to <paramref name="approve"/>, and writes every set the approval approved,
     /// whole, in place of what was stored of it, as one step that nothing else can come between. Nothing is
-    /// written when the approval is refused.
+    /// written when the approval is refused, or when the store fails as <see cref="GetAsync"/> says it can.
     /// </summary>
     /// <remarks>
     /// The caller can go away until the approval has been decided. After that the step is finished whatever the

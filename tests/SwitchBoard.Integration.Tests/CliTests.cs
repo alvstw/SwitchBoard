@@ -527,14 +527,18 @@ public sealed partial class CliTests
     }
 
     [Fact]
-    public async Task Db_migrate_reports_where_the_database_is()
+    public async Task A_store_word_makes_a_missing_store_and_brings_it_up_to_date_before_answering()
     {
         await using var store = await TemporaryStore.CreateAsync(migrate: false);
+        Assert.False(Directory.Exists(store.DataDirectory));
+        Assert.False(File.Exists(store.DatabasePath));
 
-        var (exitCode, output, _) = await RunAsync(store, "platform", "db", "migrate");
+        var (exitCode, output, error) = await RunAsync(store, "platform", "access", "token", "list");
 
         Assert.Equal(0, exitCode);
-        Assert.Contains(store.DatabasePath, output, StringComparison.Ordinal);
+        Assert.Empty(error);
+        Assert.Equal("No access tokens." + Environment.NewLine, output);
         Assert.True(File.Exists(store.DatabasePath));
+        Assert.Empty(await store.MigrateAsync());
     }
 }

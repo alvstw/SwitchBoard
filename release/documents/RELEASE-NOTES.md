@@ -20,7 +20,8 @@ from any release after it, with `upgrade`.
 - **A network monitor**, installed switched off. Switched to `Watch`, it says where the network is not working
   and what that would call for. It changes nothing.
 - **An audit trail that shows tampering.** Every entry is linked to the one before it, and
-  `switchboard platform audit verify` checks the chain. The trail keeps a year, and 100,000 entries at most.
+  `switchboard platform audit verify` checks the chain. Once a day the trail is trimmed to the last year and
+  to its newest 100,000 entries.
 
 All of these only read. Nothing on your Mac, and nothing in the engine, is changed because of what they find.
 
@@ -29,9 +30,11 @@ All of these only read. Nothing on your Mac, and nothing in the engine, is chang
 - **A beta is no longer installed over the version it led to.** Releases are in one order: each alpha, each
   beta, then the version itself, as in `0.3.0-beta.1`, `0.3.0-beta.2`, `0.3.0`. `upgrade` goes forward in that
   order and refuses to go back. `rollback` is as it was.
-- **Everything is served over HTTPS now.** The dashboard is at `https://switchboard.localhost:7781`. Run
-  `switchboard platform dashboard trust` once in each account that opens it, or the browser warns about the
-  certificate. A script of your own names the daemon's certificate; `OPERATING.md` shows the one line.
+- **The dashboard and the API are served over HTTPS now.** The dashboard is at
+  `https://switchboard.localhost:7781`. Run `switchboard platform dashboard trust` once in each account that
+  opens it, or the browser warns about the certificate. Safari then accepts it; Chrome keeps its warning. A
+  script of your own names the daemon's certificate; `OPERATING.md` shows the one line. mihomo's own web
+  interface, when you open it through SwitchBoard, is still plain HTTP, on this Mac only.
 - **Addresses and command words say whose they are.** `/v1/engine` is now `/v1/network/engine`,
   `/v1/admin/control-audit` is `/v1/platform/audit`, and `switchboard token …` is
   `switchboard platform access token …`. The old ones are gone. `OPERATING.md` has the full list.
@@ -39,7 +42,11 @@ All of these only read. Nothing on your Mac, and nothing in the engine, is chang
   `switchboard machine posture show`, and the three words about the dashboard's certificate run as your own
   account. Every other word reads or changes what SwitchBoard keeps: it says so, then asks for an
   administrator's password, every time, and no longer rides on one `sudo` was given earlier.
-- **mihomo's own web interface can change less through SwitchBoard**: the routing mode, and nothing else.
+- **`switchboard db migrate` is gone.** The database is brought up to date by whichever program opens it:
+  the daemon when it starts, and the command before any word that needs it.
+- **mihomo's own web interface can change less through SwitchBoard.** Of the engine's settings, the routing
+  mode and nothing else. It can still choose a proxy in a group, close connections, and flush the engine's
+  caches.
 - **The installer is stricter.** It follows no symbolic link, runs the engine only as its own copy, keeps the
   current release and the one before, and never installs an older release over a newer one; `rollback` is the
   way back. A takeover that is not accepted no longer starts your old engine again: it prints the command that

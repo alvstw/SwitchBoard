@@ -1,6 +1,6 @@
 # Verified Commands
 
-Read this when you are about to build, test, run a tool, or start a program. The local commands have been tried as written. `publish` and the two workflows have not yet run on GitHub.
+Read this when you are about to build, test, run a tool, or start a program. The local commands have been tried as written. Both workflows have run to their end on GitHub, the Release workflow as a rehearsal on a branch; building a release from a tag there, and `publish`, have not yet run on GitHub.
 
 - `dotnet run --file tools/check.cs`: the one command for "before saying it is done". The locked restore, the
   build, the tests, the formatting, and the dashboard's install and check, in that order; it stops at the first
@@ -10,9 +10,9 @@ Read this when you are about to build, test, run a tool, or start a program. The
 - `dotnet test SwitchBoard.slnx`
 - `dotnet format SwitchBoard.slnx --verify-no-changes`
 - `dotnet run --project tools/SwitchBoard.CodeGen`
-- `dotnet run --project src/executables/SwitchBoard.Cli -- platform db migrate`
 - `dotnet run --project src/executables/SwitchBoard.Daemon`
 - `dotnet run --project src/executables/SwitchBoard.Cli -- network recovery mode show`
+- The store is brought up to date by whichever program opens it: the daemon at startup, and the command before a word that needs it.
 - `dotnet run --project src/executables/SwitchBoard.Cli -- --data-dir <directory> machine posture show`: reads this Mac's
   posture there and then, as the account that runs it, and stores no posture. This source invocation brings
   its database up to date; name a data directory of your own. The installed `switchboard machine posture show`

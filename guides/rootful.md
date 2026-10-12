@@ -88,6 +88,8 @@ Read this when you touch a program that runs as root, the installer, `release/`,
   replace them they are kept, as root's own files, and `rollback` puts them back; a release whose definitions
   were not kept is not gone back to. A job whose definition changed is unloaded and loaded again, because
   launchd reads a definition and makes a job's sockets only when the job is loaded; one whose definition is
-  as it was is restarted, and launchd holds its port all the while.
+  as it was is restarted, and launchd holds its port all the while. If an upgrade fails after unloading a job,
+  going back loads that job again from its earlier definition, even when the replacement never loaded, and
+  says if launchd refuses to start it.
 - A rehearsal numbers each job it would load, as it numbers each restart, so that whoever stands in for
   launchd sees a job that was unloaded and loaded again at once.

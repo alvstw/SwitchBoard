@@ -67,7 +67,9 @@ The documents you are reading are in this folder too.
 sudo ./installer/switchboard-install plan
 ```
 
-This changes nothing. It prints every step with one of three marks:
+This changes nothing of the installation. Once the engine has been copied, it runs that copy's own check of
+the configuration, which can fetch a data file the configuration names if it is missing. It prints every step
+with one of three marks:
 
 | Mark | Meaning |
 | --- | --- |
@@ -200,7 +202,8 @@ switchboard platform dashboard trust
 
 macOS asks for that account's own password. The trust is for that one account, for TLS, and for the name
 `switchboard.localhost` alone. `switchboard platform dashboard show` prints the certificate's key and whether
-this account trusts it, and `switchboard platform dashboard untrust` takes the trust away. Then open
+this account trusts it, and `switchboard platform dashboard untrust` takes the trust away. Safari then accepts
+it; Chrome keeps its warning because it does not read a trust limited to one name. Open
 `https://switchboard.localhost:7781` and paste the token.
 
 `OPERATING.md` explains the three permissions and how to give other accounts on this Mac a token of their own.
@@ -263,8 +266,9 @@ sudo ./installer/switchboard-install uninstall
 ```
 
 This stops and removes the three jobs and the `switchboard` command, and keeps everything else, the two keys
-and certificates included, so installing again later picks up where you left off. Then start your engine the
-way you always did. Your original directory and configuration were never changed.
+and certificates included, so installing again later picks up where you left off. If you stopped at staging,
+your hand-started engine is still running; if the takeover stopped it, start it the way you always did. Your
+original directory and configuration were never changed.
 
 **Before you remove it for good**, each account that ran `switchboard platform dashboard trust` runs
 `switchboard platform dashboard untrust`, as itself, while the command is still there. The installer never

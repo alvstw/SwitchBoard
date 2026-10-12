@@ -5,9 +5,30 @@ and what changed since the release before it. A build made to try something, a d
 here. This file is in no release. What a user reads is `release/documents/RELEASE-NOTES.md`, which has the
 versions only, and the beta being built while there is one.
 
+## 0.3.0-beta.3
+
+Not released yet. To be the first release built on GitHub: tagged here, built and published by the Release
+workflow. It goes that way before 0.3.0 does, so that building from a tag and `publish` are first used on a
+beta.
+
+Since 0.3.0-beta.2:
+
+- `switchboard platform db migrate` is gone, and `platform db` with it, as the owner ruled: the store is
+  brought up to date by whichever program opens it, the daemon when it starts and the command before any
+  word that needs the store.
+- On GitHub, since 2026-10-12, a rule holds every tag named `v*`: it cannot be moved or deleted, by anyone.
+  It closes the time between `publish`'s last look at the tag and the opening of the release.
+- Moving to it from 0.3.0-beta.1 or 0.3.0-beta.2: `plan`, then `upgrade`, from the new folder. Tokens and
+  the audit trail are kept, since a beta and this release use the same store. The public notes do not say
+  this: they hold versions only.
+
 ## 0.3.0-beta.2
 
-Not released yet.
+2026-10-12, commit `5b5c6eb`, tag `v0.3.0-beta.2`. Built on the owner's Mac, by the owner.
+`switchboard-0.3.0-beta.2-osx-arm64.zip`, SHA-256 `e4cfebcc58518a7e3c41adf0470a0e9dcf7bcb2f172d499eb0f345346ee5caf3`.
+Installed on the owner's Mac the same day, over 0.3.0-beta.1. The tag is on GitHub; no file of it is.
+Tried there by the owner from the account that is not an administrator: the bare command and
+`machine posture show` ask for no password, and a word that needs the store says why and then asks.
 
 Since 0.3.0-beta.1:
 
@@ -48,9 +69,12 @@ Since 0.3.0-beta.1:
 
 Known:
 
-- `publish` and both workflows have not run to their end on GitHub. The first real use is watched by a
-  person. A rule on GitHub that makes `v*` tags unchangeable is the owner's to set; without it, the time
-  between the last check of the tag and the publication is open.
+- On GitHub, started by the owner by hand, the checks ran to their end at `e6c607a`, and the Release
+  workflow ran to its end as a rehearsal on `main` at `e6c607a` and at `5b5c6eb`: its checks, and a dev
+  build made and verified on the runner. Building a release from a tag there, and `publish`, have not run;
+  the first real use is watched by a person. A rule on GitHub that makes `v*` tags unchangeable is the
+  owner's to set, and none is set; without it, the time between the last check of the tag and the
+  publication is open.
 - The installer does not refuse a Mac that has no `/bin/dash`. There the command fails and does nothing.
 - Chrome keeps its certificate warning, as before.
 - Some tests fail when the Mac is made very slow. None has failed on GitHub's runner.

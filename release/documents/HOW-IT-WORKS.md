@@ -65,15 +65,16 @@ files of a release.
 4. The daemon asks the engine which groups and members exist, and refuses a group or a member the engine did
    not list.
 5. The daemon tells the engine to select that member, through the Unix socket.
-6. Whatever happened, succeeded, refused, or failed, the daemon writes an entry in the audit trail: who, what,
-   from which value to which, and the outcome.
+6. Once the request becomes a command, the daemon records who asked, what, from which value to which, and
+   whether it succeeded, was refused, or failed. A request turned away for no token or too little permission
+   is counted in the log of refusals, not in the trail.
 
 ## Why three accounts
 
 | Account | Can | Cannot |
 | --- | --- | --- |
 | root (the engine) | Everything; it has to | |
-| `_switchboard` (the daemon) | Enter the socket's directory; read and write its own database | Anything root can; start programs |
+| `_switchboard` (the daemon) | Enter the socket's directory; read and write its own database | Root's privileges |
 | `_switchboard_web` (the web gateway) | Read the dashboard's files; reach the daemon's port, as any program can | Enter the socket's directory; read the database |
 | You, and every other program | Reach the API and the dashboard | Reach the engine's controller at all |
 
@@ -112,7 +113,10 @@ machine.
     state/                            what the installer recorded
 
 /Library/LaunchDaemons/local.switchboard.{engine,daemon,web}.plist
-/Library/Logs/SwitchBoard/{engine,daemon,web}.log
+/Library/Logs/SwitchBoard/engine.log             engine output
+/Library/Logs/SwitchBoard/{daemon,web}.log       startup output
+/Library/Logs/SwitchBoard/daemon/daemon.log      daemon log
+/Library/Logs/SwitchBoard/web/web.log            web gateway log
 /usr/local/bin/switchboard
 ```
 
@@ -143,8 +147,9 @@ or decide who may use it:
 ```
 
 Nothing else in the file is changed: not the order, not the comments, not the spacing. Removing that marker
-gives you back your file byte for byte. `external-ui` is kept, and the directory it names is copied, so the
-engine's own web interface still works; see below.
+gives you back your file byte for byte. `external-ui` is kept, but its directory is copied only for a relative
+path inside the engine's home, with no empty, `.` or `..` part. A full path or one that leaves that home is not
+copied; put the files under the home and give `external-ui` a plain relative path before staging.
 
 The engine is then started with one extra argument that gives it a controller on a Unix socket:
 
@@ -264,15 +269,16 @@ if they stop. On a Mac with FileVault that means from the moment the disk is unl
 
 ## The audit trail
 
-Every request that asks for a change is recorded by the daemon, whether it succeeded, was refused, or failed:
-selecting a proxy, issuing or revoking a token, opening or closing the engine's web interface. An entry holds
+Every request that becomes a command is recorded, whether it succeeded, was refused, or failed: selecting a
+proxy, issuing or revoking a token, opening or closing the engine's web interface. A request turned away for
+no token or too little permission is counted in the log of refusals, not in the trail. An entry holds
 the time, who asked (which token, or the administrator at the command line), what was asked, the value before
 and the value asked for, and the outcome. The dashboard shows it to tokens with `Administer`.
 
-The trail keeps a year of entries, and 100,000 of them at most. The daemon drops the oldest beyond either
-limit as it starts and then once a day, and the trail says how many it has dropped and when the oldest entry
-it still holds was recorded. An entry names the token that asked by its name and its id, so it stays whole
-after the token itself has been removed, which happens 90 days after a token expired or was revoked.
+At startup and then once a day, the daemon trims the trail to the newest 100,000 entries within the last
+year. Entries can exceed that count between trims; the trail says how many it has dropped and when the
+oldest entry it still holds was recorded. An entry names the token that asked by its name and its id, so it
+stays whole after the token itself has been removed, which happens 90 days after a token expired or was revoked.
 
 Each entry is chained to the one before it. When an entry is recorded it is given a link: a SHA-256 over the
 link of the entry before it and over the entry's own number and everything it says. An entry that is changed
@@ -281,7 +287,8 @@ or put in does not follow from the entry before it. The daemon checks the whole 
 once a day, says what it found with the trail, and writes an error to its log when the trail does not verify;
 `switchboard platform audit verify` checks it when you ask. When the oldest entries are dropped, the link of
 the last one dropped is kept, so what is left can still be checked from its beginning. The trail begins with
-this release's own database: what an earlier release recorded is not in it.
+a new database only when the upgrade replaces the store of 0.2.1; an upgrade that keeps the same store keeps
+the earlier entries too.
 
 That makes tampering evident. It does not prevent it, and it has a limit: whoever can write the database,
 which is the daemon's account and root, can also make every link again after the entry they changed, and the

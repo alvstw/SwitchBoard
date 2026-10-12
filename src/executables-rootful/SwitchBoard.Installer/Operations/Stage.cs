@@ -26,6 +26,7 @@ public static class Stage
             new SafeLocationStep(),
             new BundleStep(),
             new ReleaseOrderStep(),
+            new ControllerAddressStep(),
             new ServiceAccountStep(account, "the daemon runs as it"),
             new ServiceAccountStep(webAccount, "the web gateway runs as it"),
 

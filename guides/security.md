@@ -57,6 +57,10 @@ Read this when your change is at something a caller, a browser, the engine, or a
   assigned, and half of a pair of surrogates are each replaced.
 - The HTTP client that carries the controller's address and secret is `SwitchBoard.Network.Mihomo`'s own. It
   is never registered with the HTTP client factory, or anywhere else it could be asked for by a name.
+- The installer asks a configured TCP controller only at loopback or an address one of this Mac's interfaces
+  holds at that moment; a wildcard means loopback. When adopting a configuration, any other address stops
+  staging before an account or file is made. An already adopted configuration's former address does not
+  block staging. The sender checks again before sending a request or the secret; unreadable interfaces refuse it.
 - The engine's own controller is SwitchBoard's to control: the installer closes it, the daemon reports whether
   anything else can reach it, and nothing reopens it. The engine UI is reached only through the gateway in
   `SwitchBoard.Network.Mihomo.WebUi`, whose relayed calls are an allowlist recorded in `local/design/security.md`.

@@ -848,9 +848,9 @@ public sealed class RetentionTests
         using var error = new StringWriter();
 
         var listed = await SwitchBoardCli.RunAsync(["--data-dir", store.DataDirectory, "platform", "access", "token", "list"], output, error);
-        var migrated = await SwitchBoardCli.RunAsync(["--data-dir", store.DataDirectory, "platform", "db", "migrate"], output, error);
+        var shown = await SwitchBoardCli.RunAsync(["--data-dir", store.DataDirectory, "network", "recovery", "mode", "show"], output, error);
 
-        Assert.Equal((0, 0), (listed, migrated));
+        Assert.Equal((0, 0), (listed, shown));
         Assert.Contains(dead.Id.ToString(), output.ToString(), StringComparison.Ordinal);
         Assert.Equal(Fields(dead), Fields(Assert.Single(await TokensAsync(store))));
         Assert.Equal(new AuditTrailExtent(Recorded: 1, Dropped: 0, OldestKeptAt: now.AddDays(-800)), await ExtentAsync(store));

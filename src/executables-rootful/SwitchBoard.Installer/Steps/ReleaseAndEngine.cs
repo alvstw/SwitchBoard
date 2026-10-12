@@ -204,6 +204,43 @@ internal sealed class EngineBinaryStep : IStep
     }
 }
 
+/// <summary>Refuses a controller outside this Mac before adopting a configuration.</summary>
+internal sealed class ControllerAddressStep : IStep
+{
+    public string Title => "The configured controller address is on this Mac";
+
+    public StepState Check(InstallContext context)
+    {
+        if (context.System.Stat(context.Layout.EngineConfig).Kind == PathKind.File)
+        {
+            return StepState.Ok;
+        }
+
+        string? address = context.FormerTcpController;
+        if (address is null && context.EngineHomeSource is { } home
+            && context.System.ReadForAdoption(Path.Combine(home, Layout.EngineConfigName), AdoptionLimits.Default.ConfigurationBytes) is Adopted.Content configuration)
+        {
+            try
+            {
+                address = ControllerLockdown.Apply(Encoding.UTF8.GetString(configuration.Bytes)).TcpController;
+            }
+            catch (ControllerLockdownException)
+            {
+                // The configuration step says what could not be read; nothing from it can be asked yet.
+                return StepState.Ok;
+            }
+        }
+
+        // SECURITY INVARIANT: when adopting a configuration, a nonlocal controller stops staging before any
+        // account or file is made.
+        return address is not null && context.Controller.TcpAddressRefusal(address) is { } refusal
+            ? new StepState.Blocked(refusal)
+            : StepState.Ok;
+    }
+
+    public void Apply(InstallContext context) => throw new InvalidOperationException("A refused controller address cannot be installed.");
+}
+
 /// <summary>
 /// Adopts the owner's working engine configuration, taking ownership of exactly one thing in it: how the engine's
 /// controller is reachable.
@@ -480,8 +517,8 @@ internal sealed class BaselineStep : IStep
             return;
         }
 
-        // The old controller's secret is known only while the configuration is being adopted. It is used here,
-        // once, and is never written anywhere.
+        // The old controller's secret is used here once, while adopting. It is kept only in the switched-off
+        // line of the adopted configuration, root's alone; it is never shown, logged, or recorded elsewhere.
         var configs = context.Controller.ReadConfigsOverTcpAsync(address, context.Lockdown?.Secret, CancellationToken.None).GetAwaiter().GetResult();
         if (configs is not { } reported)
         {

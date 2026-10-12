@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
@@ -305,6 +306,11 @@ internal sealed class ScriptedSystem(string sandboxRoot) : ISystem
 
     public HashSet<string> RefusedJobs { get; } = [];
 
+    public Func<string, bool>? RefuseBootstrap { get; set; }
+
+    /// <summary>The definitions launchd read when it loaded each job, not what is on disk later.</summary>
+    public Dictionary<string, string> LoadedDefinitions { get; } = [];
+
     public HashSet<int> Alive { get; } = [];
 
     public Dictionary<int, string> WorkingDirectories { get; } = [];
@@ -405,7 +411,7 @@ internal sealed class ScriptedSystem(string sandboxRoot) : ISystem
     public CommandResult BootstrapJob(string plistPath)
     {
         var label = Path.GetFileNameWithoutExtension(plistPath);
-        if (RefusedJobs.Contains(label))
+        if (RefusedJobs.Contains(label) || RefuseBootstrap?.Invoke(plistPath) == true)
         {
             Actions.Add($"bootstrap {label} (refused)");
             return new CommandResult(5, string.Empty, "Bootstrap failed: 5: Input/output error");
@@ -413,6 +419,7 @@ internal sealed class ScriptedSystem(string sandboxRoot) : ISystem
 
         Actions.Add($"bootstrap {label}");
         LoadedJobs.Add(label);
+        LoadedDefinitions[label] = Encoding.UTF8.GetString(ReadFile(plistPath));
         Started?.Invoke(label);
         return new CommandResult(0, string.Empty, string.Empty);
     }
@@ -421,6 +428,7 @@ internal sealed class ScriptedSystem(string sandboxRoot) : ISystem
     {
         Actions.Add($"bootout {label}");
         LoadedJobs.Remove(label);
+        LoadedDefinitions.Remove(label);
         return new CommandResult(0, string.Empty, string.Empty);
     }
 
@@ -535,10 +543,21 @@ internal sealed class FakeEngineController : IEngineController
 
     public List<string> Asked { get; } = [];
 
+    public List<global::System.Net.IPAddress> LocalAddresses { get; } = [];
+
+    public string? TcpAddressRefusal(string address) =>
+        new HttpEngineController(() => LocalAddresses, () => throw new InvalidOperationException("No HTTP is sent by this stand-in.")).TcpAddressRefusal(address);
+
     public Task<JsonElement?> ReadConfigsOverTcpAsync(string address, string? secret, CancellationToken cancellationToken)
     {
-        Asked.Add($"configs at {address} with {(secret is null ? "no secret" : "secret " + secret)}");
-        return Task.FromResult(OldEngine);
+        var controller = new HttpEngineController(() => LocalAddresses, () => new TcpHandler(() =>
+        {
+            Asked.Add($"configs at {address} with {(secret is null ? "no secret" : "secret " + secret)}");
+            return OldEngine is { } report
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(report.GetRawText()) }
+                : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        }));
+        return controller.ReadConfigsOverTcpAsync(address, secret, cancellationToken);
     }
 
     public Task<JsonElement?> ReadConfigsOverSocketAsync(string socketPath, CancellationToken cancellationToken)
@@ -549,8 +568,24 @@ internal sealed class FakeEngineController : IEngineController
 
     public Task<ControllerAnswer> ProbeTcpAsync(string address, CancellationToken cancellationToken)
     {
-        Asked.Add($"probe {address}");
-        return Task.FromResult(FormerAddress);
+        var controller = new HttpEngineController(() => LocalAddresses, () => new TcpHandler(() =>
+        {
+            Asked.Add($"probe {address}");
+            return new HttpResponseMessage(FormerAddress switch
+            {
+                ControllerAnswer.Open => HttpStatusCode.OK,
+                ControllerAnswer.DemandsSecret => HttpStatusCode.Unauthorized,
+                _ => HttpStatusCode.NotFound,
+            });
+        }));
+        return controller.ProbeTcpAsync(address, cancellationToken);
+    }
+
+    // TCP requests pass through the real sender's address check, then are answered without opening a socket.
+    private sealed class TcpHandler(Func<HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(answer());
     }
 
     public Task<ServiceAnswer> DaemonIsHealthyAsync(int port, ServerPin pin, CancellationToken cancellationToken)

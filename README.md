@@ -231,7 +231,6 @@ daemon for a limited time, and it closes by itself.
 ## CLI
 
 ```
-switchboard [--data-dir <path>] platform db migrate
 switchboard [--data-dir <path>] platform access token issue --name <name> --permission <Observe|Control|Administer>...
                                             [--expires-in-days <n> | --never-expires]
 switchboard [--data-dir <path>] platform access token list
@@ -242,6 +241,8 @@ switchboard [--data-dir <path>] network recovery mode set <Off|Watch>
 switchboard [--data-dir <path>] machine posture show
 switchboard platform dashboard show|trust|untrust --certificate <file>
 ```
+
+The store is brought up to date by whichever program opens it: the daemon at startup, and the command before a word that needs it.
 
 The last three are for the account of whoever types them and never run through `sudo`: they show the
 dashboard's certificate, and add it to or remove it from that account's own trust settings, for TLS, for the

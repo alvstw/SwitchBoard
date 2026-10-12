@@ -57,8 +57,9 @@ switchboard platform access token revoke <id>
 
 Open `https://switchboard.localhost:7781` on this Mac and paste a token. It is remembered for that browser tab
 only; closing the tab forgets it. The address is that name and no other: the web gateway answers nothing
-asked for as `127.0.0.1` or `localhost`. A browser warns about the certificate until your account trusts it,
-with `switchboard platform dashboard trust`; `INSTALL.md` says what that does.
+asked for as `127.0.0.1` or `localhost`. Run `switchboard platform dashboard trust` as your own account;
+Safari then accepts the certificate, but Chrome keeps its warning because it does not read a trust limited
+to one name. `INSTALL.md` says what the command does.
 
 It is laid out as SwitchBoard is: the rail on the left names each part by its owner, the bar at the top has one
 lamp with a word for each part, and the line at the bottom says when the daemon last answered. A page's address
@@ -80,8 +81,9 @@ A page your token may not use says which permission it lacks. Groups in which th
 such as fallback and url-test groups, are shown but cannot be switched by hand. Every change asks first, and
 what it will send is shown before you confirm. `?` lists the keys.
 
-It asks the daemon again every five seconds, and stops while its tab is hidden. The audit trail keeps a year
-and at most 100,000 entries unless the daemon is set otherwise; when it has dropped older ones, the page says
+It asks the daemon again every five seconds, and stops while its tab is hidden. The daemon trims the audit
+trail at startup and then daily to the newest 100,000 entries within the last year, unless set otherwise;
+entries can exceed that count between trims. When it has dropped older ones, the page says
 how many and where the trail now begins. An answer the dashboard cannot make sense of, from a daemon of
 another release for instance, is shown as a failure of that one read, named `UnreadableAnswer`, and the rest
 of the page goes on.
@@ -389,13 +391,14 @@ Before the renewal `plan`, run from this folder, says that `upgrade` would do it
 
 ```sh
 tail -f /Library/Logs/SwitchBoard/engine.log
-tail -f /Library/Logs/SwitchBoard/daemon.log
-tail -f /Library/Logs/SwitchBoard/web.log
+tail -f /Library/Logs/SwitchBoard/daemon/daemon.log
+tail -f /Library/Logs/SwitchBoard/web/web.log
 ```
 
-The logs are not rotated in this release. The engine's grows with every connection at its usual log level;
-check its size now and then. The daemon writes no line for a request it refuses or a connection it turns
-away. It says once a minute how many there were and why, and names a valid token that asked for something it
+The daemon and the web gateway each roll their own log at 10 MiB, keep five files, and remove rolled files
+older than 30 days. Their startup output goes to `/Library/Logs/SwitchBoard/daemon.log` and `web.log`; the
+engine's output goes to `engine.log`, which is not rotated, so check its size now and then.
+The daemon writes no line for a request it refuses or a connection it turns away. It says once a minute how many there were and why, and names a valid token that asked for something it
 may not do, with the route:
 
 ```
@@ -444,9 +447,9 @@ release does not have it.
 
 **What is kept, and for how long.** The database does not grow without limit:
 
-- The audit trail keeps an entry for a year, and holds 100,000 entries at most. Whichever limit is reached
-  first decides, and the oldest entries go first. It never drops one silently: `dropped` and `oldestKeptAt`
-  in its answer say how many are gone and where what is left begins.
+- The audit trail is trimmed to the newest 100,000 entries within the last year at startup and then daily;
+  entries can exceed that count between trims. The oldest entries go first, and none goes silently: `dropped`
+  and `oldestKeptAt` in its answer say how many are gone and where what is left begins.
 - An access token is removed 90 days after it expired or was revoked.
 - The daemon does both as it starts, and then once a day. When it removed something, its log says how much,
   in one line that begins "The store was trimmed"; on a day with nothing to remove it writes nothing. If the
@@ -512,8 +515,9 @@ sudo ./installer/switchboard-install upgrade
 
 It installs the new release beside the current one and restarts the daemon and the web gateway. The engine is
 not touched, so the network is not interrupted. If either does not come up on the new release, it says what it
-saw, the check, the key it expected, and the last lines the program wrote, and goes back by itself. Tokens and
-the audit trail are kept.
+saw, the check, the key it expected, and the last lines the program wrote, and goes back by itself, loading
+again every job it unloaded from its earlier definition. It says if launchd cannot start a job on the earlier
+release. Tokens and the audit trail are kept.
 
 An upgrade from a release that kept its store under another name, as 0.2.1 did, does not carry that store
 over: once the new release is up the installer deletes it and says so, and tokens are issued again.
@@ -561,8 +565,8 @@ sudo ./installer/switchboard-install uninstall            # stops and removes th
 sudo ./installer/switchboard-install uninstall --purge    # also removes the copied configuration, the database, the logs, and both accounts
 ```
 
-Then start your engine the way you did before SwitchBoard. Your original directory and configuration were never
-changed.
+If you stopped at staging, your hand-started engine is still running; if the takeover stopped it, start it
+the way you did before SwitchBoard. Your original directory and configuration were never changed.
 
 **An account's trust in the dashboard's certificate is not removed by either.** The installer never reads or
 changes an account's trust settings. Before removing SwitchBoard for good, each account that ran
@@ -570,9 +574,10 @@ changes an account's trust settings. Before removing SwitchBoard for good, each 
 `--purge` the keys and certificates are kept with the rest, and installing again serves the dashboard with the
 same certificate.
 
-`--purge` deletes nothing while a process still runs as `_switchboard` or `_switchboard_web`, for example a
-`switchboard` command in another window. It waits a few seconds for them to end, then says which are left and
-stops. End them and run it again.
+`--purge` has already unloaded the three jobs and removed their definitions and the command when it waits
+for processes of `_switchboard` and `_switchboard_web` to end. If one still runs, or they cannot be listed, it
+stops and keeps the remaining data, configuration, releases, keys and certificates, logs, and both accounts;
+end what still runs and run it again.
 
 ## When something is wrong
 
@@ -586,7 +591,7 @@ stops. End them and run it again.
 | "This access token lacks the … permission" | The token was issued without it | Issue a token that has it |
 | The Engine section shows nothing and the API answers 503 | The engine is not running, or not answering on its socket | `tail /Library/Logs/SwitchBoard/engine.log` |
 | A warning that the controller can be reached without SwitchBoard | A controller setting is back in the configuration | Remove it, check, restart the engine; see above |
-| `verify` says a job definition or file is not current | Something edited an installed file | `sudo ./installer/switchboard-install stage` puts it back |
+| `verify` says a job definition or generated file is not current | Something edited it | `sudo ./installer/switchboard-install stage` puts it back. A release's own files that are missing or changed are refused: find out why, run `uninstall`, remove the damaged release directory it names, and run `stage` and `cutover` from a freshly unpacked, verified zip |
 | `verify` says `FAILED  the daemon answers` or `the dashboard is served`, and names "another key" | The program serves with a key other than the one in its file, or something else has the port | `sudo ./installer/switchboard-install upgrade` from this folder loads the program's job again. If it still fails, `sudo lsof -nP -iTCP:7780 -iTCP:7781 -sTCP:LISTEN` shows what listens there |
 | `verify` says `change` for "has a key and a certificate of its own" | A key or a certificate is not as the installer made it. The line says how | `sudo ./installer/switchboard-install stage` makes it again, then `upgrade` from this folder starts the program on it. For the dashboard's, each account trusts the new certificate |
 | `verify` says `warn` about a certificate | It runs out within 30 days, or has | `sudo ./installer/switchboard-install upgrade` from this folder; see "Looking after it" |
@@ -622,7 +627,7 @@ stops. End them and run it again.
   says so every time. It repairs nothing, and it is made only when you ask for it.
 - The dashboard shows state and proxy groups. It does not yet show live traffic, connections, or logs; open
   mihomo's own web interface for those.
-- Logs are not rotated.
+- The engine's log is not rotated.
 - How long the audit trail and dead tokens are kept cannot be changed on an installed system: the installer
   has no option for it.
 - A group whose name contains `/` cannot be switched through the API.

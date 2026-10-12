@@ -28,6 +28,66 @@ public sealed class MaintenanceTests : IDisposable
         _sandbox.Controller.Asked.Clear();
     }
 
+    private async Task InstalledWithFormerAddressAsync(string address)
+    {
+        File.WriteAllText(Path.Combine(_sandbox.EngineHome, "config.yaml"),
+            ControllerLockdownTests.Configuration.Replace("127.0.0.1:9090", $"'{address}'", StringComparison.Ordinal));
+        _sandbox.Controller.LocalAddresses.Add(global::System.Net.IPAddress.Parse(address[..address.LastIndexOf(':')].Trim('[', ']')));
+        await InstalledAsync();
+        Assert.Equal(address, _sandbox.Record().FormerTcpController);
+        _sandbox.Controller.LocalAddresses.Clear();
+        _sandbox.Controller.FormerAddress = ControllerAnswer.Open;
+    }
+
+    [Theory]
+    [InlineData("192.0.2.20:9097")]
+    [InlineData("[2001:db8::20]:9097")]
+    public async Task A_plan_after_adoption_is_not_blocked_by_an_address_this_Mac_no_longer_holds(string address)
+    {
+        await InstalledWithFormerAddressAsync(address);
+
+        Assert.True(Stage.Plan(_sandbox.NewRun()), _sandbox.Said);
+
+        Assert.DoesNotContain("BLOCKED", _sandbox.Said, StringComparison.Ordinal);
+        Assert.Empty(_sandbox.System.Actions);
+        Assert.Empty(_sandbox.Controller.Asked);
+        Assert.Equal(address, _sandbox.Record().FormerTcpController);
+    }
+
+    // SECURITY INVARIANT: verifying an adopted configuration never sends to an address this Mac no longer holds.
+    [Theory]
+    [InlineData("192.0.2.20:9097")]
+    [InlineData("[2001:db8::20]:9097")]
+    public async Task Verify_after_adoption_sends_nothing_to_an_address_this_Mac_no_longer_holds(string address)
+    {
+        await InstalledWithFormerAddressAsync(address);
+
+        Assert.True(await Maintenance.VerifyAsync(_sandbox.NewRun(), CancellationToken.None), _sandbox.Said);
+
+        Assert.Contains($"ok      no engine controller answers openly at {address}", _sandbox.Said, StringComparison.Ordinal);
+        Assert.DoesNotContain(_sandbox.Controller.Asked, asked => asked.StartsWith("probe ", StringComparison.Ordinal) || asked.StartsWith("configs at ", StringComparison.Ordinal));
+        Assert.Empty(_sandbox.System.Actions);
+    }
+
+    // SECURITY INVARIANT: upgrading an adopted configuration sends nothing to its former controller address.
+    [Theory]
+    [InlineData("192.0.2.20:9097")]
+    [InlineData("[2001:db8::20]:9097")]
+    public async Task An_upgrade_after_adoption_succeeds_without_sending_to_an_address_this_Mac_no_longer_holds(string address)
+    {
+        await InstalledWithFormerAddressAsync(address);
+        _sandbox.WriteBundle("1.1.0");
+
+        Assert.True(await Maintenance.UpgradeAsync(_sandbox.NewRun(), CancellationToken.None, Quick), _sandbox.Said);
+
+        Assert.Equal([$"restart {DaemonJob}", $"restart {WebJob}"], _sandbox.System.Actions);
+        Assert.Equal("releases/1.1.0", _sandbox.System.Stat(_sandbox.Layout.CurrentRelease).LinkTarget);
+        Assert.Equal(("1.1.0", "1.0.0"), (_sandbox.Record().Version, _sandbox.Record().PreviousVersion));
+        Assert.Equal(address, _sandbox.Record().FormerTcpController);
+        Assert.DoesNotContain(_sandbox.Controller.Asked, asked => asked.StartsWith("probe ", StringComparison.Ordinal) || asked.StartsWith("configs at ", StringComparison.Ordinal));
+        Assert.Contains("The engine was not touched", _sandbox.Said, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task A_sound_installation_verifies_and_verifying_changes_nothing()
     {
@@ -649,6 +709,49 @@ public sealed class MaintenanceTests : IDisposable
         Assert.Equal(("0.2.1", "0.3.0"), (sandbox.Record().Version, sandbox.Record().PreviousVersion));
         Assert.Equal([$"bootout {DaemonJob}", $"bootstrap {DaemonJob}", .. LoadedAgain], sandbox.System.Actions);
         Assert.Equal(["/usr/bin/tail"], sandbox.System.Ran.Where(program => program.Contains("tail", StringComparison.Ordinal)));
+    }
+
+    // SECURITY INVARIANT: going back restores every job the upgrade unloaded, on the earlier definition.
+    [Theory]
+    [InlineData(DaemonJob, false)]
+    [InlineData(WebJob, false)]
+    [InlineData(DaemonJob, true)]
+    [InlineData(WebJob, true)]
+    public async Task An_upgrade_whose_replacement_cannot_be_loaded_loads_the_earlier_job_again_and_says_if_that_is_refused(string refused, bool refuseEarlier)
+    {
+        using var sandbox = await InstalledAsAsync(Layout.OldestUpgradable);
+        var before = sandbox.MakeItAsAReleaseFromBeforeLeftIt();
+        foreach (var definition in new[] { sandbox.Layout.DaemonPlist, sandbox.Layout.WebPlist })
+        {
+            Assert.True(sandbox.System.BootstrapJob(definition).Succeeded);
+        }
+
+        var loadedBefore = new Dictionary<string, string>(sandbox.System.LoadedDefinitions);
+        sandbox.WriteBundle("0.3.0");
+        sandbox.System.Actions.Clear();
+        sandbox.System.RefuseBootstrap = path => Path.GetFileNameWithoutExtension(path) == refused
+            && (refuseEarlier || sandbox.ReadInstalled(path).Contains("<key>Sockets</key>", StringComparison.Ordinal));
+
+        Assert.False(await Maintenance.UpgradeAsync(sandbox.NewRun(), CancellationToken.None, Quick));
+
+        Assert.Equal("releases/0.2.1", sandbox.System.Stat($"{Prefix}/current").LinkTarget);
+        Assert.Equal("0.2.1", sandbox.Record().Version);
+        Assert.Equal(before, before.Keys.ToDictionary(path => path, sandbox.ReadInstalled));
+        if (refuseEarlier)
+        {
+            Assert.Contains($"launchd did not start the {(refused == DaemonJob ? "daemon" : "web gateway")} again on release 0.2.1", sandbox.Said, StringComparison.Ordinal);
+            Assert.Contains("Release 0.2.1 is selected. The engine was not touched.", sandbox.Said, StringComparison.Ordinal);
+            Assert.DoesNotContain("The daemon and the web gateway now run release 0.2.1", sandbox.Said, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(new[] { EngineJob, DaemonJob, WebJob }.Order(), sandbox.System.LoadedJobs.Order());
+            Assert.Equal(loadedBefore, sandbox.System.LoadedDefinitions);
+        }
+
+        Assert.Contains($"bootstrap {refused} (refused)", sandbox.System.Actions);
+        Assert.DoesNotContain($"bootout {EngineJob}", sandbox.System.Actions);
+        Assert.DoesNotContain($"restart {EngineJob}", sandbox.System.Actions);
     }
 
     // Stopped halfway: the new job definitions are written and a later step fails. Nothing was restarted, so

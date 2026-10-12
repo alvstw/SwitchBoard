@@ -4,14 +4,15 @@ The installer is `installer/switchboard-install` in this folder. It is the only 
 runs as root. This page lists everything it reads, everything it changes, every program it starts, and what it
 never does, so that you can decide whether to run it and check afterwards that it did what it said.
 
-It has seven commands. Two of them change nothing at all.
+It has seven commands. `plan` and `verify` change nothing of the installation, but run the copied engine's own
+check of the configuration; that can fetch a data file the configuration names if it is missing.
 
 | Command | Changes the machine? | In one line |
 | --- | --- | --- |
-| `plan` | no | Shows what `stage` would do |
+| `plan` | only the engine check above | Shows what `stage` would do |
 | `stage` | yes, on disk only | Puts a complete installation in place without touching anything that runs |
 | `cutover` | yes, what is running | Replaces your hand-started engine with the installed one, then starts the daemon and the web gateway |
-| `verify` | no | Checks an installation on disk and as it runs |
+| `verify` | only the engine check above | Checks an installation on disk and as it runs |
 | `upgrade` | yes | Installs a newer release beside the current one and restarts the daemon and the web gateway. Never an older one. Run with the release that is installed, it renews a certificate that is about to run out |
 | `rollback` | yes | Goes back to the release that was installed before, with the job definitions it was started with, and to nothing older |
 | `uninstall` | yes | Stops and removes the jobs; with `--purge`, everything else too |
@@ -23,9 +24,11 @@ It has seven commands. Two of them change nothing at all.
   Running `stage` twice changes nothing the second time. A run that was interrupted is finished by running it
   again.
 - **It checks each step after doing it** and stops if the step did not take effect.
-- **It talks to this machine only.** The installer itself never downloads anything and never contacts another
-  computer. One thing it starts might: when the copied engine is asked to check the configuration, it may fetch
-  a data file your configuration needs if there was none to copy, exactly as it would when started normally.
+- **It asks the controller only on this Mac.** It uses a loopback address or one that this Mac's interfaces
+  hold at that moment; a wildcard means loopback, and any other address stops staging before anything is
+  written or sent while adopting a configuration. The installer itself downloads nothing. When the copied
+  engine checks the configuration, it may fetch a data file your configuration needs if there was none to
+  copy, exactly as it would when started normally.
 - **It starts other programs by their full path, with a fixed list of arguments, without a shell,** and with an
   environment that holds nothing but a standard search path. Nothing you pass to it can become a command.
 - **It waits for every program it starts.** Nothing it starts keeps running: what runs after the installer has
@@ -41,6 +44,7 @@ It has seven commands. Two of them change nothing at all.
   no request.
 - **It never reads or changes anyone's trust settings.** Whether an account trusts the dashboard's
   certificate is that account's own business, done by that account with `switchboard platform dashboard trust`.
+  Safari then accepts it; Chrome keeps its warning because it does not read a trust limited to one name.
 - **It refuses settings that are not plain text.** A path, a name, or a port with quotes, line breaks, or shell
   characters in it stops the installation before anything is written.
 
@@ -56,12 +60,13 @@ It has seven commands. Two of them change nothing at all.
 | Which accounts and ids exist | `dscl . -read`, `dscl . -list` | To create the two accounts without colliding |
 | Who owns the directories it will install into | `stat` | To refuse a location someone else could tamper with |
 | This folder | reads every file and hashes it | To install only what the manifest lists |
-| Whether a process still runs as one of the two accounts | `id -u` and `ps -axo pid=,uid=,ruid=` | `uninstall --purge` deletes nothing while one does |
+| Whether a process still runs as one of the two accounts | `id -u` and `ps -axo pid=,uid=,ruid=` | A refused purge keeps the remaining data, configuration, releases, logs, and accounts |
 | The two certificates it made, and their keys | reads the files | To see that each is still what it made, and to hold a program to its key |
 | The end of `daemon.log` or `web.log`, when that program did not come up | `tail -c 4096` | To show the last of what the program said. At most 12 lines are shown, each cut at 300 characters |
 
 If your engine's control port asks for a secret, the installer reads that secret from your configuration and
-uses it for that one request. It does not print it, and it does not store it anywhere.
+uses it for that one request. The original line is kept as a comment in the copied configuration, readable
+only by root; the secret is never shown or logged.
 
 **Which engine it adopts.** Any account can start a program called `mihomo`, so a name proves nothing. Without
 being told, the installer adopts only an engine that root started and that runs as root, which is what
@@ -95,6 +100,8 @@ Nothing that is running is touched by any of this.
 5. This release is not older than the one installed. An installation does not go backwards, by any command:
    an older release is one whose faults are known. The way back is `rollback`. A release whose name is not a
    version cannot be placed in the order, and is not installed over another.
+6. If a configuration is being adopted, `external-controller` names loopback or an address one of this Mac's
+   interfaces holds; a wildcard means loopback. Any other address is refused before anything is written or sent.
 
 **2. Accounts**
 
@@ -175,7 +182,9 @@ switched off. `HOW-IT-WORKS.md` lists the settings and explains why. Nothing els
 even spacing, and **your own file is not modified**.
 
 Copied with it into `…/engine-home`, if they exist: its data files (`Country.mmdb`, `geoip.metadb`, `GeoIP.dat`,
-`GeoSite.dat`, `ASN.mmdb`) and the directory your configuration names as `external-ui`. `cache.db`, which is
+`GeoSite.dat`, `ASN.mmdb`) and the directory named by `external-ui`, only if it is a relative path inside the
+engine's home with no empty, `.` or `..` part. For a full path or one that leaves that home, put the files
+under the home and name them by a plain relative path before staging. `cache.db`, which is
 what the engine remembers, including which proxies you selected, is held by your engine for as long as it
 runs. `stage` says so and leaves it; `cutover` copies it once your engine has stopped.
 
@@ -190,8 +199,8 @@ without a baseline and says so.
 
 **8. The engine checks the copy**
 
-The copied engine is run once as `mihomo -t`, which only checks the copied configuration and exits. If it
-rejects the configuration, staging stops here and no job definition is written.
+The copied engine is run as `mihomo -t`, which checks the copied configuration and exits. If it rejects the
+configuration, staging stops here and no job definition is written.
 
 **9. Two keys and their certificates**
 
@@ -257,7 +266,7 @@ there is left as it is, and a link is never followed. The job definitions kept f
 
 ## What `cutover` does, in order
 
-This is the only command that interrupts your network.
+`cutover` interrupts your network, and so does `uninstall` after the takeover, until you start your old engine.
 
 | # | It does | If that fails |
 | --- | --- | --- |
@@ -296,8 +305,8 @@ itself.
 
 ## What the other commands do
 
-**`verify`** repeats every check `stage` makes, without changing anything, then asks: are the three jobs loaded,
-does the engine answer on its socket, does anything answer openly where the control port used to be, does the
+**`verify`** repeats every check `stage` makes, without changing the installation, then asks: are the three
+jobs loaded, does the engine answer on its socket, does anything answer openly where the control port used to be, does the
 daemon answer, and is the dashboard served. The last two are asked as in steps 9 and 10 of `cutover`, by key.
 Among the checks it repeats, it hashes the installed engine binary again and compares it with the SHA-256
 recorded at staging. A difference is a failed check, and the changed file is not run to check anything else.
@@ -343,8 +352,9 @@ restarted, and the same command starts again from the beginning.
 
 **`rollback`** points `…/current` at the release that was installed before, puts back the job definitions and
 the command that release was started with, from `…/state/definitions`, and starts the daemon and the web
-gateway again: unloaded and loaded where the definition changed, restarted where it did not. What the release
-it leaves was started with is kept in turn, so `rollback` again goes forward. It goes back one release.
+gateway again: it loads again every job the upgrade unloaded, from its earlier definition, and unloads and
+loads a job that is still loaded and whose definition changed; the other loaded jobs are restarted. It says
+if launchd cannot start a job on the earlier release. What the release it leaves was started with is kept in turn, so `rollback` again goes forward. It goes back one release.
 Nothing older is kept to go back to, and a release whose job definitions were not kept is not gone back to.
 The keys and certificates are left as they are. A release from before them does not look at them, and when
 you upgrade again the dashboard is served with the certificate an account may already trust. Such a release
@@ -359,8 +369,8 @@ database with your tokens, the keys and certificates, the logs, and the accounts
 **`uninstall --purge`** then also deletes, by name: `…/current`, `…/releases`, `…/engine`, `…/config`,
 `…/engine-home`, `…/run`, `…/identity`, `…/data`, `…/state`, the three log files, and the two log directories;
 removes `…` and `/Library/Logs/SwitchBoard` if they are then empty; and deletes both accounts and groups. It
-never deletes the install location as a whole, and it deletes nothing at all from a location that holds no
-record of a SwitchBoard installation.
+never deletes the install location as a whole. If no installation record is there, it stops after removing
+the jobs, their definitions, and the command, and keeps everything else.
 
 **An account that trusted the dashboard's certificate still trusts it after `uninstall`**, with or without
 `--purge`. The installer says so before it removes anything, and `plan` says it too. It does not read or
@@ -368,10 +378,11 @@ change anyone's trust settings. Each account that ran `switchboard platform dash
 `switchboard platform dashboard untrust` first, as itself, while the command is still installed. What is left
 otherwise is a trust for the one name `switchboard.localhost`, which nothing else on a Mac serves.
 
-`…/data` belongs to the daemon's account, so before it deletes anything the purge waits up to 15 seconds for
-every process of the two accounts to end. If one still runs, or the processes cannot be listed, it says which,
-deletes nothing, keeps both accounts, and is finished by running it again. The deletion itself follows no link
-and never leaves the directory it was asked to delete: a link it meets is removed, and what the link names is
+After unloading the three jobs and removing their definitions and the command, the purge waits up to 15
+seconds for every process of the two accounts to end. If one still runs, or the processes cannot be listed, it
+stops and keeps the remaining data, configuration, releases, keys and certificates, logs, and both accounts;
+stop what still runs and run it again. The deletion itself follows no link and never leaves the directory it
+was asked to delete: a link it meets is removed, and what the link names is
 not touched.
 
 ## What it never does
@@ -382,7 +393,8 @@ not touched.
 - It never changes System Settings: no network service, DNS server, system proxy, firewall rule, or login item.
 - It never edits `sudoers`, never installs a system or kernel extension, and never touches Homebrew.
 - It never downloads or updates anything itself, and never contacts another machine.
-- It never stores or prints the secret of your engine's control port.
+- It never shows or logs the secret of your engine's control port; the commented line stays in the copied
+  configuration, root's alone.
 - It never leaves a control port open: if anything still answers there after the takeover, it undoes the
   takeover.
 - It never installs a file that is not in `manifest.json`.

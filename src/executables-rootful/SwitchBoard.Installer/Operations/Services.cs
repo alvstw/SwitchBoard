@@ -77,7 +77,7 @@ internal static class Services
     /// Restarting a job's program does not do that. launchd reads a definition when a job is loaded, and the
     /// sockets it holds for a job are made then.
     /// </summary>
-    public static async Task<CommandResult> LoadAgainAsync(InstallContext context, Service service, CutoverPatience patience, CancellationToken cancellationToken)
+    public static async Task<CommandResult> LoadAgainAsync(InstallContext context, Service service, CutoverPatience patience, CancellationToken cancellationToken, ISet<string>? unloaded = null)
     {
         var system = context.System;
         if (system.JobIsLoaded(service.Label))
@@ -87,6 +87,7 @@ internal static class Services
             {
                 return new CommandResult(1, string.Empty, $"launchd did not unload {service.Label} within {patience.Shutdown.TotalSeconds:0} seconds.");
             }
+            unloaded?.Add(service.Label);
         }
 
         return system.BootstrapJob(service.Definition);

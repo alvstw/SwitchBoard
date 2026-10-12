@@ -2,7 +2,6 @@ using System.CommandLine;
 using System.CommandLine.Help;
 using SwitchBoard.Cli.Commands.Machine.Posture;
 using SwitchBoard.Cli.Commands.Network.Recovery;
-using SwitchBoard.Cli.Commands.Platform;
 using SwitchBoard.Cli.Commands.Platform.Access;
 using SwitchBoard.Cli.Commands.Platform.Audit;
 using SwitchBoard.Cli.Commands.Platform.Dashboard;
@@ -38,10 +37,9 @@ public static class SwitchBoardCli
         var access = new Command("access", "Who may use SwitchBoard, and what they may do.");
         access.Subcommands.Add(TokenCommands.Create(dataDirectory));
 
-        var platform = new Command("platform", "Access, the audit trail, the database, and the dashboard's certificate.");
+        var platform = new Command("platform", "Access, the audit trail, and the dashboard's certificate.");
         platform.Subcommands.Add(access);
         platform.Subcommands.Add(AuditCommands.Create(dataDirectory));
-        platform.Subcommands.Add(DatabaseCommands.Create(dataDirectory));
         platform.Subcommands.Add(DashboardCommands.Create(accountTrust, time, environment));
 
         var recovery = new Command("recovery", "What the network monitor does when it finds a fault.");
@@ -117,8 +115,10 @@ public static class SwitchBoardCli
 
         // SECURITY INVARIANT: caller startup is an allowlist independent of the wrapper's. A word added to
         // the CLI gets no store here by default, even if the wrapper mistakenly sends it as the caller.
+        // Unknown words with no action are the parser's to refuse, in every startup state.
         if (startup == CliStartup.NoStore
             && parsed.Action is not HelpAction
+            && (parsed.UnmatchedTokens.Count == 0 || parsed.CommandResult.Command.Action is not null)
             && !(args.Length == 1 && args[0] == "--version")
             && !IsCallerWord(parsed.CommandResult.Command))
         {

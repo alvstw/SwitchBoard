@@ -751,7 +751,7 @@ public sealed class AuditChainTests(ITestOutputHelper output)
         // after it. The entry that was put in is as it was, and the next entry is the sixth, not a second fifth.
         Assert.Empty(await store.MigrateAsync());
         using var said = new StringWriter();
-        Assert.Equal(0, await SwitchBoardCli.RunAsync(["--data-dir", store.DataDirectory, "platform", "db", "migrate"], said, said));
+        Assert.Equal(0, await SwitchBoardCli.RunAsync(["--data-dir", store.DataDirectory, "platform", "access", "token", "list"], said, said));
         await AppendAsync(store, Entry(6));
 
         Assert.Equal(["1,2,3,4,5,6"], await ByHandAsync(store, Sequences));
@@ -1009,7 +1009,7 @@ public sealed class AuditChainTests(ITestOutputHelper output)
 
         var (applied, statements) = await WatchedAsync<DatabaseMigrator, IReadOnlyList<string>>(store, migrator => migrator.MigrateAsync(CancellationToken.None));
         using var said = new StringWriter();
-        var byTheCommand = await SwitchBoardCli.RunAsync(["--data-dir", store.DataDirectory, "platform", "db", "migrate"], said, said);
+        var byTheCommand = await SwitchBoardCli.RunAsync(["--data-dir", store.DataDirectory, "platform", "access", "token", "list"], said, said);
 
         Assert.Empty(applied);
         Assert.Equal(0, byTheCommand);

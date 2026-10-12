@@ -34,6 +34,185 @@ public sealed partial class ReleaseDocumentTests : IDisposable
         return directory;
     }
 
+    private static string Prose(string name) => Regex.Replace(Read(name), @"\s+", " ");
+
+    [Fact]
+    public void A_refused_purge_keeps_the_data_after_removing_the_jobs_and_the_command_as_documented()
+    {
+        Assert.True(Stage.Apply(_sandbox.NewRun()), _sandbox.Said);
+        foreach (var definition in new[] { _sandbox.Layout.EnginePlist, _sandbox.Layout.DaemonPlist, _sandbox.Layout.WebPlist })
+        {
+            Assert.True(_sandbox.System.BootstrapJob(definition).Succeeded);
+        }
+
+        _sandbox.System.ProcessesByAccount[_sandbox.Settings.ServiceAccount] = [87399];
+        var quick = new CutoverPatience(TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(1));
+        Assert.False(Maintenance.Uninstall(_sandbox.NewRun(), purge: true, quick));
+        Assert.Empty(_sandbox.System.LoadedJobs);
+        Assert.All(new[] { _sandbox.Layout.EnginePlist, _sandbox.Layout.DaemonPlist, _sandbox.Layout.WebPlist, _sandbox.Layout.Wrapper },
+            path => Assert.False(_sandbox.System.Stat(path).Exists));
+        Assert.True(_sandbox.System.Stat(_sandbox.Layout.EngineConfig).Exists);
+        Assert.True(_sandbox.System.UserExists(_sandbox.Settings.ServiceAccount));
+        Assert.True(_sandbox.System.UserExists(_sandbox.Settings.WebAccount));
+        Assert.Contains("After unloading the three jobs and removing their definitions and the command", Prose("WHAT-THE-INSTALLER-DOES.md"), StringComparison.Ordinal);
+        Assert.Contains("already unloaded the three jobs and removed their definitions and the command", Prose("OPERATING.md"), StringComparison.Ordinal);
+        Assert.All(new[] { "OPERATING.md", "WHAT-THE-INSTALLER-DOES.md" }, name =>
+            Assert.Contains("keeps the remaining data, configuration, releases, keys and certificates, logs, and both accounts", Prose(name), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Undoing_staging_leaves_the_hand_started_engine_running_as_documented()
+    {
+        Assert.True(Stage.Apply(_sandbox.NewRun()), _sandbox.Said);
+        Assert.True(Maintenance.Uninstall(_sandbox.NewRun(), purge: false), _sandbox.Said);
+        Assert.Contains(Sandbox.OldEngineProcess, _sandbox.System.Alive);
+        Assert.All(new[] { "INSTALL.md", "OPERATING.md" }, name =>
+            Assert.Contains("If you stopped at staging, your hand-started engine is still running; if the takeover stopped it", Prose(name), StringComparison.Ordinal));
+        Assert.Contains("`cutover` interrupts your network, and so does `uninstall` after the takeover", Prose("WHAT-THE-INSTALLER-DOES.md"), StringComparison.Ordinal);
+        Assert.DoesNotContain("start programs", Read("HOW-IT-WORKS.md"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_controller_boundary_and_recovery_promises_name_what_is_enforced()
+    {
+        Assert.Contains("any other address stops staging before anything is written or sent", Prose("WHAT-THE-INSTALLER-DOES.md"), StringComparison.Ordinal);
+        Assert.Contains("one that this Mac's interfaces hold at that moment", Prose("WHAT-THE-INSTALLER-DOES.md"), StringComparison.Ordinal);
+        Assert.Contains("while adopting a configuration", Prose("WHAT-THE-INSTALLER-DOES.md"), StringComparison.Ordinal);
+        Assert.Contains("If a configuration is being adopted, `external-controller`", Prose("WHAT-THE-INSTALLER-DOES.md"), StringComparison.Ordinal);
+        Assert.Contains("loads again every job the upgrade unloaded, from its earlier definition", Prose("WHAT-THE-INSTALLER-DOES.md"), StringComparison.Ordinal);
+        Assert.Contains("loading again every job it unloaded from its earlier definition", Prose("OPERATING.md"), StringComparison.Ordinal);
+        Assert.All(new[] { "WHAT-THE-INSTALLER-DOES.md", "OPERATING.md" }, name =>
+            Assert.Contains("It says if launchd cannot start a job on the earlier release", Prose(name), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_first_trust_instruction_in_each_document_says_which_browser_accepts_it()
+    {
+        Assert.All(new[] { "INSTALL.md", "OPERATING.md", "WHAT-THE-INSTALLER-DOES.md" }, name =>
+        {
+            var text = Prose(name);
+            var trustAt = text.IndexOf(Layout.TrustWord, StringComparison.Ordinal);
+            Assert.True(trustAt >= 0);
+            var instruction = text[trustAt..Math.Min(text.Length, trustAt + 600)];
+            Assert.Contains("Safari then accepts", instruction, StringComparison.Ordinal);
+            Assert.Contains("Chrome keeps its warning because it does not read a trust limited to one name", instruction, StringComparison.Ordinal);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Staging_repairs_a_generated_definition_but_refuses_a_changed_or_missing_release_file_as_documented(bool missing)
+    {
+        Assert.True(Stage.Apply(_sandbox.NewRun()), _sandbox.Said);
+        File.AppendAllText(_sandbox.Real(_sandbox.Layout.DaemonPlist), "<!-- changed -->");
+        Assert.True(Stage.Apply(_sandbox.NewRun()), _sandbox.Said);
+        var file = _sandbox.Real(Path.Combine(_sandbox.Layout.ReleaseDirectory("1.0.0"), Layout.DaemonProgram));
+        if (missing)
+        {
+            File.Delete(file);
+        }
+        else
+        {
+            File.AppendAllText(file, "changed");
+        }
+
+        Assert.False(Stage.Apply(_sandbox.NewRun()));
+        Assert.Contains("already exists and differs from this release", _sandbox.Said, StringComparison.Ordinal);
+        Assert.Contains("A release's own files that are missing or changed are refused", Prose("OPERATING.md"), StringComparison.Ordinal);
+
+        // Follow the documented way back with made-up files only.
+        Assert.True(Maintenance.Uninstall(_sandbox.NewRun(), purge: false), _sandbox.Said);
+        _sandbox.System.Delete(_sandbox.Layout.ReleaseDirectory("1.0.0"));
+        Assert.True(Stage.Apply(_sandbox.NewRun()), _sandbox.Said);
+    }
+
+    [Fact]
+    public async Task Plan_and_verify_run_the_copied_engines_check_as_documented()
+    {
+        Assert.True(Stage.Apply(_sandbox.NewRun()), _sandbox.Said);
+        _sandbox.System.Ran.Clear();
+        Assert.True(Stage.Plan(_sandbox.NewRun()), _sandbox.Said);
+        Assert.Contains(_sandbox.Real(_sandbox.Layout.EngineBinary), _sandbox.System.Ran);
+        _sandbox.System.Ran.Clear();
+        Assert.False(await Maintenance.VerifyAsync(_sandbox.NewRun(), CancellationToken.None));
+        Assert.Contains(_sandbox.Real(_sandbox.Layout.EngineBinary), _sandbox.System.Ran);
+        Assert.All(new[] { "INSTALL.md", "WHAT-THE-INSTALLER-DOES.md" }, name =>
+        {
+            Assert.Contains("nothing of the installation", Prose(name), StringComparison.Ordinal);
+            Assert.Contains("can fetch a data file the configuration names if it is missing", Prose(name), StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public void The_commented_controller_secret_is_kept_only_in_roots_copy_as_documented()
+    {
+        Assert.True(Stage.Apply(_sandbox.NewRun()), _sandbox.Said);
+        Assert.Contains(ControllerLockdown.Marker + File.ReadAllLines(Path.Combine(_sandbox.EngineHome, "config.yaml")).Single(line => line.StartsWith("secret:", StringComparison.Ordinal)), _sandbox.ReadInstalled(_sandbox.Layout.EngineConfig), StringComparison.Ordinal);
+        Assert.True(_sandbox.System.Stat(_sandbox.Layout.EngineConfig).Is(Hosting.PathKind.File, "root", "wheel", 600));
+        Assert.DoesNotContain(Sandbox.OldSecret, _sandbox.Said, StringComparison.Ordinal);
+        Assert.Contains("original line is kept as a comment in the copied configuration, readable only by root", Prose("WHAT-THE-INSTALLER-DOES.md"), StringComparison.Ordinal);
+        Assert.Contains("secret is never shown or logged", Prose("WHAT-THE-INSTALLER-DOES.md"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("ui", true)]
+    [InlineData("/ui", false)]
+    [InlineData("../ui", false)]
+    [InlineData("./ui", false)]
+    [InlineData("ui//assets", false)]
+    public void Only_a_plain_relative_engine_ui_directory_is_copied_as_documented(string directory, bool copied)
+    {
+        File.WriteAllText(Path.Combine(_sandbox.EngineHome, "config.yaml"),
+            ControllerLockdownTests.Configuration.Replace("external-ui: ui", $"external-ui: '{directory}'", StringComparison.Ordinal));
+        Assert.True(Stage.Apply(_sandbox.NewRun()), _sandbox.Said);
+        Assert.Equal(copied, _sandbox.System.Stat(Path.Combine(_sandbox.Layout.EngineHome, "ui", "index.html")).Exists);
+        Assert.Contains("A full path or one that leaves that home is not copied", Prose("HOW-IT-WORKS.md"), StringComparison.Ordinal);
+        Assert.Contains("no empty, `.` or `..` part", Prose("HOW-IT-WORKS.md"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_audit_promises_distinguish_commands_from_requests_and_a_trim_from_a_hard_limit()
+    {
+        var how = Prose("HOW-IT-WORKS.md");
+        Assert.Contains("Once the request becomes a command", how, StringComparison.Ordinal);
+        Assert.Contains("Every request that becomes a command is recorded", how, StringComparison.Ordinal);
+        Assert.Equal(2, Regex.Matches(how, "no token or too little permission is counted in the log of refusals, not in the trail").Count);
+        Assert.Contains($"a new database only when the upgrade replaces the store of {Layout.OldestUpgradable}", how, StringComparison.Ordinal);
+        Assert.Contains("an upgrade that keeps the same store keeps the earlier entries too", how, StringComparison.Ordinal);
+        Assert.All(new[] { "HOW-IT-WORKS.md", "OPERATING.md" }, name =>
+        {
+            Assert.Contains("newest 100,000 entries within the last year", Prose(name), StringComparison.Ordinal);
+            Assert.Contains("can exceed that count between trims", Prose(name), StringComparison.Ordinal);
+            Assert.DoesNotContain("at most", Prose(name)[Prose(name).IndexOf("newest 100,000", StringComparison.Ordinal)..].Split('.')[0], StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public void The_log_instructions_name_the_installed_directories_and_the_actual_defaults()
+    {
+        var layout = _sandbox.Layout;
+        var operating = Read("OPERATING.md");
+        Assert.Contains($"tail -f {layout.EngineLog}", operating, StringComparison.Ordinal);
+        Assert.Contains($"tail -f {layout.DaemonLogDirectory}/daemon.log", operating, StringComparison.Ordinal);
+        Assert.Contains($"tail -f {layout.WebLogDirectory}/web.log", operating, StringComparison.Ordinal);
+        Assert.Contains("startup output goes to `/Library/Logs/SwitchBoard/daemon.log` and `web.log`", Prose("OPERATING.md"), StringComparison.Ordinal);
+        Assert.DoesNotContain("Logs are not rotated", operating, StringComparison.Ordinal);
+        Assert.Contains($"{layout.DaemonLogDirectory}/daemon.log", Read("HOW-IT-WORKS.md"), StringComparison.Ordinal);
+        Assert.Contains($"{layout.WebLogDirectory}/web.log", Read("HOW-IT-WORKS.md"), StringComparison.Ordinal);
+
+        static int Number(string path, string name) => int.Parse(Regex.Match(File.ReadAllText(Path.Combine(RepositoryRoot(), path)), $@"const int {name} = (\d+);").Groups[1].Value, global::System.Globalization.CultureInfo.InvariantCulture);
+        var daemon = "src/executables/SwitchBoard.Daemon/Hosting/DaemonOptions.cs";
+        var web = "src/executables/SwitchBoard.WebGateway/Logging/LogLimits.cs";
+        var megabytes = Number(daemon, "DefaultLogFileMegabytes");
+        var files = Number(daemon, "DefaultLogFiles");
+        var days = Number(daemon, "DefaultLogDays");
+        Assert.Equal(megabytes, Number(web, "DefaultFileMegabytes"));
+        Assert.Equal(files, Number(web, "DefaultFiles"));
+        Assert.Equal(days, Number(web, "DefaultDays"));
+        Assert.Contains($"roll their own log at {megabytes} MiB, keep {files switch { 5 => "five", _ => files.ToString(global::System.Globalization.CultureInfo.InvariantCulture) }} files, and remove rolled files older than {days} days", Prose("OPERATING.md"), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void The_upgrade_document_says_when_the_dashboard_certificate_changes_and_where_to_trust_it()
     {

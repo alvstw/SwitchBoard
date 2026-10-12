@@ -174,10 +174,10 @@ try
         ["Network__Monitor__PageDeadlineSeconds"] = "2",
     };
 
-    var migrated = Capture(repository, settings, "dotnet", command, "platform", "db", "migrate");
+    var listed = Capture(repository, settings, "dotnet", command, "platform", "access", "token", "list");
     var issued = Capture(repository, settings, "dotnet", command, "platform", "access", "token", "issue", "--name", "watch-check", "--permission", "Observe", "--permission", "Administer");
     token = issued.Output.Split('\n').Select(line => line.Trim()).FirstOrDefault(line => line.StartsWith("sb_", StringComparison.Ordinal));
-    Check("its store is made and a token is issued", migrated.ExitCode == 0 && token is not null, migrated.Output + issued.Output);
+    Check("its store is made and a token is issued", listed.ExitCode == 0 && token is not null, listed.Output + issued.Output);
 
     // From its own directory, as an installed one runs, so that it finds the settings that ship beside it.
     Start("daemon", Path.GetDirectoryName(daemon)!, ["dotnet", daemon], settings);

@@ -102,6 +102,79 @@ public sealed class EngineControllerTests : IDisposable
         Assert.Null(HttpEngineController.ToBaseUri(address));
     }
 
+    // SECURITY INVARIANT: both questions check the address before even making a sender, so the secret
+    // cannot leave this Mac. The sender here records requests and opens no connection.
+    [Theory]
+    [InlineData("127.0.0.1:9097", "127.0.0.1", true)]
+    [InlineData("[::1]:9097", "[::1]", true)]
+    [InlineData("0.0.0.0:9097", "127.0.0.1", true)]
+    [InlineData("[::]:9097", "127.0.0.1", true)]
+    [InlineData("192.0.2.20:9097", "192.0.2.20", true)]
+    [InlineData("[2001:db8::20]:9097", "[2001:db8::20]", true)]
+    [InlineData("192.0.2.10:9097", "192.0.2.10", false)]
+    [InlineData("[2001:db8::10]:9097", "[2001:db8::10]", false)]
+    [InlineData("another.example:9097", "127.0.0.1", false)]
+    public async Task A_controller_is_asked_only_on_loopback_or_an_address_this_Mac_holds(string address, string host, bool allowed)
+    {
+        List<(Uri Address, string? Authorization)> sent = [];
+        var senders = 0;
+        var controller = new HttpEngineController(
+            () => [IPAddress.Parse("192.0.2.20"), IPAddress.Parse("2001:db8::20")],
+            () => { senders++; return new RecordingHandler(sent); });
+
+        var configs = await controller.ReadConfigsOverTcpAsync(address, Secret, CancellationToken.None);
+        var answer = await controller.ProbeTcpAsync(address, CancellationToken.None);
+
+        Assert.Equal(allowed, configs is not null);
+        Assert.Equal(allowed ? ControllerAnswer.Open : ControllerAnswer.None, answer);
+        Assert.Equal(allowed ? 2 : 0, senders);
+        if (allowed)
+        {
+            Assert.Equal(new[] { (new Uri($"http://{host}:9097/configs"), (string?)"Bearer " + Secret),
+                (new Uri($"http://{host}:9097/version"), (string?)null) }, sent);
+        }
+        else
+        {
+            Assert.Empty(sent);
+            Assert.Contains("external-controller", controller.TcpAddressRefusal(address), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task An_address_that_this_Mac_no_longer_holds_is_not_asked_again()
+    {
+        List<IPAddress> addresses = [IPAddress.Parse("192.0.2.20")];
+        List<(Uri Address, string? Authorization)> sent = [];
+        var controller = new HttpEngineController(() => addresses, () => new RecordingHandler(sent));
+        Assert.NotNull(await controller.ReadConfigsOverTcpAsync("192.0.2.20:9097", Secret, CancellationToken.None));
+        addresses.Clear();
+
+        Assert.Null(await controller.ReadConfigsOverTcpAsync("192.0.2.20:9097", Secret, CancellationToken.None));
+        Assert.Equal(ControllerAnswer.None, await controller.ProbeTcpAsync("192.0.2.20:9097", CancellationToken.None));
+        Assert.Single(sent);
+    }
+
+    [Fact]
+    public async Task Interfaces_that_cannot_be_read_allow_no_request_to_a_concrete_address()
+    {
+        var controller = new HttpEngineController(
+            () => throw new global::System.Net.NetworkInformation.NetworkInformationException(),
+            () => throw new InvalidOperationException("No sender should be made."));
+
+        Assert.Null(await controller.ReadConfigsOverTcpAsync("192.0.2.20:9097", Secret, CancellationToken.None));
+        Assert.Equal(ControllerAnswer.None, await controller.ProbeTcpAsync("192.0.2.20:9097", CancellationToken.None));
+        Assert.Contains("cannot be checked", controller.TcpAddressRefusal("192.0.2.20:9097"), StringComparison.Ordinal);
+    }
+
+    private sealed class RecordingHandler(List<(Uri Address, string? Authorization)> sent) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            sent.Add((request.RequestUri!, request.Headers.Authorization?.ToString()));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") });
+        }
+    }
+
     [Fact]
     public async Task An_open_controller_is_seen_as_open()
     {

@@ -922,7 +922,7 @@ public sealed class JobTemplateTests
     [InlineData("platform", "dashboard", "--help")]
     [InlineData("platform", "access", "token", "issue", "--help")]
     [InlineData("nonsense", "-h")]
-    [InlineData("--help", "platform", "db", "migrate")]
+    [InlineData("--help", "platform", "access", "token", "list")]
     [InlineData("network", "recovery", "mode", "set", "Watch", "-?")]
     [InlineData("machine", "posture", "show")]
     [InlineData("--help", "--")]
@@ -986,7 +986,7 @@ public sealed class JobTemplateTests
     {
         using var trial = new WrapperTrial();
 
-        trial.Run("platform", "db", "migrate");
+        trial.Run("platform", "access", "token", "list");
 
         Assert.Equal("This word needs an administrator: it runs as SwitchBoard's own account.\nsudo stand-in started\n", trial.Error);
     }
@@ -1002,7 +1002,7 @@ public sealed class JobTemplateTests
     {
         using var trial = new WrapperTrial();
         trial.HostileEnvironment(searchedPath ? trial.SearchDirectory + ":/usr/bin:/bin" : string.Empty);
-        var started = trial.Run(throughSudo ? ["platform", "db", "migrate"] : ["--help"]);
+        var started = trial.Run(throughSudo ? ["platform", "access", "token", "list"] : ["--help"]);
 
         Assert.Equal(throughSudo ? "started=through sudo" : "started=as whoever typed it", started[0]);
         Assert.Equal("directory=/", started[1]);

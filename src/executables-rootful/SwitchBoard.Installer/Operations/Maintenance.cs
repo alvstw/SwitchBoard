@@ -188,11 +188,12 @@ public static class Maintenance
         // A job whose definition this release changed is loaded again, because launchd reads a definition, and
         // makes the sockets it holds for a job, only when the job is loaded. One whose definition is as it was
         // is restarted, and launchd goes on holding its port all the while.
+        var unloaded = new HashSet<string>(StringComparer.Ordinal);
         output.Line($"Restarting the daemon and the web gateway on release {staged.Version}.");
         foreach (var service in new[] { Service.Daemon(context), Service.WebGateway(context) })
         {
             var changed = !Read(system, service.Definition).AsSpan().SequenceEqual(definitions[service.Label]);
-            var started = changed ? await Services.LoadAgainAsync(context, service, patience, cancellationToken) : system.RestartJob(service.Label);
+            var started = changed ? await Services.LoadAgainAsync(context, service, patience, cancellationToken, unloaded) : system.RestartJob(service.Label);
             var up = started.Succeeded ? await Services.WaitAsync(context, service, patience, cancellationToken) : ServiceAnswer.NotUp($"launchd refused the job: {started.Error.Trim()}");
             if (up.IsUp)
             {
@@ -203,7 +204,7 @@ public static class Maintenance
                 ? $"The daemon did not answer on release {staged.Version}. See {layout.DaemonLog}. Going back to {installed.Version}."
                 : $"The web gateway did not serve the dashboard on release {staged.Version}. See {layout.WebLog}. Going back to {installed.Version}.");
             Services.SayNotUp(context, service, up);
-            Rollback(context, patience);
+            Rollback(context, patience, unloaded);
             return false;
         }
 
@@ -266,7 +267,9 @@ public static class Maintenance
     /// with: its job definitions and its command are put back, and a job whose definition changed by that is
     /// loaded again.
     /// </summary>
-    public static bool Rollback(InstallContext context, CutoverPatience patience)
+    public static bool Rollback(InstallContext context, CutoverPatience patience) => Rollback(context, patience, new HashSet<string>());
+
+    private static bool Rollback(InstallContext context, CutoverPatience patience, ISet<string> unloaded)
     {
         var (system, layout, output) = (context.System, context.Layout, context.Output);
         if (context.ReadRecord() is not { PreviousVersion: { } previous } record
@@ -320,9 +323,12 @@ public static class Maintenance
         KeptDefinitions.Forget(context, previous);
 
         var restarted = true;
-        foreach (var service in new[] { Service.Daemon(context), Service.WebGateway(context) }.Where(service => system.JobIsLoaded(service.Label)))
+        // SECURITY INVARIANT: automatic rollback also loads every job the upgrade unloaded, using the
+        // restored earlier definition. A failed replacement load never leaves that job silently down.
+        foreach (var service in new[] { Service.Daemon(context), Service.WebGateway(context) }
+            .Where(service => system.JobIsLoaded(service.Label) || unloaded.Contains(service.Label)))
         {
-            var started = replaced.Contains(service.Definition)
+            var started = !system.JobIsLoaded(service.Label) || replaced.Contains(service.Definition)
                 ? Services.LoadAgainAsync(context, service, patience, CancellationToken.None).GetAwaiter().GetResult()
                 : system.RestartJob(service.Label);
             if (!started.Succeeded)

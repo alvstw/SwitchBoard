@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.NetworkInformation;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -39,13 +40,16 @@ public sealed record ServiceAnswer(bool IsUp, string Saw)
 /// </summary>
 public interface IEngineController
 {
-    /// <summary>Reads what the engine reports about itself over a loopback TCP controller.</summary>
+    /// <summary>Why a TCP controller address cannot be asked on this Mac; null when it can.</summary>
+    string? TcpAddressRefusal(string address);
+
+    /// <summary>Reads what the engine reports about itself over a TCP controller on this Mac.</summary>
     Task<JsonElement?> ReadConfigsOverTcpAsync(string address, string? secret, CancellationToken cancellationToken);
 
     /// <summary>Reads what the engine reports about itself over its Unix socket.</summary>
     Task<JsonElement?> ReadConfigsOverSocketAsync(string socketPath, CancellationToken cancellationToken);
 
-    /// <summary>Asks a loopback TCP address for the engine's version, without any secret, as any local process could.</summary>
+    /// <summary>Asks a TCP address on this Mac for the engine's version, without any secret, as any local process could.</summary>
     Task<ControllerAnswer> ProbeTcpAsync(string address, CancellationToken cancellationToken);
 
     /// <summary>
@@ -68,9 +72,59 @@ public sealed class HttpEngineController : IEngineController
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(3);
 
+    private readonly Func<IReadOnlyList<IPAddress>> _localAddresses;
+    private readonly Func<HttpMessageHandler> _tcpHandler;
+
+    public HttpEngineController() : this(LocalAddresses, () => CreateHandler(null))
+    {
+    }
+
+    internal HttpEngineController(Func<IReadOnlyList<IPAddress>> localAddresses, Func<HttpMessageHandler> tcpHandler)
+    {
+        _localAddresses = localAddresses;
+        _tcpHandler = tcpHandler;
+    }
+
+    // SECURITY INVARIANT: a configured controller is asked, with or without its secret, only at loopback
+    // or an address one of this Mac's interfaces holds at the moment of asking. A wildcard means loopback.
+    // Failure to read the interfaces refuses the request; no name is resolved, proxy used, or redirect followed.
+    public string? TcpAddressRefusal(string address)
+    {
+        if (ToBaseUri(address) is not { } controller)
+        {
+            return "external-controller names an address without a port that can be read.";
+        }
+
+        var host = address[..address.LastIndexOf(':')].Trim('[', ']');
+        if (host is not ("" or "localhost") && !IPAddress.TryParse(host, out _))
+        {
+            return "external-controller must name a loopback address or an address of this Mac, not a hostname.";
+        }
+
+        var named = IPAddress.Parse(controller.Host.Trim('[', ']'));
+        if (IPAddress.IsLoopback(named))
+        {
+            return null;
+        }
+
+        try
+        {
+            return _localAddresses().Contains(named)
+                ? null
+                : "external-controller is not an address of this Mac. Use a loopback address or an address of one of this Mac's interfaces.";
+        }
+        catch (Exception failure) when (failure is NetworkInformationException or SocketException)
+        {
+            return "external-controller cannot be checked against this Mac's interfaces. Nothing is sent; try again once they can be read.";
+        }
+    }
+
+    private static IReadOnlyList<IPAddress> LocalAddresses() =>
+        [.. NetworkInterface.GetAllNetworkInterfaces().SelectMany(network => network.GetIPProperties().UnicastAddresses).Select(address => address.Address)];
+
     public Task<JsonElement?> ReadConfigsOverTcpAsync(string address, string? secret, CancellationToken cancellationToken) =>
-        ToBaseUri(address) is { } controller
-            ? ReadJsonAsync(CreateClient(null), new Uri(controller, "configs"), secret, cancellationToken)
+        TcpAddressRefusal(address) is null && ToBaseUri(address) is { } controller
+            ? ReadJsonAsync(new HttpClient(_tcpHandler()) { Timeout = Timeout }, new Uri(controller, "configs"), secret, cancellationToken)
             : Task.FromResult<JsonElement?>(null);
 
     public Task<JsonElement?> ReadConfigsOverSocketAsync(string socketPath, CancellationToken cancellationToken) =>
@@ -78,15 +132,14 @@ public sealed class HttpEngineController : IEngineController
 
     public async Task<ControllerAnswer> ProbeTcpAsync(string address, CancellationToken cancellationToken)
     {
-        // An address without a readable port is never adopted, so there is always somewhere to ask.
-        if (ToBaseUri(address) is not { } controller)
+        if (TcpAddressRefusal(address) is not null || ToBaseUri(address) is not { } controller)
         {
-            throw new ArgumentException($"'{address}' is not a controller address.", nameof(address));
+            return ControllerAnswer.None;
         }
 
         try
         {
-            using var client = CreateClient(null);
+            using var client = new HttpClient(_tcpHandler()) { Timeout = Timeout };
             using var response = await client.GetAsync(new Uri(controller, "version"), cancellationToken);
             return response.StatusCode switch
             {
@@ -292,7 +345,9 @@ public sealed class HttpEngineController : IEngineController
     }
 
     // The installer talks only to this machine: never through a proxy, never following a redirect.
-    private static HttpClient CreateClient(string? socketPath)
+    private static HttpClient CreateClient(string? socketPath) => new(CreateHandler(socketPath)) { Timeout = Timeout };
+
+    private static SocketsHttpHandler CreateHandler(string? socketPath)
     {
         var handler = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false, ConnectTimeout = Timeout };
         if (socketPath is not null)
@@ -313,6 +368,6 @@ public sealed class HttpEngineController : IEngineController
             };
         }
 
-        return new HttpClient(handler) { Timeout = Timeout };
+        return handler;
     }
 }

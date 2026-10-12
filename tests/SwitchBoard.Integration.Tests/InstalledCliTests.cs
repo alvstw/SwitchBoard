@@ -110,12 +110,56 @@ public sealed class InstalledCliTests : IDisposable
     }
 
     [Theory]
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    [InlineData("NoStore", false)]
+    [InlineData("NoStore", true)]
+    [InlineData("InstalledStore", false)]
+    [InlineData("InstalledStore", true)]
+    public async Task The_removed_database_words_are_unknown_in_every_startup_state_and_make_nothing(string? startup, bool migrate)
+    {
+        var result = await RunAsync(startup, migrate ? ["platform", "db", "migrate"] : ["platform", "db"]);
+
+        Assert.NotEqual(0, result.ExitCode);
+        Assert.Contains("Unrecognized command or argument 'db'.", result.Error, StringComparison.Ordinal);
+        if (migrate)
+        {
+            Assert.Contains("Unrecognized command or argument 'migrate'.", result.Error, StringComparison.Ordinal);
+        }
+
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_directory));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("NoStore")]
+    [InlineData("InstalledStore")]
+    public async Task Platform_help_names_only_the_words_that_remain(string? startup)
+    {
+        var root = SwitchBoardCli.CreateRootCommand(new UntouchedAccount(), TimeProvider.System, EnvironmentFor(startup));
+        var platform = root.Subcommands.Single(command => command.Name == "platform");
+        Assert.Equal("Access, the audit trail, and the dashboard's certificate.", platform.Description);
+        Assert.DoesNotContain(platform.Subcommands, command => command.Name == "db");
+
+        var result = await RunAsync(startup, "platform", "--help");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Empty(result.Error);
+        Assert.Contains("Usage:", result.Output, StringComparison.Ordinal);
+        Assert.DoesNotMatch(@"(?m)^\s+db(?:\s|$)", result.Output);
+        Assert.Contains("access", result.Output, StringComparison.Ordinal);
+        Assert.Contains("audit", result.Output, StringComparison.Ordinal);
+        Assert.Contains("dashboard", result.Output, StringComparison.Ordinal);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_directory));
+    }
+
+    [Theory]
     [InlineData("--help")]
     [InlineData("-h")]
     [InlineData("-?")]
     public async Task Caller_help_alongside_a_store_option_still_shows_help_and_acts_on_nothing(string help)
     {
-        var result = await RunAsync("NoStore", "--data-dir", Path.Combine(_directory, "named-store"), "platform", "db", "migrate", help);
+        var result = await RunAsync("NoStore", "--data-dir", Path.Combine(_directory, "named-store"), "platform", "access", "token", "list", help);
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.Error);
@@ -137,9 +181,9 @@ public sealed class InstalledCliTests : IDisposable
         Assert.DoesNotContain("--data-dir", help.Output, StringComparison.Ordinal);
         foreach (var words in new string[][]
         {
-            ["--data-dir", Path.Combine(_directory, "named-store"), "platform", "db", "migrate"],
-            ["platform", "db", "migrate", "--data-dir", Path.Combine(_directory, "named-store")],
-            ["--data-dir=" + Path.Combine(_directory, "named-store"), "platform", "db", "migrate"],
+            ["--data-dir", Path.Combine(_directory, "named-store"), "platform", "access", "token", "list"],
+            ["platform", "access", "token", "list", "--data-dir", Path.Combine(_directory, "named-store")],
+            ["--data-dir=" + Path.Combine(_directory, "named-store"), "platform", "access", "token", "list"],
         })
         {
             var refused = await RunAsync(startup, words);
@@ -170,7 +214,6 @@ public sealed class InstalledCliTests : IDisposable
     // SECURITY INVARIANT: even if the wrapper and this program disagree on a word, caller startup reaches
     // neither a store action nor a migration, and never reports a store of its own as the installed one.
     [Theory]
-    [InlineData("platform", "db", "migrate")]
     [InlineData("platform", "access", "token", "list")]
     [InlineData("platform", "access", "token", "issue", "--name", "made-up", "--permission", "Observe")]
     [InlineData("platform", "access", "token", "revoke", "0199f011-0000-7000-8000-000000000001")]
@@ -195,7 +238,7 @@ public sealed class InstalledCliTests : IDisposable
     [InlineData("anything")]
     public async Task A_startup_value_the_wrapper_does_not_set_is_refused_before_any_action(string startup)
     {
-        var (exitCode, output, error) = await RunAsync(startup, "platform", "db", "migrate");
+        var (exitCode, output, error) = await RunAsync(startup, "platform", "access", "token", "list");
 
         Assert.Equal(2, exitCode);
         Assert.Empty(output);
@@ -270,13 +313,13 @@ public sealed class InstalledCliTests : IDisposable
     [InlineData("InstalledStore")]
     public async Task Source_and_installed_store_startup_still_migrate_the_store_they_were_given(string? startup)
     {
-        var result = await RunAsync(startup, "platform", "db", "migrate");
+        var result = await RunAsync(startup, "platform", "access", "token", "list");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Empty(result.Error);
         var path = Path.Combine(_directory, "configured-store", SwitchBoardStorage.DatabaseFileName);
         Assert.True(File.Exists(path));
-        Assert.Contains(path, result.Output, StringComparison.Ordinal);
+        Assert.Equal("No access tokens." + Environment.NewLine, result.Output);
     }
 
     // Help's parser action is checked on every word the program actually constructs, not a second list.
@@ -372,11 +415,11 @@ public sealed class InstalledCliTests : IDisposable
     [InlineData("InstalledStore")]
     public async Task Help_after_the_first_terminator_is_an_argument_and_does_not_override_a_store_word(string? startup)
     {
-        var result = await RunAsync(startup, "platform", "db", "migrate", "--", "--help");
+        var result = await RunAsync(startup, "platform", "access", "token", "list", "--", "--help");
 
         Assert.NotEqual(0, result.ExitCode);
         var root = SwitchBoardCli.CreateRootCommand(new UntouchedAccount(), TimeProvider.System, EnvironmentFor(startup));
-        Assert.Contains("--help", root.Parse(["platform", "db", "migrate", "--", "--help"]).UnmatchedTokens);
+        Assert.Contains("--help", root.Parse(["platform", "access", "token", "list", "--", "--help"]).UnmatchedTokens);
         Assert.Empty(Directory.EnumerateFileSystemEntries(_directory));
     }
 
@@ -408,7 +451,7 @@ public sealed class InstalledCliTests : IDisposable
         {
             "help" => ["--help", "@" + fifo],
             "refusal" => ["nonsense", "@" + fifo],
-            _ => ["platform", "db", "migrate", "@" + fifo],
+            _ => ["platform", "access", "token", "list", "@" + fifo],
         };
         var result = await RunAsync(startup, words);
 
@@ -421,7 +464,7 @@ public sealed class InstalledCliTests : IDisposable
         else
         {
             Assert.NotEqual(0, result.ExitCode);
-            if (startup == "NoStore")
+            if (startup == "NoStore" && kind == "store")
             {
                 Assert.Empty(result.Output);
                 Assert.Equal("This word needs the installed store. Run it through the installed switchboard command." + Environment.NewLine, result.Error);

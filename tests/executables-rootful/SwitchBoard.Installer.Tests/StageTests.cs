@@ -33,6 +33,43 @@ public sealed class StageTests : IDisposable
         Assert.Empty(_sandbox.Controller.Asked);
     }
 
+    // SECURITY INVARIANT: a controller secret never goes to an address outside this Mac, and such an
+    // address stops staging before an account or a file is made.
+    [Theory]
+    [InlineData("192.0.2.10:9097")]
+    [InlineData("[2001:db8::10]:9097")]
+    public void A_controller_address_not_of_this_Mac_stops_staging_before_anything_is_sent_or_written(string address)
+    {
+        File.WriteAllText(Path.Combine(_sandbox.EngineHome, "config.yaml"),
+            ControllerLockdownTests.Configuration.Replace("127.0.0.1:9090", $"'{address}'", StringComparison.Ordinal));
+
+        Assert.False(Stage.Plan(_sandbox.NewRun()));
+        Assert.Contains("external-controller", _sandbox.Said, StringComparison.Ordinal);
+        Assert.Contains("not an address of this Mac", _sandbox.Said, StringComparison.Ordinal);
+        Assert.False(Stage.Apply(_sandbox.NewRun()));
+        Assert.Empty(_sandbox.Controller.Asked);
+        Assert.Empty(_sandbox.System.Actions);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_sandbox.Root));
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1:9097")]
+    [InlineData("0.0.0.0:9097")]
+    [InlineData("[::1]:9097")]
+    [InlineData("[::]:9097")]
+    [InlineData("192.0.2.20:9097")]
+    [InlineData("[2001:db8::20]:9097")]
+    public void A_loopback_wildcard_or_current_interface_address_can_be_staged(string address)
+    {
+        _sandbox.Controller.LocalAddresses.AddRange([global::System.Net.IPAddress.Parse("192.0.2.20"), global::System.Net.IPAddress.Parse("2001:db8::20")]);
+        File.WriteAllText(Path.Combine(_sandbox.EngineHome, "config.yaml"),
+            ControllerLockdownTests.Configuration.Replace("127.0.0.1:9090", $"'{address}'", StringComparison.Ordinal));
+
+        Assert.True(Stage.Plan(_sandbox.NewRun()), _sandbox.Said);
+        Assert.True(Stage.Apply(_sandbox.NewRun()), _sandbox.Said);
+        Assert.Equal([$"configs at {address} with secret old-secret"], _sandbox.Controller.Asked);
+    }
+
     [Fact]
     public void Staging_installs_each_thing_for_exactly_who_may_use_it()
     {
@@ -209,7 +246,7 @@ public sealed class StageTests : IDisposable
         Assert.DoesNotContain("utun8", baseline, StringComparison.Ordinal);
     }
 
-    // SECURITY INVARIANT: the old controller's secret is used once and written nowhere new.
+    // SECURITY INVARIANT: the old controller's secret is used once and kept only in the adopted configuration, root's alone.
     [Fact]
     public void The_old_secret_is_neither_printed_nor_written_anywhere_but_the_adopted_configuration()
     {

@@ -365,29 +365,44 @@ public sealed partial class RollingLogTests : IDisposable
         const int Each = 20_000;
         var threads = Math.Max(4, Environment.ProcessorCount);
         var largest = 0L;
-        using (var log = ALog(limits))
+
+        // What watches the files has a thread of its own. The burst takes every thread of the pool, and a watch
+        // that waited its turn there saw nothing at all on a machine with few processors: the burst was over
+        // before it was first run. It watches from before the first line until the log has been closed, which
+        // is when the last of the burst is written, and looks once more after that.
+        var watching = true;
+        using var watched = new ManualResetEventSlim();
+        void Look()
         {
-            var logger = log.CreateLogger("Test");
-            using var watching = new CancellationTokenSource();
-            var watch = Task.Run(async () =>
+            try
             {
-                while (!watching.IsCancellationRequested)
+                if (Directory.Exists(_directory))
                 {
-                    try
-                    {
-                        if (Directory.Exists(_directory))
-                        {
-                            largest = Math.Max(largest, Directory.EnumerateFiles(_directory).Max(file => new FileInfo(file).Length));
-                        }
-                    }
-                    catch (Exception moving) when (moving is IOException or InvalidOperationException)
-                    {
-                    }
-
-                    await Task.Delay(1);
+                    largest = Math.Max(largest, Directory.EnumerateFiles(_directory).Max(file => new FileInfo(file).Length));
                 }
-            });
+            }
+            catch (Exception moving) when (moving is IOException or InvalidOperationException)
+            {
+            }
+        }
 
+        var watch = new Thread(() =>
+        {
+            while (Volatile.Read(ref watching))
+            {
+                Look();
+                watched.Set();
+                Thread.Sleep(1);
+            }
+
+            Look();
+        });
+        watch.Start();
+        try
+        {
+            Assert.True(watched.Wait(TimeSpan.FromSeconds(30)), "What watches the files never looked.");
+            using var log = ALog(limits);
+            var logger = log.CreateLogger("Test");
             await Task.WhenAll(Enumerable.Range(0, threads).Select(thread => Task.Run(() =>
             {
                 for (var number = 0; number < Each; number++)
@@ -395,8 +410,11 @@ public sealed partial class RollingLogTests : IDisposable
                     logger.LogWarning("thread {Thread} line {Number} {Filler}", thread, number, new string('z', 200));
                 }
             })));
-            await watching.CancelAsync();
-            await watch;
+        }
+        finally
+        {
+            Volatile.Write(ref watching, false);
+            watch.Join();
         }
 
         Assert.InRange(largest, 1, limits.FileBytes);

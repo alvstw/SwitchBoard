@@ -20,11 +20,11 @@ internal sealed class FakeBaselineRepository : IBaselineRepository
     /// <summary>How many sets were written.</summary>
     public int Writes { get; private set; }
 
-    public Task<MachineBaseline> GetAsync(CancellationToken cancellationToken)
+    public Task<Result<MachineBaseline, Error>> GetAsync(CancellationToken cancellationToken)
     {
         lock (_gate)
         {
-            return Task.FromResult(MachineBaseline.Stored([.. Sets], [.. Members]));
+            return Task.FromResult(Result.Success<MachineBaseline, Error>(MachineBaseline.Stored([.. Sets], [.. Members])));
         }
     }
 

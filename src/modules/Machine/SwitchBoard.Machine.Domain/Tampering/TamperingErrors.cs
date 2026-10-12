@@ -12,3 +12,10 @@ public sealed record InventoryNotAsSeenError()
 /// <summary>No watched set could be read, so an approval would approve nothing.</summary>
 public sealed record NothingReadToApproveError()
     : BusinessRuleError("No watched set could be read, so there is nothing to approve. Each set says why it was not read.");
+
+/// <summary>
+/// The store holds more approved sets, or more approved members, than any baseline can. It was written around
+/// SwitchBoard, and is not read as a baseline at all: part of what it holds is never taken for the whole of it.
+/// </summary>
+public sealed record BaselineNotWholeError()
+    : UnavailableError("The store holds more approved sets or members than a baseline can, so it was written around SwitchBoard. It is not read: nothing in it is taken as approved, and no approval is written over it.");

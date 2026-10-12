@@ -52,8 +52,9 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
     // and a number too large, a fraction, a text too long, or bytes must neither make the baseline impossible to
     // read, and so impossible to approve again, nor be converted into a value it does not say. So the store is
     // asked for each value only where it is of the kind and the size the table says, and answers with nothing
-    // everywhere else; what comes back is bounded by its count as well. The model then takes as approved only
-    // what it understands whole. The tables refuse such values too; this is for rows written around their checks.
+    // everywhere else; what comes back is bounded by its count as well, one row past the most there can be, so
+    // that a store holding more is known to. The model then takes as approved only what it understands whole.
+    // The tables refuse such values too; this is for rows written around their checks.
     private static readonly string ReadSets =
         "SELECT "
         + $"{Checked(BaselineTables.IsId(BaselineTables.Id), BaselineTables.Id, nameof(StoredSetRow.Id))}, "
@@ -61,7 +62,7 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
         + $"{Checked(BaselineTables.IsInstant(BaselineTables.ApprovedAt), BaselineTables.ApprovedAt, nameof(StoredSetRow.At))}, "
         + $"{Checked(BaselineTables.Bounded(BaselineTables.ApprovedBy, TamperingConsts.MaxApproverLength), BaselineTables.ApprovedBy, nameof(StoredSetRow.By))}, "
         + $"{Checked(BaselineTables.Bounded(BaselineTables.ApprovedOn, BaselineTables.MaxVersionLength), BaselineTables.ApprovedOn, nameof(StoredSetRow.On))} "
-        + string.Create(CultureInfo.InvariantCulture, $"FROM {BaselineTables.Sets} LIMIT {MostSetRows}");
+        + string.Create(CultureInfo.InvariantCulture, $"FROM {BaselineTables.Sets} LIMIT {MostSetRows + 1}");
 
     private static readonly string ReadMembers =
         "SELECT "
@@ -69,7 +70,7 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
         + $"{Checked(BaselineTables.IsId(BaselineTables.SetId), BaselineTables.SetId, nameof(StoredMemberRow.SetId))}, "
         + $"{Checked(BaselineTables.Bounded(BaselineTables.Identity, TamperingConsts.MaxIdentityLength), BaselineTables.Identity, nameof(StoredMemberRow.Identity))}, "
         + $"{Checked(BaselineTables.IsFingerprint(BaselineTables.Fingerprint), BaselineTables.Fingerprint, nameof(StoredMemberRow.Fingerprint))} "
-        + string.Create(CultureInfo.InvariantCulture, $"FROM {BaselineTables.Members} LIMIT {MostMemberRows}");
+        + string.Create(CultureInfo.InvariantCulture, $"FROM {BaselineTables.Members} LIMIT {MostMemberRows + 1}");
 
     // Every value is a parameter; the names are this project's own constants. What was approved of a set before
     // goes whole: its members by name, and not only by the store's cascade, and every row that says it is of
@@ -85,10 +86,45 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
     private const string WriteMembers =
         $"INSERT INTO {BaselineTables.Members} ({BaselineTables.Id}, {BaselineTables.SetId}, {BaselineTables.Identity}, {BaselineTables.Fingerprint}) VALUES ";
 
-    public async Task<MachineBaseline> GetAsync(CancellationToken cancellationToken)
+    public async Task<Result<MachineBaseline, Error>> GetAsync(CancellationToken cancellationToken)
+    {
+        // Inside the step an approval holds, the read is part of that step, and of the moment it holds.
+        if (dbContext.Database.CurrentTransaction is not null)
+        {
+            return await ReadAsync(cancellationToken);
+        }
+
+        // SECURITY INVARIANT: the baseline is read whole or not at all. Its sets and their members are read of
+        // one moment, so that an approval another program writes meanwhile is all of what is read or none of it.
+        // The step takes no lock until it first reads, and then only the one every reader takes: it holds no
+        // other reader up, and a writer only until both tables have been read.
+        await dbContext.Database.OpenConnectionAsync(cancellationToken);
+        try
+        {
+            await using var moment = ((SqliteConnection)dbContext.Database.GetDbConnection()).BeginTransaction(deferred: true);
+            await using var step = await dbContext.Database.UseTransactionAsync(moment, cancellationToken);
+
+            var read = await ReadAsync(cancellationToken);
+            await moment.CommitAsync(CancellationToken.None);
+            return read;
+        }
+        finally
+        {
+            await dbContext.Database.CloseConnectionAsync();
+        }
+    }
+
+    private async Task<Result<MachineBaseline, Error>> ReadAsync(CancellationToken cancellationToken)
     {
         var sets = await dbContext.Database.SqlQueryRaw<StoredSetRow>(ReadSets).ToListAsync(cancellationToken);
         var members = await dbContext.Database.SqlQueryRaw<StoredMemberRow>(ReadMembers).ToListAsync(cancellationToken);
+
+        // SECURITY INVARIANT: a store that holds more than a baseline can is not read. What was read of it is
+        // never taken for all there is, so nothing in it is approved, and no approval is written over it.
+        if (sets.Count > MostSetRows || members.Count > MostMemberRows)
+        {
+            return new BaselineNotWholeError();
+        }
 
         return MachineBaseline.Stored(
             [.. sets.Select(row => new StoredSet(row.Id, row.Set, row.At is { } at ? DateTimeOffset.FromUnixTimeMilliseconds(at) : null, row.By, row.On))],
@@ -104,7 +140,7 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
         await using var step = await dbContext.Database.BeginTransactionAsync(cancellationToken);
 
         var baseline = await GetAsync(cancellationToken);
-        var decided = approve(baseline);
+        var decided = baseline.Bind(approve);
 
         // SECURITY INVARIANT: a set that was approved is stored whole, in place of what was stored of it: its
         // row, and every member it holds, and none it does not. Nothing of the approval before is left among the

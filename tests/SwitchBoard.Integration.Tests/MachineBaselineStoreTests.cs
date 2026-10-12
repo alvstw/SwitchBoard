@@ -1,8 +1,12 @@
+using System.Diagnostics;
 using System.Text;
 using CSharpFunctionalExtensions;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using SwitchBoard.Kernel.Results;
 using SwitchBoard.Machine.Contracts.Tampering;
 using SwitchBoard.Machine.Domain.Posture;
 using SwitchBoard.Machine.Domain.Tampering;
@@ -69,6 +73,9 @@ public sealed class MachineBaselineStoreTests
     }
 
     private static async Task<TamperingDto> ShownAsync(TemporaryStore store) => (await store.RequestAsync(new GetTampering())).Value;
+
+    private static Task<Result<MachineBaseline, Error>> BaselineAsync(TemporaryStore store) =>
+        store.InScopeAsync<IBaselineRepository, Result<MachineBaseline, Error>>(baselines => baselines.GetAsync(CancellationToken.None));
 
     private static async Task<TamperingDto> ApprovedAsync(TemporaryStore store)
     {
@@ -280,7 +287,7 @@ public sealed class MachineBaselineStoreTests
         Assert.Equal(stands, held.State);
         Assert.All(held.Changes, change => Assert.Equal(MemberChangeKind.Added, change.Kind));
 
-        var baseline = await store.InScopeAsync<IBaselineRepository, MachineBaseline>(baselines => baselines.GetAsync(CancellationToken.None));
+        var baseline = (await BaselineAsync(store)).Value;
         Assert.True(baseline.NotUnderstood > 0);
 
         Assert.Equal(SetState.AsApproved, LaunchItems(await ApprovedAsync(store)).State);
@@ -294,7 +301,136 @@ public sealed class MachineBaselineStoreTests
         await using var store = await StoreAsync();
         await WriteByHandAsync(store, "DROP TABLE machine_baseline_member; DROP TABLE machine_baseline_set");
 
-        await Assert.ThrowsAsync<SqliteException>(() => store.InScopeAsync<IBaselineRepository, MachineBaseline>(baselines => baselines.GetAsync(CancellationToken.None)));
+        await Assert.ThrowsAsync<SqliteException>(() => BaselineAsync(store));
+    }
+
+    // ---- read whole or not at all --------------------------------------------------------------------------------
+
+    // SECURITY INVARIANT: the baseline is read whole or not at all. Its sets and their members are read of one
+    // moment, so that an approval another program writes while they are read is all of what is read or none of
+    // it: a set is never held with the members of another approval, or with none.
+    [Fact]
+    public async Task An_approval_written_between_reading_the_sets_and_their_members_is_all_of_what_is_read_or_none_of_it()
+    {
+        await using var store = await StoreAsync();
+        var approved = LaunchItems(await ApprovedAsync(store));
+        var another =
+            "BEGIN IMMEDIATE; DELETE FROM machine_baseline_member; DELETE FROM machine_baseline_set; "
+            + $"{SetInto} ('{SetId}', 1, 1760000000000, 'someone', NULL); {MemberInto} ('{MemberId}', '{SetId}', 'b', '{Digest}'); COMMIT";
+
+        Result<MachineBaseline, Error> read;
+        using (var between = new BetweenTheReads(store.DatabasePath, () => WriteByHandAsync(store, another)))
+        {
+            read = await BaselineAsync(store);
+            await between.Written.WaitAsync(TimeSpan.FromSeconds(60));
+        }
+
+        var held = Assert.Single(read.Value.Sets);
+        Assert.Equal(0, read.Value.NotUnderstood);
+        Assert.Equal(
+            held.Id.ToString() == SetId ? ["b"] : approved.Members.Select(member => member.Identity),
+            held.Members.Select(member => member.Member.Identity.Value));
+
+        var after = Assert.Single((await BaselineAsync(store)).Value.Sets);
+        Assert.Equal((SetId, "b"), (after.Id.ToString(), Assert.Single(after.Members).Member.Identity.Value));
+    }
+
+    // SECURITY INVARIANT: a store that holds more than a baseline can is not read, and no approval is written over
+    // it. Reading stops one row past the most there can be, and what was read is then never taken for all there is.
+    [Theory]
+    [InlineData(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 64) "
+        + "INSERT INTO machine_baseline_set (id, watched_set, approved_at, approved_by, approved_on) "
+        + "SELECT printf('01900000-0000-7000-8000-%012d', 1000 + i), 1000 + i, 1760000000000, 'someone', NULL FROM n")]
+    [InlineData(
+        "INSERT INTO machine_baseline_set (id, watched_set, approved_at, approved_by, approved_on) VALUES ('01900000-0000-7000-8000-000000001000', 1000, 1760000000000, 'someone', NULL); "
+        + "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 32768) "
+        + "INSERT INTO machine_baseline_member (id, set_id, identity, fingerprint) "
+        + "SELECT printf('01900000-0000-7000-8000-%012d', 100000 + i), '01900000-0000-7000-8000-000000001000', 'm' || i, '0000000000000000000000000000000000000000000000000000000000000000' FROM n")]
+    public async Task A_store_that_holds_more_than_a_baseline_can_is_not_read_and_nothing_is_approved_over_it(string beyond)
+    {
+        await using var store = await StoreAsync();
+        await ApprovedAsync(store);
+        var shown = await ShownAsync(store);
+        await WriteByHandAsync(store, beyond);
+        var members = await MembersAsync(store);
+
+        var read = await BaselineAsync(store);
+        var answered = await store.RequestAsync(new GetTampering());
+        var approved = await store.RequestAsync(new ApproveMachineBaseline(shown.Digest, Operator));
+
+        Assert.IsType<BaselineNotWholeError>(read.Error);
+        Assert.IsType<BaselineNotWholeError>(answered.Error);
+        Assert.IsType<BaselineNotWholeError>(approved.Error);
+        Assert.Equal(members, await MembersAsync(store));
+    }
+
+    /// <summary>
+    /// Writes the store once, by hand and on a connection of its own, at the moment the baseline's members are about
+    /// to be read: after its sets were. It waits for that write as long as one takes where nothing holds the store,
+    /// and then lets the read go on, whether the write is done or still waiting for the store.
+    /// </summary>
+    private sealed class BetweenTheReads : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
+    {
+        private readonly string _databasePath;
+        private readonly Func<Task> _write;
+        private readonly IDisposable _listening;
+        private readonly List<IDisposable> _subscriptions = [];
+        private readonly TaskCompletionSource<Task> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _done;
+
+        public BetweenTheReads(string databasePath, Func<Task> write)
+        {
+            _databasePath = Path.GetFullPath(databasePath);
+            _write = write;
+            _listening = DiagnosticListener.AllListeners.Subscribe(this);
+        }
+
+        /// <summary>The write, from when it was started to its end.</summary>
+        public Task Written => _started.Task.Unwrap();
+
+        public void OnNext(DiagnosticListener value)
+        {
+            if (value.Name == DbLoggerCategory.Name)
+            {
+                lock (_subscriptions)
+                {
+                    _subscriptions.Add(value.Subscribe(this));
+                }
+            }
+        }
+
+        public void OnNext(KeyValuePair<string, object?> value)
+        {
+            if (value.Key == RelationalEventId.CommandExecuting.Name
+                && value.Value is CommandEventData { Command: { Connection.DataSource: { } source } command }
+                && command.CommandText.StartsWith("SELECT", StringComparison.Ordinal)
+                && command.CommandText.Contains("FROM machine_baseline_member", StringComparison.Ordinal)
+                && string.Equals(Path.GetFullPath(source), _databasePath, StringComparison.Ordinal)
+                && Interlocked.Exchange(ref _done, 1) == 0)
+            {
+                var writing = Task.Run(_write);
+                _started.SetResult(writing);
+                ((IAsyncResult)writing).AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(2));
+            }
+        }
+
+        public void OnCompleted()
+        {
+        }
+
+        public void OnError(Exception error)
+        {
+        }
+
+        public void Dispose()
+        {
+            _listening.Dispose();
+            lock (_subscriptions)
+            {
+                _subscriptions.ForEach(subscription => subscription.Dispose());
+            }
+        }
     }
 
     /// <summary>A watched set that a test fills with made-up members.</summary>

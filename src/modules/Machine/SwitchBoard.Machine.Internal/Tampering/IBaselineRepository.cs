@@ -8,11 +8,12 @@ namespace SwitchBoard.Machine.Internal.Tampering;
 public interface IBaselineRepository
 {
     /// <summary>
-    /// The stored baseline, or the baseline where nothing was ever approved. Whatever the rows hold, this
-    /// answers: what is there and is not understood is not approved. It fails only when the store itself cannot
-    /// be read.
+    /// The stored baseline, or the baseline where nothing was ever approved, read whole or not at all. Whatever
+    /// the rows hold, this answers: what is there and is not understood is not approved. It fails when the store
+    /// holds more than a baseline can, with <see cref="BaselineNotWholeError"/>, and never takes part of what is
+    /// there for the whole of it.
     /// </summary>
-    Task<MachineBaseline> GetAsync(CancellationToken cancellationToken);
+    Task<Result<MachineBaseline, Error>> GetAsync(CancellationToken cancellationToken);
 
     /// <summary>
     /// Reads the baseline, hands it to <paramref name="approve"/>, and writes every set the approval approved,

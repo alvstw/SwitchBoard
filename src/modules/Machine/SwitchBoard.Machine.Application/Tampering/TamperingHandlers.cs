@@ -18,7 +18,7 @@ public static class GetTamperingHandler
     {
         var inventory = await inventories.LatestAsync(cancellation);
         var baseline = await baselines.GetAsync(cancellation);
-        return baseline.ToDto(inventory);
+        return baseline.Map(held => held.ToDto(inventory));
     }
 }
 

@@ -19,7 +19,8 @@ Read this when you are about to build, test, run a tool, or start a program. The
   runs as the caller, without opening or making a store.
 - `dotnet ef migrations add <Name> --project src/platform/SwitchBoard.Platform.Persistence --startup-project src/platform/SwitchBoard.Platform.Persistence --output-dir Migrations`
 - `dotnet ef migrations add <Name> --project src/modules/Network/SwitchBoard.Network.Persistence --startup-project src/modules/Network/SwitchBoard.Network.Persistence --output-dir Migrations`
-- `dotnet run --file tools/release.cs -- status`: what the tree says of the version being worked on. Changes nothing.
+- `dotnet run --file tools/release.cs -- status`: what the tree says of the version being worked on. A tag or a
+  publication record it cannot read is said in a line of its own, and the rest still is. Changes nothing.
 - `dotnet run --file tools/release.cs -- set <version>`: writes `VERSION`.
 - `dotnet run --file tools/release.cs -- bump <alpha|beta|release|patch|minor|major> [--alpha|--beta]`: works the
   next version out from the one that was released, and writes `VERSION`.
@@ -41,7 +42,12 @@ Read this when you are about to build, test, run a tool, or start a program. The
   against, where none is installed, held to the SHA-256 written in the tool. Prints the file's path alone.
 - `dotnet run --no-build --file tools/release.cs -- publish`: in the Release workflow on GitHub's runner only. Publishes what
   `bundle --keep` built there as the GitHub release of its tag, with `gh`. Its step must supply the build hash
-  as `SWITCHBOARD_RELEASE_SHA256`. Refused anywhere else.
+  as `SWITCHBOARD_RELEASE_SHA256`. Records the zip's name and SHA-256 in `published/v<version>` after both
+  public files have read back; a retry can finish a missing record beside exactly these files. Refused
+  anywhere else.
+- `dotnet run --file tools/release.cs -- record <published zip>`: on a Mac, records its file, SHA-256 and
+  version tag object in `published/v<version>`, then reads it back. Hold the zip to the release's digest on
+  GitHub first: whoever runs it vouches for it. Asks GitHub nothing and pushes nothing.
 - `dotnet run --file tools/release.cs -- verify <release zip> [--from <earlier release zip>]`: with `--from`, it also
   installs that earlier release with its own installer and has this one upgrade it, go back, and upgrade again.
 - `dotnet run --file tools/watch-check.cs`

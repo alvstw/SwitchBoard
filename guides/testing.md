@@ -68,6 +68,24 @@ Read this when you write or change a test, a fixture, a stand-in, or a rehearsal
   their pipe-holding descendants as well.
   The fixture keeps its repositories, made-up zips, tool scratch, CLI home, HTTP cache, NuGet configuration
   and explicit build artifacts inside its area. It compiles with an empty package feed and auditing disabled.
+  The area is a folder of the fixture's own under `/private/tmp`, the real directory, where the tool's own
+  scratch is, and the tool is started there as the SDK starts it.
+  The fixture writes with Git only to the repository it makes in that area, from no template of the Mac's.
+  Its copy of the tree holds nothing named `.git`, file or directory, at any depth: in a Git worktree `.git`
+  is a file that names the real repository. When it has made its repository, and again before every reset,
+  which deletes each tag Git lists, the whole repository has to be that folder's own. `.git` there is a
+  directory, no file and no link; it holds no `commondir`, no `gitdir`, no alternates, and no link at any
+  depth; and Git, asked there, answers for that folder four times: as its directory, as the directory every
+  worktree shares, as the working tree's root, and as where hooks are taken from. Anything else stops the
+  fixture before a Git command that writes. Every child it starts has `GIT_CEILING_DIRECTORIES` set to the
+  area, so Git finds no repository above the fixture's own, and the Git stand-in notices a child of the
+  tool without it. `ReleaseToolFixtureCopyTests` and `ReleaseToolFixtureRepositoryTests` hold these apart
+  from the fixture's set-up, with a made-up repository of someone else's where the fixture's Git would find
+  it, each way Git honours of handing part of a repository to another among them.
+  What it does not look for: a program that a repository's own hooks or settings would start, and a file
+  that is a second name for one elsewhere. The fixture makes its repository itself, from no template, in a
+  folder only its account can enter, so neither is there unless something running as that account puts it
+  there.
   The SDK also writes its file-based-program cache under the account's
   `Library/Application Support/dotnet/runfile`; the fixture's artifact path does not move that state.
   SDK packages come from the account's package cache and must already have been restored. That shared

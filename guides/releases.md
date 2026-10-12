@@ -12,10 +12,11 @@ Read this when your change would make a release differ, or when you build a rele
   released here, on a Mac, by `release`, and what that keeps is the version's release. The other is for a
   version that is to be built on GitHub: `release --elsewhere` proves and tags it here, and `bundle --keep`
   builds its release from the tag, on GitHub's runner. The tag says which: one that names a release file and
-  its SHA-256 was released where it was tagged, and that tag is never built again as a kept release. A check may still be built from its commit. A tag that says its release is built elsewhere
-  authorizes a build on each run; a later run is stopped at `publish` if GitHub already has a release for the
-  tag. An annotation that says neither
-  is refused. All of it is the release tool's doing: no step of a release is in a workflow or in a
+  its SHA-256 was released where it was tagged, and that tag is never built again as a kept release. A check
+  may still be built from its commit. A tag that says its release is built elsewhere
+  authorizes a build on each run. `publish` refuses a different release already there; with exactly this
+  run's public files it may finish a missing publication record or read back an identical one. An annotation
+  that says neither is refused. All of it is the release tool's doing: no step of a release is in a workflow or in a
   shell. The tool pushes nothing.
 - **The files of a GitHub release are built on GitHub's runner and nowhere else.** A zip built on a Mac is
   never uploaded, by any word: of the two ways, only the one through GitHub puts files on GitHub. `publish`
@@ -39,13 +40,59 @@ Read this when your change would make a release differ, or when you build a rele
   from outside reports nothing: inspect the tag's release on GitHub, its draft or public state and its assets
   before retrying; do not rebuild the version while a release may be there.
   This sequence has run against GitHub once, to its end, for 0.3.0-beta.3; what it does when a step fails
-  has run only against stand-ins, in `ReleaseToolTests`. A GitHub tag ruleset for release tags (`v*`)
-  prevents updates and deletions, with no bypass applicable to publication. That rule is what closes the
-  time between checking the remote tag and making the draft public; the tool does not check that it is there.
+  has run only against stand-ins, in `ReleaseToolTests`. The publication record and its failure paths
+  have run only against stand-ins as well. A GitHub tag ruleset must hold `refs/tags/v*` and
+  `refs/tags/published/*` against updates and deletions, with no bypass applicable to publication.
+  That rule closes the time between checking the remote tag and making the draft public, and between
+  checking it again and recording an already public release; the tool does not check that the rule is there.
   The rule covers tags only. The files of a release are held by GitHub's immutable releases, which are on
   for the repository: a release published while they are on can have no file added, changed or deleted.
   0.3.0-beta.3 was published before, and its files can still be replaced by whoever may write to the
-  repository. The tool checks neither setting, and no word looks at a release's files again.
+  repository. The tool checks neither setting. A later `publish` reads the public files' names, sizes
+  and SHA-256 digests again before finishing a record, and changes no public file.
+- **Publication records.** `publish` asks for `published/v<version>` before making a draft; only GitHub's
+  own Not Found response proves absence, and only from a gh that ended by itself. What a gh that was stopped
+  at its deadline, or that a signal ended, had printed is never taken for its answer: not "not there", not
+  a draft's ID, and not what was read back. A record without a public release refuses. After the public release
+  reads back with exactly its two files, `publish` creates an annotated tag object and its ref through gh,
+  then reads both back: the ref names that object, and the object's name, commit and message are what was
+  sent, the message with one line feed at its end or none. The tag is on the version tag's commit and names
+  the published zip, its SHA-256, the annotated version tag object's ID, and the workflow run. Its
+  annotation has exactly those lines; free words, missing or repeated lines, another file, hash, tag object
+  or commit refuse. A record beside a version tag that names its own zip is a contradiction and refuses.
+  If the record fails, the release stays public with both files and the word fails, saying what GitHub then
+  answers of the record and the ways to finish that fit it: the Publish job again with the same verified
+  zip, and, only where the record is certainly missing, `record` on a Mac, whose tag has to be pushed and is
+  not pushed over one GitHub has. A retry writes only a certainly absent record beside this run's exact
+  public files, while GitHub still names the version tag object here. An existing record identical except
+  for the workflow run ID succeeds; any other record refuses. No tag is moved or deleted, no branch is
+  written, and no public release is replaced.
+  The annotation is exactly six lines, with no free words; the runtime is `osx-arm64` or `osx-x64`, the
+  hash is sixty-four lower-case hexadecimal digits, and the version tag object is forty lower-case
+  hexadecimal digits. The final line below may instead be `Recorded on a Mac from the published zip.`:
+
+  ```text
+  SwitchBoard <version>, as published
+
+  Release file  switchboard-<version>-<runtime>.zip
+  SHA-256       <hash>
+  Version tag   <version tag object>
+  Published by the Release workflow on GitHub, run <digits>.
+  ```
+- **`record <zip>` records a published zip on a Mac.** The release name and manifest must say the same
+  version; its annotated version tag must be here and say built elsewhere; its publication tag must be
+  certainly absent. It hashes a private copy, creates the same publication tag on the version tag's commit,
+  reads it back, and says it was recorded on a Mac. A tag that was made and does not read back as that
+  record stays: the word says that it was made, by name, and what to look at, removes nothing, and ends
+  unsuccessfully. It asks GitHub nothing, runs nothing of the zip, and refuses on GitHub's runner. Whoever runs it vouches for the zip being the published one: hold it to the
+  release's digest on GitHub first. Pushing the tag is the owner's to do. Full and relative paths work.
+  `status` reads only this checkout: for every version whose tag says it is built elsewhere it says whether
+  its publication is recorded here, the file and SHA-256, and whether a kept zip is that recorded one.
+  0.3.0-beta.1 is not one of them: it reads as released where it was tagged, by the hash pinned in the tool.
+  A tag that cannot be read, or one whose record cannot be, is said in a line of its own, in the reader's
+  words, and is never taken for a record that is absent; the rest is still said, and `status` ends with 0.
+  The words that act read the tags they use themselves and refuse one that cannot be read. `status` changes
+  nothing and asks GitHub nothing. Publication tags never take a place in the order of versions.
 - **How a version moves.** `set <version>` names it, or `bump` works the next one out. The work is done.
   `bundle` builds its release and verifies it, as a check, and deletes it. The owner says that it is to be
   released. The work is committed. `release` builds that commit, copied out of Git and nothing else, as a
@@ -76,7 +123,12 @@ Read this when your change would make a release differ, or when you build a rele
   Updating an action's commit also updates the reader's exact list.
 - **Every earlier zip is held to a release hash before anything in it runs.** The tool copies it to its
   own scratch directory, checks that copy's SHA-256 against the strictly read tag, then checks its manifest
-  and expected version. A missing hash or an unreadable declaration refuses the upgrade. The sole historical
+  and expected version. Which release a zip named with `--from` is comes from its file's name alone, a
+  release's name exactly, `switchboard-<version>-<runtime>.zip`: a name that is not one is refused, and
+  nothing of the zip is read before its copy has matched the hash. There is one rule: the zip is held to the hash its version's tag names when built
+  on a Mac, or its `published/v<version>` tag names when built on GitHub. A missing publication record
+  refuses before anything of the zip runs: fetch the tags; if GitHub has none, `record` makes it from the
+  published zip. A missing hash or an unreadable declaration refuses the upgrade. The sole historical
   exception, `v0.3.0-beta.1`, has its zip hash pinned in the tool; it is never hashless or rebuilt. Verification is handed that snapshot and its hash, makes a copy of its own, checks that copy at the boundary
   where it opens it, and unpacks that copy. The candidate's SHA-256 is taken when its zip is made, handed to
   verification in the same way, and used again when the zip is kept and its hash is handed on or written into a tag.
@@ -122,8 +174,10 @@ Read this when your change would make a release differ, or when you build a rele
   or kept, and one lower than a tag or a kept release. Each release is tagged `v<version>` with an annotated
   tag. The tag of a version released here names its release file and that file's SHA-256, so that whoever
   holds the zip later can hold it to its tag. The tag of a version that is to be built on GitHub says so,
-  names none, and says which upgrades were proven where it was made. A tag is made only after its commit
-  has been built as a release and has passed verification, each upgrade with it: `release` refuses while the
+  names none, and says which upgrades were proven where it was made. Its publication is recorded in the
+  second tag `published/v<version>`, on that same commit; nothing is committed to a branch for it.
+  A tag is made only after its commit has been built as a release and has passed verification, each upgrade
+  with it: `release` refuses while the
   tree has uncommitted changes, when the tag exists, when a zip of the version is kept already, when the
   release notes do not begin with the version, and when an upgrade is not proven. Tags are not moved, and
   the tool never pushes one.

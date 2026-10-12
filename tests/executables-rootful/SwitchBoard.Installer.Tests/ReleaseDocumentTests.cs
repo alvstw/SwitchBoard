@@ -240,6 +240,21 @@ public sealed partial class ReleaseDocumentTests : IDisposable
         Assert.Contains("Adding a step", releases, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void The_release_guides_require_publication_tag_protection_and_describe_offline_recording()
+    {
+        var guides = Path.Combine(RepositoryRoot(), "guides");
+        var releases = File.ReadAllText(Path.Combine(guides, "releases.md"));
+        var commands = File.ReadAllText(Path.Combine(guides, "commands.md"));
+        Assert.Contains("must hold `refs/tags/v*` and", releases, StringComparison.Ordinal);
+        Assert.Contains("`refs/tags/published/*` against updates and deletions", releases, StringComparison.Ordinal);
+        Assert.Contains("tool does not check that the rule is there", releases, StringComparison.Ordinal);
+        Assert.Contains("hold it to the", releases, StringComparison.Ordinal);
+        Assert.Contains("Pushing the tag is the owner's to do", releases, StringComparison.Ordinal);
+        Assert.Contains("-- record <published zip>", commands, StringComparison.Ordinal);
+        Assert.Contains("Asks GitHub nothing and pushes nothing", commands, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("release/documents/OPERATING.md")]
     [InlineData("release/macos/README.md")]

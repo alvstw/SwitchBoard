@@ -17,7 +17,7 @@ public sealed record ApprovedSet
         At = at;
         By = by;
         On = on;
-        Members = members;
+        Members = Array.AsReadOnly([.. members]);
     }
 
     /// <summary>The identity of this approval of the set, as the store keys it.</summary>

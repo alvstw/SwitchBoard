@@ -136,6 +136,44 @@ public sealed class InventoryTests
     }
 
     // Each identity is written with its length, so that where one ends and the next begins cannot be moved.
+    // SECURITY INVARIANT: what an inventory holds cannot be changed after its digest is made. Its readings, and
+    // each reading's members, are held where nothing that is handed them can add, remove, or replace one, even
+    // by casting them to what they might be: what is approved is then what the digest was made of.
+    [Fact]
+    public void What_an_inventory_holds_cannot_be_changed_after_its_digest_is_made()
+    {
+        var reading = Read(WatchedSet.LaunchItems, MadeUp.Member("b"), MadeUp.Member("a"));
+        var inventory = Of(reading);
+        var digest = inventory.Digest;
+        var approved = Assert.Single(MachineBaseline.NeverApproved().Approve(inventory, digest, Approver.Create("test-operator").Value, At, MachineBaseline.NeverApproved().Revision).Value.Approved);
+
+        Unchangeable(inventory.Of(WatchedSet.LaunchItems).Members, MadeUp.Member("c"));
+        Unchangeable(SetReading.NotRead(WatchedSet.SystemExtensions, NotReadReason.Refused, "fake", At, "Refused.").Members, MadeUp.Member("c"));
+        Unchangeable(inventory.Readings, Read(WatchedSet.LaunchItems));
+        Unchangeable(approved.Members, approved.Members[0]);
+
+        Assert.Equal(["a", "b"], inventory.Of(WatchedSet.LaunchItems).Members.Select(member => member.Identity.Value));
+        Assert.Equal(digest, inventory.Digest);
+    }
+
+    private static void Unchangeable<T>(IReadOnlyList<T> held, T another)
+    {
+        Assert.False(held is List<T>, "It is a list anyone it is handed can change.");
+        Assert.False(held is T[] && held.Count > 0, "It is an array anyone it is handed can change.");
+        if (held is ICollection<T> collection)
+        {
+            Assert.True(collection.IsReadOnly);
+            Assert.Throws<NotSupportedException>(() => collection.Add(another));
+            Assert.Throws<NotSupportedException>(collection.Clear);
+        }
+
+        if (held is IList<T> { Count: > 0 } list)
+        {
+            Assert.Throws<NotSupportedException>(() => list[0] = another);
+            Assert.Throws<NotSupportedException>(() => list.RemoveAt(0));
+        }
+    }
+
     [Fact]
     public void Identities_that_run_together_the_same_way_do_not_share_a_digest()
     {

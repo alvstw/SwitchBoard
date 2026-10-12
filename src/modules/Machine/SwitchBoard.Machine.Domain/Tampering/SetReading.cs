@@ -27,7 +27,11 @@ public sealed record SetReading
         Maybe<MacOSVersion> takenOn = default)
     {
         Set = set;
-        Members = members;
+
+        // SECURITY INVARIANT: a reading's members cannot be changed once it is made. They are copied, and held
+        // where nothing that is handed them can add, remove, or replace one: an inventory's digest is of what its
+        // readings hold, and what is approved is then what the digest was made of.
+        Members = Array.AsReadOnly([.. members]);
         Source = Words.Clean(source, TamperingConsts.MaxSourceLength);
         At = at;
         NotReadBecause = notReadBecause;

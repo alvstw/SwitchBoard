@@ -18,8 +18,8 @@ public sealed record Inventory
     {
         AsOf = asOf;
         RunningOn = runningOn;
-        Readings = readings;
-        Digest = DigestOf(readings);
+        Readings = Array.AsReadOnly([.. readings]);
+        Digest = DigestOf(Readings);
     }
 
     public DateTimeOffset AsOf { get; }

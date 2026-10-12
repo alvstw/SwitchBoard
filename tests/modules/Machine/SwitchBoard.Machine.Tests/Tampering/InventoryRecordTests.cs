@@ -1,8 +1,8 @@
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Time.Testing;
 using SwitchBoard.Machine.Application.Tampering;
 using SwitchBoard.Machine.Contracts.Posture;
 using SwitchBoard.Machine.Contracts.Tampering;
+using SwitchBoard.Machine.Domain.Posture;
 using SwitchBoard.Machine.Domain.Tampering;
 using SwitchBoard.Machine.Internal.Posture;
 using SwitchBoard.Machine.Internal.Tampering;
@@ -14,9 +14,12 @@ namespace SwitchBoard.Machine.Tests.Tampering;
 public sealed class InventoryRecordTests
 {
     private static readonly TimeSpan Second = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(1);
+    private static readonly DateTimeOffset Start = new(2026, 10, 12, 8, 0, 0, TimeSpan.Zero);
 
-    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 10, 12, 8, 0, 0, TimeSpan.Zero));
     private readonly RecordingLogger<InventoryRecord> _log = new();
+
+    private WatchedClock _time = new(Start);
 
     private InventoryRecord Record(IRunningSystem system, params IWatchedSetSource[] sources) => new(sources, system, _time, _log);
 
@@ -162,9 +165,12 @@ public sealed class InventoryRecordTests
         Assert.Equal(NotReadReason.NoSource, inventory.Of(WatchedSet.TrustedCertificates).NotReadBecause);
     }
 
+    // A machine that is slow at exactly the wrong moment: the reading is held up before its deadline is on the
+    // clock. A test that moved the clock then would leave the reading waiting for a time that never comes.
     [Fact]
     public async Task A_source_that_hangs_is_given_up_on_at_its_deadline_and_is_not_asked_again_while_it_is_out()
     {
+        _time = new WatchedClock(Start) { SlowToStart = (InventoryRecord.GivenUpAfter, TimeSpan.FromMilliseconds(300)) };
         using var release = new ManualResetEventSlim();
         var hung = new FakeSetSource(WatchedSet.LaunchItems, MadeUp.Member("a"))
         {
@@ -175,13 +181,13 @@ public sealed class InventoryRecordTests
             },
         };
         var sound = new FakeSetSource(WatchedSet.SystemExtensions);
-        var record = Record(hung, sound);
+        var record = Record(sound, hung);
 
         var reading = record.ReadNowAsync(CancellationToken.None);
-        await UntilAsync(() => hung.Asked == 1 && sound.Asked == 1);
+        await UntilAsync(() => hung.Asked == 1 && sound.Asked == 1 && _time.Waiting(InventoryRecord.GivenUpAfter) == 1 && _time.Waiting() == 1);
 
         _time.Advance(InventoryRecord.GivenUpAfter - Second);
-        await Task.Delay(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(1, _time.Waiting(InventoryRecord.GivenUpAfter));
         Assert.False(reading.IsCompleted);
 
         _time.Advance(Second);
@@ -211,6 +217,105 @@ public sealed class InventoryRecordTests
     [Fact]
     public void The_deadline_of_a_source_is_five_seconds() => Assert.Equal(TimeSpan.FromSeconds(5), InventoryRecord.GivenUpAfter);
 
+    // SECURITY INVARIANT: the reading's deadline covers the version of macOS as well as every source. A version
+    // read that hangs costs the reading its five seconds and no more: every set is read, and is unverified, since
+    // which macOS it was read on was not told. The call still out is not made again on top of itself.
+    [Fact]
+    public async Task A_version_read_that_hangs_is_given_up_on_at_the_readings_deadline_and_every_set_is_unverified()
+    {
+        using var release = new ManualResetEventSlim();
+        var system = new FakeRunningSystem("27.0.1")
+        {
+            Answer = () =>
+            {
+                release.Wait(TimeSpan.FromSeconds(60));
+                return MacOSVersion.Create("27.0.1").Value;
+            },
+        };
+        var source = new FakeSetSource(WatchedSet.LaunchItems, MadeUp.Member("a"));
+        var record = Record(system, source);
+
+        var reading = record.ReadNowAsync(CancellationToken.None);
+        await UntilAsync(() => system.Asked == 1 && source.Asked == 1 && _time.Waiting(InventoryRecord.GivenUpAfter) == 1 && _time.Waiting() == 1);
+
+        _time.Advance(InventoryRecord.GivenUpAfter - Tick);
+        Assert.Equal(1, _time.Waiting(InventoryRecord.GivenUpAfter));
+        Assert.False(reading.IsCompleted);
+
+        _time.Advance(Tick);
+        var inventory = await reading.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.False(inventory.RunningOn.HasValue);
+        var read = inventory.Of(WatchedSet.LaunchItems);
+        Assert.True(read.IsRead);
+        Assert.False(read.Verified);
+        Assert.Single(read.Members);
+
+        var next = await record.ReadNowAsync(CancellationToken.None);
+        Assert.Equal(1, system.Asked);
+        Assert.False(next.RunningOn.HasValue);
+
+        // Once it has come back it is asked again, and what it answers is taken.
+        release.Set();
+        var afterwards = next;
+        for (var waited = 0; !afterwards.RunningOn.HasValue && waited < 5000; waited += 5)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(5));
+            afterwards = await record.ReadNowAsync(CancellationToken.None);
+        }
+
+        Assert.Equal("27.0.1", afterwards.RunningOn.Value.ToString());
+        Assert.True(afterwards.Of(WatchedSet.LaunchItems).Verified);
+        Assert.Equal(2, system.Asked);
+
+        // Each is said once: that the version did not come back, and that the set was read where it could not be told.
+        Assert.Equal(2, _log.Entries.Count);
+        Assert.All(_log.Entries, entry => Assert.Equal((LogLevel.Warning, (Exception?)null), (entry.Level, entry.Exception)));
+        Assert.Single(_log.Entries, entry => entry.Message.Contains("within 5 seconds", StringComparison.Ordinal));
+    }
+
+    // What macOS says of itself is asked through a port, and a port that fails has told nothing. What it threw is
+    // not logged, as a source's is not: it is said by its kind, once, until it answers again.
+    [Fact]
+    public async Task A_version_read_that_throws_leaves_every_set_unverified_and_is_logged_once_by_its_kind()
+    {
+        var system = new FakeRunningSystem("27.0.1") { Answer = () => throw new IOException("/private/var/db/com.example.secret could not be read") };
+        var source = new FakeSetSource(WatchedSet.LaunchItems, MadeUp.Member("a"));
+        var record = Record(system, source);
+
+        var inventory = await record.ReadNowAsync(CancellationToken.None);
+        await record.ReadNowAsync(CancellationToken.None);
+
+        Assert.Equal(2, system.Asked);
+        Assert.False(inventory.RunningOn.HasValue);
+        Assert.True(inventory.Of(WatchedSet.LaunchItems).IsRead);
+        Assert.False(inventory.Of(WatchedSet.LaunchItems).Verified);
+
+        var (_, line, exception) = Assert.Single(_log.Entries, entry => entry.Level == LogLevel.Error);
+        Assert.Null(exception);
+        Assert.Contains("IOException", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret", line, StringComparison.Ordinal);
+    }
+
+    // What a source says of itself is taken once, as the program is put together. A reading asks it for its set and
+    // for nothing else, and that under the deadline: what it says of itself after cannot hold a reading up, fail
+    // it, or change what the set is taken with.
+    [Fact]
+    public async Task What_a_source_says_of_itself_is_taken_once_as_the_program_is_put_together()
+    {
+        var source = new SaysItselfOnce(WatchedSet.LaunchItems);
+        var record = Record(source);
+        source.Refuses = true;
+
+        var inventory = await record.ReadNowAsync(CancellationToken.None);
+
+        var read = inventory.Of(WatchedSet.LaunchItems);
+        Assert.True(read.IsRead);
+        Assert.True(read.Verified);
+        Assert.Single(read.Members);
+        Assert.Empty(_log.Entries);
+    }
+
     [Fact]
     public void Two_sources_for_one_set_and_a_source_for_no_set_are_refused_when_the_program_is_put_together()
     {
@@ -239,5 +344,23 @@ public sealed class InventoryRecordTests
 
         Assert.Same(await first, await second);
         Assert.Equal(1, slow.Asked);
+    }
+
+    /// <summary>A source that says what it is as the program is put together, and refuses to say it again when told to.</summary>
+    private sealed class SaysItselfOnce(WatchedSet set) : IWatchedSetSource
+    {
+        public bool Refuses { get; set; }
+
+        public string Name => Said("a source that says itself once");
+
+        public WatchedSet Set => Said(set);
+
+        public string Source => Said($"fake:{set}");
+
+        public VerifiedVersions VerifiedOn => Said(VerifiedVersions.Of("27.0.1", "27.0.1"));
+
+        public SetReading Read(DateTimeOffset at) => SetReading.Of(set, [MadeUp.Member("a")], $"fake:{set}", at, "Made up.");
+
+        private T Said<T>(T value) => Refuses ? throw new InvalidOperationException("It was asked again what it is.") : value;
     }
 }

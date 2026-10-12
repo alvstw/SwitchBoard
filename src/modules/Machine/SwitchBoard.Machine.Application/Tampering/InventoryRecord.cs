@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using CSharpFunctionalExtensions;
 using Microsoft.Extensions.Logging;
 using SwitchBoard.Machine.Contracts.Posture;
+using SwitchBoard.Machine.Contracts.Tampering;
 using SwitchBoard.Machine.Domain.Posture;
 using SwitchBoard.Machine.Domain.Tampering;
 using SwitchBoard.Machine.Internal.Posture;
@@ -10,10 +11,10 @@ using SwitchBoard.Machine.Internal.Tampering;
 namespace SwitchBoard.Machine.Application.Tampering;
 
 /// <summary>
-/// Keeps this Mac's watched sets in memory and reads them again when told to. A reading asks every source once,
-/// all together, each against a deadline, and replaces what was kept whole: whoever asks gets one inventory or
-/// the next, never a mixture. Each set is taken with the version of macOS it was read on, so that the model can
-/// say whether it is verified.
+/// Keeps this Mac's watched sets in memory and reads them again when told to. A reading asks the version of macOS
+/// and every source once, all together, against one deadline, and replaces what was kept whole: whoever asks gets
+/// one inventory or the next, never a mixture. Each set is taken with the version of macOS it was read on, so that
+/// the model can say whether it is verified.
 /// </summary>
 /// <remarks>
 /// The inventory is an observation. It is not stored, nothing is done to this Mac because of it, and it never
@@ -23,12 +24,13 @@ namespace SwitchBoard.Machine.Application.Tampering;
 internal sealed class InventoryRecord : IInventoryRecord
 {
     /// <summary>
-    /// How long a source may take. Each asks only this Mac, and answers in milliseconds; one that has not come
-    /// back by this is given up on, and its set is not read.
+    /// How long a reading may take: the version of macOS, and every source. Each asks only this Mac, and answers
+    /// in milliseconds; one that has not come back by this is given up on. A source's set is then not read, and
+    /// a version that was not told leaves every set unverified.
     /// </summary>
     internal static readonly TimeSpan GivenUpAfter = TimeSpan.FromSeconds(5);
 
-    private readonly IReadOnlyList<IWatchedSetSource> _sources;
+    private readonly IReadOnlyList<KnownSource> _sources;
     private readonly IRunningSystem _system;
     private readonly TimeProvider _time;
     private readonly ILogger<InventoryRecord> _logger;
@@ -36,20 +38,29 @@ internal sealed class InventoryRecord : IInventoryRecord
 
     // What each source was last asked, for as long as it has not come back. A call into macOS cannot be taken
     // back once it is made, so a source that hangs keeps the one thread it hangs on, and never a second.
-    private readonly ConcurrentDictionary<IWatchedSetSource, Task> _stillOut = new(ReferenceEqualityComparer.Instance);
+    private readonly ConcurrentDictionary<KnownSource, Task> _stillOut = new(ReferenceEqualityComparer.Instance);
 
     // The sources that have been complained about and have not answered since: said once, not every reading.
-    private readonly ConcurrentDictionary<IWatchedSetSource, bool> _complainedAbout = new(ReferenceEqualityComparer.Instance);
+    private readonly ConcurrentDictionary<KnownSource, bool> _complainedAbout = new(ReferenceEqualityComparer.Instance);
 
     // The sources it has been said of that they are read on a version they were not verified on.
-    private readonly ConcurrentDictionary<IWatchedSetSource, bool> _saidToBeUnverified = new(ReferenceEqualityComparer.Instance);
+    private readonly ConcurrentDictionary<KnownSource, bool> _saidToBeUnverified = new(ReferenceEqualityComparer.Instance);
 
     private volatile Inventory? _latest;
     private Task<Inventory>? _reading;
 
+    // What the version was last asked, for as long as it has not come back: it is asked as a source is, once at a
+    // time. One reading is under way at a time, so only that one reads and writes this.
+    private Task<Maybe<MacOSVersion>>? _versionStillOut;
+
+    // Whether it has been complained of that the version could not be told, and it has not been told since.
+    private int _complainedOfVersion;
+
     public InventoryRecord(IEnumerable<IWatchedSetSource> sources, IRunningSystem system, TimeProvider time, ILogger<InventoryRecord> logger)
     {
-        _sources = [.. sources];
+        // What a source says of itself is taken once, here, and never asked again: a reading asks it for its set
+        // and for nothing else, and that under the deadline.
+        _sources = [.. sources.Select(source => new KnownSource(source))];
         _system = system;
         _time = time;
         _logger = logger;
@@ -121,9 +132,16 @@ internal sealed class InventoryRecord : IInventoryRecord
 
     private async Task<Inventory> ReadAsync()
     {
-        var running = RunningVersion();
-        var readings = await Task.WhenAll(_sources.Select(source => AskAsync(source, running)));
-        var inventory = Inventory.From(_time.GetUtcNow(), running, readings);
+        // SECURITY INVARIANT: a reading has one deadline, and it covers the version of macOS as well as every
+        // source. They are all asked as the reading begins, and whatever has not come back by the deadline is
+        // given up on: a reading is done within it, whatever any of them does.
+        using var deadline = new CancellationTokenSource(GivenUpAfter, _time);
+        var version = RunningVersionAsync(deadline.Token);
+        var answers = _sources.Select(source => ReadingOfAsync(source, deadline.Token)).ToList();
+
+        var running = await version;
+        var readings = await Task.WhenAll(answers);
+        var inventory = Inventory.From(_time.GetUtcNow(), running, _sources.Zip(readings, (source, reading) => TakenOn(source, reading, running)));
         _latest = inventory;
         return inventory;
     }
@@ -133,7 +151,7 @@ internal sealed class InventoryRecord : IInventoryRecord
     // a source that failed or hung, is taken here with the version this Mac runs and the versions the source was
     // verified on, and the model then says whether it is verified: elsewhere it is not, and it never stands as
     // approved. This is done here, for every source there is and every one to come.
-    private async Task<SetReading> AskAsync(IWatchedSetSource source, Maybe<MacOSVersion> running)
+    private SetReading TakenOn(KnownSource source, SetReading reading, Maybe<MacOSVersion> running)
     {
         if (!source.VerifiedOn.Covers(running) && _saidToBeUnverified.TryAdd(source, true))
         {
@@ -143,11 +161,10 @@ internal sealed class InventoryRecord : IInventoryRecord
                 source.VerifiedOn);
         }
 
-        var reading = await ReadingOfAsync(source);
         return reading.TakenOn(running, source.VerifiedOn);
     }
 
-    private async Task<SetReading> ReadingOfAsync(IWatchedSetSource source)
+    private async Task<SetReading> ReadingOfAsync(KnownSource source, CancellationToken deadline)
     {
         var at = _time.GetUtcNow();
 
@@ -156,7 +173,7 @@ internal sealed class InventoryRecord : IInventoryRecord
             return Unread(source, at, NotReadReason.NoAnswerInTime, "Its last reading has still not come back, so it is not asked again on top of that one.");
         }
 
-        var asked = Task.Run(() => source.Read(at));
+        var asked = Task.Run(() => source.Port.Read(at));
         _stillOut[source] = asked;
 
         // A reading that is given up on may still fail afterwards. Its failure is looked at, so that it is not
@@ -167,7 +184,7 @@ internal sealed class InventoryRecord : IInventoryRecord
         {
             // SECURITY INVARIANT: every source has a deadline. One that hangs costs this reading five seconds
             // and the program nothing more: its set is not read, and the rest are.
-            var reading = await asked.WaitAsync(GivenUpAfter, _time);
+            var reading = await asked.WaitAsync(deadline);
             if (reading is null || reading.Set != source.Set)
             {
                 Complain(source, () => _logger.LogError(
@@ -179,7 +196,7 @@ internal sealed class InventoryRecord : IInventoryRecord
             _complainedAbout.TryRemove(source, out _);
             return reading;
         }
-        catch (TimeoutException)
+        catch (OperationCanceledException late) when (late.CancellationToken == deadline)
         {
             Complain(source, () => _logger.LogWarning(
                 "The source of the watched set '{Source}' did not come back within {Seconds} seconds and was given up on. This is said once, until it answers again.",
@@ -200,21 +217,44 @@ internal sealed class InventoryRecord : IInventoryRecord
         }
     }
 
-    // What macOS says of itself is asked through a port, and a port that fails has told nothing.
-    private Maybe<MacOSVersion> RunningVersion()
+    // What macOS says of itself is asked through a port, and a port that fails or does not come back has told
+    // nothing. It is asked as a source is: off the reading's thread, under its deadline, and not again while the
+    // call before is still out.
+    private async Task<Maybe<MacOSVersion>> RunningVersionAsync(CancellationToken deadline)
     {
+        if (_versionStillOut is { IsCompleted: false })
+        {
+            return Maybe<MacOSVersion>.None;
+        }
+
+        var asked = Task.Run(() => _system.Version());
+        _versionStillOut = asked;
+        _ = asked.ContinueWith(static late => _ = late.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+
         try
         {
-            return _system.Version();
+            var running = await asked.WaitAsync(deadline);
+            Interlocked.Exchange(ref _complainedOfVersion, 0);
+            return running;
+        }
+        catch (OperationCanceledException late) when (late.CancellationToken == deadline)
+        {
+            ComplainOfVersion(() => _logger.LogWarning(
+                "Which macOS this Mac runs did not come back within {Seconds} seconds and was given up on, and it is not asked again until it has. Every watched set read meanwhile is marked unverified. This is said once, until it answers again.",
+                GivenUpAfter.TotalSeconds));
+            return Maybe<MacOSVersion>.None;
         }
         catch (Exception defect)
         {
-            _logger.LogError(defect, "Which macOS this Mac runs could not be asked, which is a defect. Every watched set read now is marked unverified.");
+            // What it threw is not logged as text, as what a source throws is not.
+            ComplainOfVersion(() => _logger.LogError(
+                "Which macOS this Mac runs could not be asked: it failed with {Failure}, which is a defect. Every watched set read meanwhile is marked unverified. This is said once, until it answers again.",
+                defect.GetType().Name));
             return Maybe<MacOSVersion>.None;
         }
     }
 
-    private void Complain(IWatchedSetSource source, Action say)
+    private void Complain(KnownSource source, Action say)
     {
         if (_complainedAbout.TryAdd(source, true))
         {
@@ -222,8 +262,30 @@ internal sealed class InventoryRecord : IInventoryRecord
         }
     }
 
+    private void ComplainOfVersion(Action say)
+    {
+        if (Interlocked.Exchange(ref _complainedOfVersion, 1) == 0)
+        {
+            say();
+        }
+    }
+
     // SECURITY INVARIANT: a source that was not asked, did not answer, or failed leaves its set not read, with the
     // reason. The set does not keep the members it had before.
-    private static SetReading Unread(IWatchedSetSource source, DateTimeOffset at, NotReadReason why, string detail) =>
-        SetReading.NotRead(source.Set, why, source.Source, at, detail);
+    private static SetReading Unread(KnownSource source, DateTimeOffset at, NotReadReason why, string detail) =>
+        SetReading.NotRead(source.Set, why, source.From, at, detail);
+
+    /// <summary>A source, and what it said of itself as the program was put together.</summary>
+    private sealed class KnownSource(IWatchedSetSource source)
+    {
+        public IWatchedSetSource Port { get; } = source;
+
+        public string Name { get; } = source.Name;
+
+        public WatchedSet Set { get; } = source.Set;
+
+        public string From { get; } = source.Source;
+
+        public VerifiedVersions VerifiedOn { get; } = source.VerifiedOn;
+    }
 }

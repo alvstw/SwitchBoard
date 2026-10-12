@@ -147,8 +147,8 @@ public sealed class MachineBaselineStoreTests
         await using var store = await MadeByAnEarlierReleaseAsync(machineUpTo: Released);
         await store.RequestAsync(new IssueAccessToken("kept", AccessPermissions.Observe, null, Operator));
         Assert.Equal(
-            ReleasedTables.Split("CREATE ", StringSplitOptions.RemoveEmptyEntries).Select(Spaced).Where(sql => sql.StartsWith("TABLE", StringComparison.Ordinal)).Order(StringComparer.Ordinal),
-            (await TablesAsync(store)).Select(sql => Spaced(sql["CREATE ".Length..])).Order(StringComparer.Ordinal));
+            ReleasedTables.Split("CREATE ", StringSplitOptions.RemoveEmptyEntries).Select(Spaced).Order(StringComparer.Ordinal),
+            (await SchemaAsync(store)).Select(sql => Spaced(sql["CREATE ".Length..])).Order(StringComparer.Ordinal));
 
         var applied = await store.MigrateAsync();
 
@@ -501,9 +501,10 @@ public sealed class MachineBaselineStoreTests
         Assert.InRange(allocated, 0, Tail / 4);
     }
 
-    // ---- brought up to date from the tables as released ----------------------------------------------------------
+    // ---- brought up to date from the released migration ----------------------------------------------------------
 
-    // The tables exactly as the first migration of the module made them, in the release that first carried them.
+    // The tables and their indexes exactly as the first migration of the module made them, in the release that first
+    // carried them. A store that migration makes is held to them, so that the migration is never changed.
     private const string ReleasedTables = """
         CREATE TABLE "machine_baseline_set" (
             "id" TEXT NOT NULL CONSTRAINT "PK_machine_baseline_set" PRIMARY KEY,
@@ -538,19 +539,6 @@ public sealed class MachineBaselineStoreTests
     private const int ConstraintFailed = 19;
     private const string Bounded = "20261012170832_BoundMachineBaselineTextsWhole";
 
-    // Puts back the tables as released, holding what the store held, and takes away the record of every later
-    // migration of the module: the store is then as the released one left it, with that approval in it.
-    private static Task<int> AsReleasedAsync(TemporaryStore store) => WriteByHandAsync(
-        store,
-        "PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE; "
-        + "CREATE TABLE kept_set AS SELECT * FROM machine_baseline_set; CREATE TABLE kept_member AS SELECT * FROM machine_baseline_member; "
-        + "DROP TABLE machine_baseline_member; DROP TABLE machine_baseline_set; "
-        + ReleasedTables
-        + "INSERT INTO machine_baseline_set (id, watched_set, approved_at, approved_by, approved_on) SELECT id, watched_set, approved_at, approved_by, approved_on FROM kept_set; "
-        + "INSERT INTO machine_baseline_member (id, set_id, identity, fingerprint) SELECT id, set_id, identity, fingerprint FROM kept_member; "
-        + "DROP TABLE kept_set; DROP TABLE kept_member; "
-        + $"DELETE FROM __EFMigrationsHistory_Machine WHERE MigrationId <> '{Released}'; COMMIT");
-
     // Every value of every row of the module's tables, byte for byte.
     private static async Task<List<string>> RowsAsync(TemporaryStore store) =>
     [
@@ -564,18 +552,23 @@ public sealed class MachineBaselineStoreTests
             reader => reader.GetString(0)),
     ];
 
+    // Every statement that made the module's tables and their indexes, as the store keeps it.
+    private static Task<List<string>> SchemaAsync(TemporaryStore store) => QueryAsync(
+        store,
+        "SELECT sql FROM sqlite_master WHERE tbl_name IN ('machine_baseline_set', 'machine_baseline_member') AND sql IS NOT NULL",
+        reader => reader.GetString(0));
+
     private static Task<List<string>> TablesAsync(TemporaryStore store) => QueryAsync(
         store,
         "SELECT sql FROM sqlite_master WHERE name IN ('machine_baseline_set', 'machine_baseline_member') ORDER BY name",
         reader => reader.GetString(0));
 
     [Fact]
-    public async Task A_store_made_by_the_released_tables_is_brought_up_to_date_and_keeps_its_approval()
+    public async Task A_store_made_by_the_released_migration_is_brought_up_to_date_and_keeps_its_approval()
     {
-        await using var store = await StoreAsync();
+        await using var store = await MadeByAnEarlierReleaseAsync(machineUpTo: Released);
         var approved = LaunchItems(await ApprovedAsync(store));
         var members = await MembersAsync(store);
-        await AsReleasedAsync(store);
 
         var applied = await store.MigrateAsync();
 
@@ -591,11 +584,10 @@ public sealed class MachineBaselineStoreTests
     // A store holding what the tables now refuse was written around SwitchBoard: it is not brought up to date by
     // dropping what it holds, and is left as it was, so that what was written there is still there to be seen.
     [Fact]
-    public async Task A_store_made_by_the_released_tables_that_holds_what_they_now_refuse_is_left_as_it_was()
+    public async Task A_store_made_by_the_released_migration_that_holds_what_the_tables_now_refuse_is_left_as_it_was()
     {
-        await using var store = await StoreAsync();
+        await using var store = await MadeByAnEarlierReleaseAsync(machineUpTo: Released);
         await ApprovedAsync(store);
-        await AsReleasedAsync(store);
         await WriteByHandAsync(store, "UPDATE machine_baseline_set SET approved_by = approved_by || char(0) || 'x'");
         var tables = await TablesAsync(store);
         var rows = await RowsAsync(store);

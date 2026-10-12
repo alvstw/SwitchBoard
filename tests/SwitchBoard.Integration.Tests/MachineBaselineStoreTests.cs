@@ -41,12 +41,17 @@ public sealed class MachineBaselineStoreTests
         MemberIdentity.Create($"{label} /Library/Application Support/Example/{label} (Example Developer, ABCDE12345)").Value,
         Fingerprint.Of(Encoding.UTF8.GetBytes($"{label}|{content}")));
 
-    private Task<TemporaryStore> StoreAsync(bool migrate = true) => TemporaryStore.CreateAsync(migrate, services =>
+    // How long a test waits for what it is testing before it fails. Only a test that would never end waits so long.
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+
+    private Task<TemporaryStore> StoreAsync(bool migrate = true) => TemporaryStore.CreateAsync(migrate, services => StandIns(services, _launchItems));
+
+    private static void StandIns(IServiceCollection services, StandInSet set)
     {
         services.RemoveAll<IRunningSystem>();
         services.AddSingleton<IRunningSystem>(new StandInSystem());
-        services.AddSingleton<IWatchedSetSource>(_launchItems);
-    });
+        services.AddSingleton<IWatchedSetSource>(set);
+    }
 
     private static async Task<List<T>> QueryAsync<T>(TemporaryStore store, string sql, Func<SqliteDataReader, T> read)
     {
@@ -543,33 +548,46 @@ public sealed class MachineBaselineStoreTests
     [Fact]
     public async Task Of_two_approvals_at_once_in_two_programs_the_slower_is_refused_and_the_other_stands()
     {
-        await using var store = await StoreAsync();
-        var theirs = new StandInSet(WatchedSet.LaunchItems, [.. _launchItems.Members]);
-        await using var other = await TemporaryStore.OpenAsync(store.DataDirectory, services =>
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowerMayGoOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = 0;
+        await using var store = await TemporaryStore.CreateAsync(services: services =>
         {
-            services.RemoveAll<IRunningSystem>();
-            services.AddSingleton<IRunningSystem>(new StandInSystem());
-            services.AddSingleton<IWatchedSetSource>(theirs);
+            StandIns(services, _launchItems);
+            BeforeEachApproval(services, async () =>
+            {
+                if (Interlocked.Exchange(ref held, 1) == 0)
+                {
+                    reached.SetResult();
+                    await slowerMayGoOn.Task.WaitAsync(Limit);
+                }
+            });
         });
+        await using var other = await TemporaryStore.OpenAsync(store.DataDirectory, services => StandIns(services, new StandInSet(WatchedSet.LaunchItems, [.. _launchItems.Members])));
         var shown = await ShownAsync(store);
-        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var slowerMayGoOn = new ManualResetEventSlim();
-        _launchItems.BeforeNextAnswer(() =>
-        {
-            reading.SetResult();
-            slowerMayGoOn.Wait(TimeSpan.FromSeconds(4));
-        });
 
+        // The slower has read the baseline and the sets, and is held as it is about to write, until the faster has.
         var slower = store.RequestAsync(new ApproveMachineBaseline(shown.Digest, Operator));
-        await reading.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await reached.Task.WaitAsync(Limit);
         var faster = await other.RequestAsync(new ApproveMachineBaseline((await ShownAsync(other)).Digest, new ActorDto(ActorKind.LocalOperator, null, "faster")));
-        slowerMayGoOn.Set();
-        var refused = await slower;
+        slowerMayGoOn.SetResult();
+        var refused = await slower.WaitAsync(Limit);
 
         Assert.True(faster.IsSuccess, faster.IsFailure ? faster.Error.Message : null);
         Assert.IsType<BaselineApprovedMeanwhileError>(refused.Error);
         Assert.Equal(["faster"], await QueryAsync(store, "SELECT approved_by FROM machine_baseline_set", reader => reader.GetString(0)));
         Assert.Equal(SetState.AsApproved, LaunchItems(await ShownAsync(store)).State);
+    }
+
+    // Has every approval in this composition do something first: after it has read the baseline and the sets, and
+    // before it takes the store's write lock. The store is the composition's own, and only waits for what is done.
+    private static void BeforeEachApproval(IServiceCollection services, Func<Task> first)
+    {
+        var stored = services.Single(service => service.ServiceType == typeof(IBaselineRepository));
+        services.Remove(stored);
+        services.AddScoped<IBaselineRepository>(provider => new FirstDoes(
+            (IBaselineRepository)ActivatorUtilities.CreateInstance(provider, stored.ImplementationType!),
+            first));
     }
 
     // ---- read whole or not at all --------------------------------------------------------------------------------
@@ -590,7 +608,8 @@ public sealed class MachineBaselineStoreTests
         using (var between = new BetweenTheReads(store.DatabasePath, () => WriteByHandAsync(store, another)))
         {
             read = await BaselineAsync(store);
-            await between.Written.WaitAsync(TimeSpan.FromSeconds(60));
+            await between.Written.WaitAsync(Limit);
+            Assert.True(between.WrittenBetween, "The approval was not written between reading the sets and reading their members.");
         }
 
         var held = Assert.Single(read.Value.Sets);
@@ -635,8 +654,8 @@ public sealed class MachineBaselineStoreTests
 
     /// <summary>
     /// Writes the store once, by hand and on a connection of its own, at the moment the baseline's members are about
-    /// to be read: after its sets were. It waits for that write as long as one takes where nothing holds the store,
-    /// and then lets the read go on, whether the write is done or still waiting for the store.
+    /// to be read: after its sets were. The members are read only once that write has finished. A write that has not
+    /// finished by the test's limit, or failed, is not written between the two, and the test says so.
     /// </summary>
     private sealed class BetweenTheReads : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
     {
@@ -646,6 +665,7 @@ public sealed class MachineBaselineStoreTests
         private readonly List<IDisposable> _subscriptions = [];
         private readonly TaskCompletionSource<Task> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _done;
+        private volatile bool _writtenBetween;
 
         public BetweenTheReads(string databasePath, Func<Task> write)
         {
@@ -656,6 +676,9 @@ public sealed class MachineBaselineStoreTests
 
         /// <summary>The write, from when it was started to its end.</summary>
         public Task Written => _started.Task.Unwrap();
+
+        /// <summary>Whether the write had finished, and was whole, before the members were read.</summary>
+        public bool WrittenBetween => _writtenBetween;
 
         public void OnNext(DiagnosticListener value)
         {
@@ -679,7 +702,7 @@ public sealed class MachineBaselineStoreTests
             {
                 var writing = Task.Run(_write);
                 _started.SetResult(writing);
-                ((IAsyncResult)writing).AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(2));
+                _writtenBetween = ((IAsyncResult)writing).AsyncWaitHandle.WaitOne(Limit) && writing.IsCompletedSuccessfully;
             }
         }
 
@@ -704,8 +727,6 @@ public sealed class MachineBaselineStoreTests
     /// <summary>A watched set that a test fills with made-up members.</summary>
     private sealed class StandInSet(WatchedSet set, params Member[] members) : IWatchedSetSource
     {
-        private Action? _beforeNextAnswer;
-
         public string Name => $"stand-in {set}";
 
         public WatchedSet Set => set;
@@ -716,13 +737,20 @@ public sealed class MachineBaselineStoreTests
 
         public IReadOnlyList<Member> Members { get; set; } = members;
 
-        /// <summary>Has it do something before it answers, the next time it is asked and no other.</summary>
-        public void BeforeNextAnswer(Action what) => Volatile.Write(ref _beforeNextAnswer, what);
+        public SetReading Read(DateTimeOffset at) => SetReading.Of(set, Members, Source, at, $"{Members.Count} made-up members.");
+    }
 
-        public SetReading Read(DateTimeOffset at)
+    /// <summary>The composition's own store of the baseline, which does something first each time it is to approve.</summary>
+    private sealed class FirstDoes(IBaselineRepository baselines, Func<Task> first) : IBaselineRepository
+    {
+        public Task<Result<MachineBaseline, Error>> GetAsync(CancellationToken cancellationToken) => baselines.GetAsync(cancellationToken);
+
+        public async Task<Result<TResult, Error>> ApproveAsync<TResult>(
+            Func<MachineBaseline, Result<(BaselineApproval Approval, TResult Result), Error>> approve,
+            CancellationToken cancellationToken)
         {
-            Interlocked.Exchange(ref _beforeNextAnswer, null)?.Invoke();
-            return SetReading.Of(set, Members, Source, at, $"{Members.Count} made-up members.");
+            await first();
+            return await baselines.ApproveAsync(approve, cancellationToken);
         }
     }
 

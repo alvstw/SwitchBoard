@@ -10,6 +10,9 @@ public sealed class InventoryReaderTests
     private static readonly TimeSpan Second = TimeSpan.FromSeconds(1);
     private static readonly DateTimeOffset Start = new(2026, 10, 12, 8, 0, 0, TimeSpan.Zero);
 
+    // How long a test waits for what it is testing before it fails. Only a test that would never end waits so long.
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+
     private readonly WatchedClock _time = new(Start);
     private readonly RecordingLogger<InventoryRecord> _recordLog = new();
     private readonly RecordingLogger<InventoryReader> _log = new();
@@ -23,19 +26,14 @@ public sealed class InventoryReaderTests
         return new InventoryReader(_record, _time, _log);
     }
 
-    private static async Task UntilAsync(Func<bool> holds, string what)
+    // The reader has read so many times, and waits on the clock for the next: the source has answered, and the one
+    // wait on the clock is the reader's.
+    private async Task TheReaderWaitsAsync(int read)
     {
-        for (var waited = 0; !holds() && waited < 60_000; waited += 2)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(2));
-        }
-
-        Assert.True(holds(), $"It never came about that {what}.");
+        await _source.AnsweredFor(read).WaitAsync(Limit);
+        await _time.Until(clock => clock.Waiting(InventoryReader.Every) == 1 && clock.Waiting() == 1).WaitAsync(Limit);
+        Assert.Equal(read, _source.Asked);
     }
-
-    private Task TheReaderWaitsAsync(int read) => UntilAsync(
-        () => _source.Asked == read && _time.Waiting(InventoryReader.Every) == 1 && _time.Waiting() == 1,
-        $"the reader had read {read} time(s) and waited for the next");
 
     [Fact]
     public void The_watched_sets_are_read_every_fifteen_minutes() => Assert.Equal(TimeSpan.FromMinutes(15), InventoryReader.Every);

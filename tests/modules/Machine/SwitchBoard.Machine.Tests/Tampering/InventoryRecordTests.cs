@@ -46,16 +46,6 @@ public sealed class InventoryRecordTests
         return source;
     }
 
-    private static async Task UntilAsync(Func<bool> holds)
-    {
-        for (var waited = 0; !holds() && waited < 5000; waited += 5)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(5));
-        }
-
-        Assert.True(holds(), "What was waited for did not happen.");
-    }
-
     [Fact]
     public async Task A_reading_asks_every_source_once_and_keeps_what_they_answer()
     {
@@ -106,7 +96,7 @@ public sealed class InventoryRecordTests
             if (source.Asked == 1)
             {
                 read.SetResult();
-                release.Wait(TimeSpan.FromSeconds(30));
+                release.Wait(Limit);
             }
 
             return SetReading.Of(WatchedSet.LaunchItems, members, source.Source, at, "Made up.");
@@ -115,7 +105,7 @@ public sealed class InventoryRecordTests
 
         // The reading under way has read the set, and has not yet answered.
         var underWay = record.ReadNowAsync(CancellationToken.None);
-        await read.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await read.Task.WaitAsync(Limit);
         source.Members = [MadeUp.Member("a"), MadeUp.Member("b")];
         var fresh = record.ReadAfreshAsync(CancellationToken.None);
         release.Set();
@@ -261,7 +251,9 @@ public sealed class InventoryRecordTests
     }
 
     // A machine that is slow at exactly the wrong moment: the reading is held up before its deadline is on the
-    // clock. A test that moved the clock then would leave the reading waiting for a time that never comes.
+    // clock. A test that moved the clock then would leave the reading waiting for a time that never comes. The
+    // clock is moved once the hung source has been asked, which is after the deadline is on the clock, and once
+    // the version and the sound source have answered: before then, a deadline could take them too.
     [Fact]
     public async Task A_source_that_hangs_is_given_up_on_at_its_deadline_and_is_not_asked_again_while_it_is_out()
     {
@@ -271,22 +263,24 @@ public sealed class InventoryRecordTests
         {
             Answer = at =>
             {
-                release.Wait(TimeSpan.FromSeconds(60));
+                release.Wait(Limit);
                 return SetReading.Of(WatchedSet.LaunchItems, [MadeUp.Member("late")], "fake", at, "Late.");
             },
         };
         var sound = new FakeSetSource(WatchedSet.SystemExtensions);
-        var record = Record(sound, hung);
+        var system = new FakeRunningSystem("27.0.1");
+        var record = Record(system, sound, hung);
 
         var reading = record.ReadNowAsync(CancellationToken.None);
-        await UntilAsync(() => hung.Asked == 1 && sound.Asked == 1 && _time.Waiting(InventoryRecord.GivenUpAfter) == 1 && _time.Waiting() == 1);
+        await Task.WhenAll(hung.AskedFor(1), sound.AnsweredFor(1), system.AnsweredFor(1)).WaitAsync(Limit);
+        Assert.Equal((1, 1), (_time.Waiting(InventoryRecord.GivenUpAfter), _time.Waiting()));
 
         _time.Advance(InventoryRecord.GivenUpAfter - Second);
         Assert.Equal(1, _time.Waiting(InventoryRecord.GivenUpAfter));
         Assert.False(reading.IsCompleted);
 
         _time.Advance(Second);
-        var inventory = await reading.WaitAsync(TimeSpan.FromSeconds(30));
+        var inventory = await reading.WaitAsync(Limit);
 
         Assert.Equal(NotReadReason.NoAnswerInTime, inventory.Of(WatchedSet.LaunchItems).NotReadBecause);
         Assert.Equal("It did not answer within 5 seconds.", inventory.Of(WatchedSet.LaunchItems).Detail);
@@ -296,16 +290,13 @@ public sealed class InventoryRecordTests
         Assert.Equal(1, hung.Asked);
         Assert.Equal("Its last reading has still not come back, so it is not asked again on top of that one.", next.Of(WatchedSet.LaunchItems).Detail);
 
+        // Once it has come back it is asked again, and what it answered late was never taken.
         hung.Answer = null;
         release.Set();
-        var afterwards = next;
-        for (var waited = 0; !afterwards.Of(WatchedSet.LaunchItems).IsRead && waited < 5000; waited += 5)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(5));
-            afterwards = await record.ReadNowAsync(CancellationToken.None);
-        }
+        await hung.AnsweredFor(1).WaitAsync(Limit);
+        var afterwards = await record.ReadNowAsync(CancellationToken.None);
 
-        // What it answered late was never taken.
+        Assert.Equal(2, hung.Asked);
         Assert.Equal(["a"], afterwards.Of(WatchedSet.LaunchItems).Members.Select(member => member.Identity.Value));
     }
 
@@ -326,7 +317,7 @@ public sealed class InventoryRecordTests
         {
             Answer = () =>
             {
-                release.Wait(TimeSpan.FromSeconds(60));
+                release.Wait(Limit);
                 return MacOSVersion.Create("27.0.1").Value;
             },
         };
@@ -334,14 +325,15 @@ public sealed class InventoryRecordTests
         var record = Record(system, source);
 
         var reading = record.ReadNowAsync(CancellationToken.None);
-        await UntilAsync(() => system.Asked == 1 && source.Asked == 1 && _time.Waiting(InventoryRecord.GivenUpAfter) == 1 && _time.Waiting() == 1);
+        await Task.WhenAll(system.AskedFor(1), source.AnsweredFor(1)).WaitAsync(Limit);
+        Assert.Equal((1, 1), (_time.Waiting(InventoryRecord.GivenUpAfter), _time.Waiting()));
 
         _time.Advance(InventoryRecord.GivenUpAfter - Tick);
         Assert.Equal(1, _time.Waiting(InventoryRecord.GivenUpAfter));
         Assert.False(reading.IsCompleted);
 
         _time.Advance(Tick);
-        var inventory = await reading.WaitAsync(TimeSpan.FromSeconds(30));
+        var inventory = await reading.WaitAsync(Limit);
 
         Assert.False(inventory.RunningOn.HasValue);
         var read = inventory.Of(WatchedSet.LaunchItems);
@@ -355,12 +347,8 @@ public sealed class InventoryRecordTests
 
         // Once it has come back it is asked again, and what it answers is taken.
         release.Set();
-        var afterwards = next;
-        for (var waited = 0; !afterwards.RunningOn.HasValue && waited < 5000; waited += 5)
-        {
-            await Task.Delay(TimeSpan.FromMilliseconds(5));
-            afterwards = await record.ReadNowAsync(CancellationToken.None);
-        }
+        await system.AnsweredFor(1).WaitAsync(Limit);
+        var afterwards = await record.ReadNowAsync(CancellationToken.None);
 
         Assert.Equal("27.0.1", afterwards.RunningOn.Value.ToString());
         Assert.True(afterwards.Of(WatchedSet.LaunchItems).Verified);
@@ -429,14 +417,14 @@ public sealed class InventoryRecordTests
         {
             Answer = at =>
             {
-                release.Wait(TimeSpan.FromSeconds(30));
+                release.Wait(Limit);
                 return SetReading.Of(WatchedSet.LaunchItems, [], "fake", at, "Read.");
             },
         };
         var record = Record(slow);
 
         var first = record.ReadNowAsync(CancellationToken.None);
-        await UntilAsync(() => slow.Asked == 1);
+        await slow.AskedFor(1).WaitAsync(Limit);
         var second = record.ReadNowAsync(CancellationToken.None);
         release.Set();
 

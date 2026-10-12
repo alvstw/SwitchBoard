@@ -18,6 +18,9 @@ public sealed class TamperingHandlerTests
     private static readonly ActorDto Dashboard = new(ActorKind.AccessToken, Guid.CreateVersion7(), "dashboard");
     private static readonly DateTimeOffset Start = new(2026, 10, 12, 8, 0, 0, TimeSpan.Zero);
 
+    // How long a test waits for what it is testing before it fails. Only a test that would never end waits so long.
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
+
     private readonly FakeTimeProvider _time = new(Start);
     private readonly FakeBaselineRepository _store = new();
     private readonly FakeSetSource _launchItems = new(WatchedSet.LaunchItems, MadeUp.LaunchItem("com.example.agent"), MadeUp.LaunchItem("com.example.helper"));
@@ -100,10 +103,10 @@ public sealed class TamperingHandlerTests
         };
 
         var slower = ApproveAsync(shown.Digest);
-        await reached.Task;
-        var faster = await ApproveAsync(shown.Digest, new ActorDto(ActorKind.LocalOperator, null, "faster"));
+        await reached.Task.WaitAsync(Limit);
+        var faster = await ApproveAsync(shown.Digest, new ActorDto(ActorKind.LocalOperator, null, "faster")).WaitAsync(Limit);
         slowerMayGoOn.SetResult();
-        var refused = await slower;
+        var refused = await slower.WaitAsync(Limit);
 
         Assert.True(faster.IsSuccess);
         Assert.IsType<BaselineApprovedMeanwhileError>(refused.Error);

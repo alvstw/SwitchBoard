@@ -12,6 +12,7 @@ internal sealed class WatchedClock(DateTimeOffset start) : FakeTimeProvider(star
 {
     private readonly Lock _gate = new();
     private readonly List<Wait> _waiting = [];
+    private readonly List<(Func<WatchedClock, bool> Holds, TaskCompletionSource Done)> _untils = [];
 
     /// <summary>
     /// Holds up whoever starts a wait of this length, for this long of real time, before the wait is on the
@@ -35,6 +36,23 @@ internal sealed class WatchedClock(DateTimeOffset start) : FakeTimeProvider(star
         {
             return _waiting.Count(wait => wait.Length == length);
         }
+    }
+
+    /// <summary>
+    /// Done once what it says of the waits on the clock holds: it is asked now, and again each time a wait begins,
+    /// ends, or is set again. A test waits on this for what it is testing to be waiting, and never asks again and
+    /// again.
+    /// </summary>
+    public Task Until(Func<WatchedClock, bool> holds)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_gate)
+        {
+            _untils.Add((holds, done));
+        }
+
+        Changed();
+        return done.Task;
     }
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
@@ -69,6 +87,7 @@ internal sealed class WatchedClock(DateTimeOffset start) : FakeTimeProvider(star
             }
         }
 
+        Changed();
         return wait;
     }
 
@@ -80,6 +99,28 @@ internal sealed class WatchedClock(DateTimeOffset start) : FakeTimeProvider(star
         {
             wait.IsOver = true;
             _waiting.Remove(wait);
+        }
+
+        Changed();
+    }
+
+    // Asked outside the gate: what a test asks takes it again.
+    private void Changed()
+    {
+        List<(Func<WatchedClock, bool> Holds, TaskCompletionSource Done)> asked;
+        lock (_gate)
+        {
+            asked = [.. _untils];
+        }
+
+        foreach (var until in asked.Where(until => until.Holds(this)))
+        {
+            lock (_gate)
+            {
+                _untils.Remove(until);
+            }
+
+            until.Done.TrySetResult();
         }
     }
 
@@ -97,6 +138,8 @@ internal sealed class WatchedClock(DateTimeOffset start) : FakeTimeProvider(star
                 _waiting.Add(wait);
             }
         }
+
+        Changed();
     }
 
     private sealed class Wait(WatchedClock clock, TimeSpan length, bool once) : ITimer

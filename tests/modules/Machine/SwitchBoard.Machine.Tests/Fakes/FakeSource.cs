@@ -38,21 +38,35 @@ internal sealed class FakeSource(string name, params Protection[] protections) :
     };
 }
 
-/// <summary>The macOS a test says this Mac runs.</summary>
+/// <summary>The macOS a test says this Mac runs, with a signal for when it was asked and when it answered.</summary>
 internal sealed class FakeRunningSystem(string? version) : IRunningSystem
 {
-    private int _asked;
+    private readonly Counted _asked = new();
+    private readonly Counted _answered = new();
 
     public static FakeRunningSystem Verified { get; } = new("27.0.1");
 
-    public int Asked => Volatile.Read(ref _asked);
+    public int Asked => _asked.Count;
 
     /// <summary>What it does when it is asked. A test gives it one to fail or to hang.</summary>
     public Func<Maybe<MacOSVersion>>? Answer { get; init; }
 
+    /// <summary>Done once it has been asked this many times in all.</summary>
+    public Task AskedFor(int times) => _asked.Reached(times);
+
+    /// <summary>Done once it has answered, or failed, this many times in all.</summary>
+    public Task AnsweredFor(int times) => _answered.Reached(times);
+
     public Maybe<MacOSVersion> Version()
     {
-        Interlocked.Increment(ref _asked);
-        return Answer is { } answer ? answer() : version is null ? Maybe<MacOSVersion>.None : MacOSVersion.Create(version).Value;
+        _asked.Step();
+        try
+        {
+            return Answer is { } answer ? answer() : version is null ? Maybe<MacOSVersion>.None : MacOSVersion.Create(version).Value;
+        }
+        finally
+        {
+            _answered.Step();
+        }
     }
 }

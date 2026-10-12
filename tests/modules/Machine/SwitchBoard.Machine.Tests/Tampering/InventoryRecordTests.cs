@@ -74,12 +74,14 @@ public sealed class InventoryRecordTests
     public async Task A_fresh_reading_begins_after_it_is_asked_for_and_never_joins_one_under_way()
     {
         using var release = new ManualResetEventSlim();
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var source = new FakeSetSource(WatchedSet.LaunchItems, MadeUp.Member("a"));
         source.Answer = at =>
         {
             var members = source.Members;
             if (source.Asked == 1)
             {
+                read.SetResult();
                 release.Wait(TimeSpan.FromSeconds(30));
             }
 
@@ -87,8 +89,9 @@ public sealed class InventoryRecordTests
         };
         var record = Record(source);
 
+        // The reading under way has read the set, and has not yet answered.
         var underWay = record.ReadNowAsync(CancellationToken.None);
-        await UntilAsync(() => source.Asked == 1);
+        await read.Task.WaitAsync(TimeSpan.FromSeconds(30));
         source.Members = [MadeUp.Member("a"), MadeUp.Member("b")];
         var fresh = record.ReadAfreshAsync(CancellationToken.None);
         release.Set();

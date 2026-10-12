@@ -7,8 +7,9 @@ using SwitchBoard.Platform.Abstractions.Storage;
 namespace SwitchBoard.Machine.Persistence.Repositories;
 
 /// <summary>
-/// Turns a refusal by the store that SwitchBoard expects into a failure the model can carry: something else holds
-/// the store, its file cannot be opened, or it does not hold the baseline's tables. Anything else the store throws
+/// Turns a refusal by the store that SwitchBoard expects into a failure the model can carry: a lock it needs is held
+/// by something else and did not come free in time, its file cannot be opened, or it does not hold the baseline's
+/// tables. Anything else the store throws
 /// is a defect, and stays what it is. The store's own error text stays here: the message says what was not done,
 /// in SwitchBoard's words, and gives SQLite's result code and nothing else of it.
 /// </summary>

@@ -202,8 +202,11 @@ Read this when your change is at something a caller, a browser, the engine, or a
     decoder would put in. The tables refuse what fails those checks of kind, length, NUL, and form. They do
     not bound the count, cannot tell that a text's bytes are text, and take values the model then refuses,
     such as a name with a space before it or a number that is no watched set.
-  - A store that another program holds, that cannot be opened, or that does not hold the baseline's tables is
-    answered as unavailable, and nothing of an approval is stored.
+  - Not getting a lock the store needs within its allowance, as an approval does that waits for the lock
+    another program holds for writing, a store that cannot be opened, and one that does not hold the
+    baseline's tables are answered as unavailable, and nothing of an approval is stored. A reading beside
+    another program's write takes no such lock, and is not refused: it reads the store as it was before that
+    write.
   - A member's identity is a map of this Mac's weak places. It is in no log line, no exception, and no
     `ToString` of the model, of the records the API answers with, or of a row read from the store. A source
     that fails, and the reading of the version of macOS, are logged by the kind of the failure, not its text.

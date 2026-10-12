@@ -11,8 +11,9 @@ public interface IBaselineRepository
     /// The stored baseline, or the baseline where nothing was ever approved, read whole or not at all. Whatever
     /// the rows hold, this answers: what is there and is not understood is not approved. It fails when the store
     /// holds more than a baseline can, with <see cref="BaselineNotWholeError"/>, and never takes part of what is
-    /// there for the whole of it. It fails too, with an unavailable error, where something else holds the store,
-    /// its file cannot be opened, or it does not hold the baseline's tables.
+    /// there for the whole of it. It fails too, with an unavailable error, where a lock it needs is not had within
+    /// the store's allowance, its file cannot be opened, or it does not hold the baseline's tables. A reading beside
+    /// another program's write needs no such lock: it reads the store as it was before that write.
     /// </summary>
     Task<Result<MachineBaseline, Error>> GetAsync(CancellationToken cancellationToken);
 

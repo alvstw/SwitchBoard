@@ -219,8 +219,9 @@ public sealed partial class AgentGuideTests
     private static partial Regex Example();
 
     // A pattern is shown as the repository's own code, so that it cannot say one thing while the code does
-    // another. An example names the file it is from, and every line of it is in that file, in that order. A
-    // line that is only "// ..." marks what was left out.
+    // another. An example names the file it is from, and every line of it is in that file, in that order, and
+    // one after the other: a line that is only "// ..." marks where something was left out, and nothing else is.
+    // Blank lines do not count.
     [Fact]
     public void Every_example_in_a_guide_is_code_that_is_in_the_file_it_names()
     {
@@ -232,13 +233,22 @@ public sealed partial class AgentGuideTests
         {
             Assert.True(File.Exists(Path.Combine(Root, example.Path)), $"{example.Guide} takes an example from '{example.Path}', which does not exist.");
 
-            var source = File.ReadAllLines(Path.Combine(Root, example.Path)).Select(line => line.Trim()).ToList();
+            var source = File.ReadAllLines(Path.Combine(Root, example.Path)).Select(line => line.Trim()).Where(line => line.Length > 0).ToList();
             var at = 0;
-            foreach (var line in example.Code.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0 && line != "// ..."))
+            var leftOut = true;
+            foreach (var line in example.Code.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0))
             {
+                if (line == "// ...")
+                {
+                    leftOut = true;
+                    continue;
+                }
+
                 var found = source.IndexOf(line, at);
                 Assert.True(found >= 0, $"{example.Guide} shows a line that is not in {example.Path}, or not in that order: {line}");
+                Assert.True(leftOut || found == at, $"{example.Guide} leaves out what is in {example.Path} before this line, and does not say so: {line}");
                 at = found + 1;
+                leftOut = false;
             }
         });
     }

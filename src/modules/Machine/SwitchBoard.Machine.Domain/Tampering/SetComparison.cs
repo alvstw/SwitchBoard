@@ -27,7 +27,8 @@ public sealed record SetComparison
 
     /// <summary>
     /// Whether it changed, and this Mac runs another version of macOS than it did when the set was approved,
-    /// both versions known. What changed may then have come with the update.
+    /// both versions known. It says that the versions differ, and nothing more: it is no evidence that the
+    /// update made the change, and the state and the changes are what they would be without it.
     /// </summary>
     public bool WithNewMacOS { get; }
 

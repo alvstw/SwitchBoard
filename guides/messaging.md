@@ -192,6 +192,7 @@ private static void ConfigureMessaging(WolverineOptions options)
     // and nowhere else.
     PlatformModule.ConfigureMessaging(options);
     NetworkModule.ConfigureMessaging(options);
+    MachineModule.ConfigureMessaging(options);
 }
 ```
 

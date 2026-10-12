@@ -176,16 +176,34 @@ Read this when your change is at something a caller, a browser, the engine, or a
   - The tampering watch holds each watched set against the baseline the owner approved. A set that was not
     read is `NotRead` against it, never as approved, and keeps nothing it held before. A set read on a version
     its source was not verified on stands `Unverified` where it would stand `AsApproved`, and a change is
-    `Changed` wherever it is seen. Nothing approves but a person: the reading on the clock only reads.
+    `Changed` wherever it is seen. Nothing approves but a person: the reading on the clock only reads. A
+    reading of the sets is done within one deadline, the version of macOS read with them included.
   - An approval names the digest of the inventory it was shown, and is refused unless the sets read there and
     then are that inventory, member for member. The digest is of every set, whether it was read, and each
     member's identity and fingerprint, and of nothing else, so that reading the same sets again does not make
     what was looked at stale.
-  - The baseline in the store is input. A set or a member is approved only where every value of it is
-    understood; what is not is dropped, and then shows as not approved or as added, never as approved. The
-    rows are read with checks of kind and size and a bound on their count, and the tables refuse the same.
+  - Of two approvals at once, the slower is refused, in one program or in two. An approval names the sets that
+    were approved when it began to read, and is written only if, under the store's lock for writing, they are
+    still the ones approved.
+  - The baseline in the store is input. It is read whole or not at all: its sets and their members are read of
+    one moment, and a store that holds more rows than a baseline can is not read, never read in part. A set or
+    a member is approved only where every value of it is understood as it is written: a value that is there
+    and of another kind is not taken for one that is not there, a name is checked and not cleaned, an identity
+    is in the form the model makes, and two rows of one member are both dropped. What is not understood is
+    dropped, and then shows as not approved or as added, never as approved. The rows are read with checks of
+    kind, of length in characters and in bytes, and of a NUL, and with a bound on their count. The tables
+    refuse the same values, and do not bound the count.
+  - A store that another program holds, that cannot be opened, or that does not hold the baseline's tables is
+    answered as unavailable, and nothing of an approval is stored.
   - A member's identity is a map of this Mac's weak places. It is in no log line, no exception, and no
-    `ToString` of the model, and a source that fails is logged by the kind of its failure, not its text.
+    `ToString` of the model, of the records the API answers with, or of a row read from the store. A source
+    that fails, and the reading of the version of macOS, are logged by the kind of the failure, not its text.
+  - Two limits are known and accepted, and are said wherever an approval is described. An approval binds to
+    the reading it took, member for member, and not to this Mac as it is when the approval is stored: what
+    changes after the sources answered is seen at the next reading, as a change. And an approval and its entry
+    in the audit trail are two writes, as they are for every audited command: a program stopped between them
+    leaves the approval stored with no entry, and an entry that cannot be written leaves the approval stored
+    while whoever approved is told it failed.
   - "On" is not good news for every protection. What is shown as good or bad goes by a reading's `Standing`,
     which the model works out from which way the protection's switch means: a sharing service that is on
     stands exposed.

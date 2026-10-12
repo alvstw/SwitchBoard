@@ -52,11 +52,11 @@ Every owner has the same projects, named `SwitchBoard.<Owner>.<Role>`, so that k
 
 - `Contracts`, `Abstractions`, and the kernel are the **public face**. Everything else is private to its
   owner, to composition, which wires it, and to tests.
-- **There is one database, and each owner keeps its own tables in it.** An owner that stores something has a
-  `Persistence` project with a context of its own, a table prefix of its own, `network_`, and migrations
-  recorded in a history table of its own. It finds the database through the platform's `IStorageLocation`
-  and registers an `IStoreMigration`, which the platform's migrator runs after its own. No owner maps, reads,
-  or migrates another's tables.
+- **There is one database, and each owner keeps its own tables in it.** A module that stores something has a
+  `Persistence` project with a context of its own, a table prefix named for it, as `network_` and `machine_`,
+  and migrations recorded in a history table of its own. It finds the database through the platform's
+  `IStorageLocation` and registers an `IStoreMigration`, which the platform's migrator runs after its own. No
+  owner maps, reads, or migrates another's tables.
 - **A bounded context is a folder** of the same name in `Contracts`, `Domain`, `Internal`, and `Application`.
   `Domain` and `Internal` have no other folder. An adapter is laid out as its technology asks.
 - **A namespace is its folder.** `src/modules/Network/SwitchBoard.Network.Domain/Routing/ProxyGroup.cs` is

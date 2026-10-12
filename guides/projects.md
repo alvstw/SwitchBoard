@@ -66,8 +66,8 @@ Read this when you need to know what a project, a tool, or a directory is for, o
   read, and the words of the watch for tampering: the watched sets, how a set stands against the baseline,
   and how a member changed. No package at all.
 - `src/modules/Machine/SwitchBoard.Machine.Abstractions`: the machine module's ports for programs:
-  `IPostureReader`, which the daemon hosts, and `IInventoryReader`, which reads the watched sets on the same
-  clock. References nothing.
+  `IPostureReader`, which the daemon hosts, and `IInventoryReader`, which reads the watched sets every fifteen
+  minutes on a clock of its own, and which no program hosts yet. References nothing.
 - `src/modules/Machine/SwitchBoard.Machine.Domain`: private. This Mac's posture as a pure model: a protection
   and which way its switch means, a reading of it, posture as every protection's latest reading, and the
   versions of macOS a source was verified on. And the watch for tampering: a member of a watched set, a

@@ -247,9 +247,10 @@ public sealed class MachineBaselineTests
         Assert.Equal(SetState.Changed, Compared(baseline, now, WatchedSet.SystemExtensions).State);
     }
 
-    // What changed may have come with an update of macOS, and is said to have; it is a change all the same.
+    // That the versions differ is said, and nothing more: it is no evidence that the update made the change, and
+    // the change stands as one, with every member that changed, as it would on the version it was approved on.
     [Fact]
-    public void A_change_on_another_version_of_macOS_than_the_set_was_approved_on_is_said_to_have_come_with_it()
+    public void A_change_on_another_version_of_macOS_than_the_set_was_approved_on_says_so_and_is_a_change_all_the_same()
     {
         var baseline = Approved(Of(Read(WatchedSet.SystemExtensions, MadeUp.Member("x"))));
         var updated = MacOSVersion.Create("27.1").Value;
@@ -263,6 +264,8 @@ public sealed class MachineBaselineTests
         Assert.Equal((SetState.Changed, false), (same.State, same.WithNewMacOS));
         Assert.Equal((SetState.Changed, false), (untold.State, untold.WithNewMacOS));
         Assert.False(unchanged.WithNewMacOS);
+        Assert.NotEmpty(after.Changes);
+        Assert.Equal(same.Changes, after.Changes);
     }
 
     // ---- what the store holds ------------------------------------------------------------------------------------

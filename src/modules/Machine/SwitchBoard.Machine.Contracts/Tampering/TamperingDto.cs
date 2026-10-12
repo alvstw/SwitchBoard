@@ -30,8 +30,10 @@ public sealed record TamperingDto(DateTimeOffset AsOf, string Digest, DateTimeOf
 /// <param name="Approval">When it was approved, by whom, and on which macOS, or null when it never was.</param>
 /// <param name="Changes">How it differs from what was approved, member by member. Empty unless the state is <see cref="SetState.Changed"/>.</param>
 /// <param name="WithNewMacOS">
-/// Whether this Mac runs another version of macOS than it did when the set was approved. What changed then may
-/// have come with the update, and is shown as that, together, and not as tampering one member at a time.
+/// Whether the set changed and this Mac runs another version of macOS than it did when the set was approved, both
+/// versions known. It says that the versions differ, and nothing more: it is no evidence that the update made the
+/// change, and it never makes a change harmless. Every change in <paramref name="Changes"/> stands as one,
+/// whatever this says.
 /// </param>
 public sealed record WatchedSetDto(
     WatchedSet Set,

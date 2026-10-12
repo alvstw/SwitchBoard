@@ -44,10 +44,11 @@ public sealed class PersistenceTests
         var second = await store.MigrateAsync();
 
         // The platform's tables, and then every other owner's: one door for the whole store.
-        Assert.Equal(3, first.Count);
+        Assert.Equal(4, first.Count);
         Assert.EndsWith("_CreateAccessTokensAndAuditTrail", first[0], StringComparison.Ordinal);
         Assert.EndsWith("_CreateRecoveryPolicy", first[1], StringComparison.Ordinal);
         Assert.EndsWith("_CreateMachineBaseline", first[2], StringComparison.Ordinal);
+        Assert.EndsWith("_BoundMachineBaselineTextsWhole", first[3], StringComparison.Ordinal);
         Assert.Empty(second);
     }
 

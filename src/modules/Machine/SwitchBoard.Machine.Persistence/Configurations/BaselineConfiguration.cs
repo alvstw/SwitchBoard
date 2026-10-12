@@ -38,9 +38,26 @@ internal static class BaselineTables
     /// <summary>The longest version of macOS kept: three parts of four digits and their dots, with room to spare.</summary>
     public const int MaxVersionLength = 32;
 
+    /// <summary>The most bytes one character takes in the UTF-8 the store keeps its text in.</summary>
+    public const int MostBytesInACharacter = 4;
+
+    private const string Hex = "[0-9a-f]";
+
+    /// <summary>
+    /// A key as the model writes one: a UUID of version 7 and of the standard's variant, in lowercase
+    /// hexadecimal with its hyphens.
+    /// </summary>
+    private static readonly string IdPattern =
+        $"{Repeat(8)}-{Repeat(4)}-7{Repeat(3)}-[89ab]{Repeat(3)}-{Repeat(12)}";
+
+    // SECURITY INVARIANT: a text is bounded whole. The store counts a text's characters only as far as its first
+    // NUL, and counts a run of bytes that are no characters as one, so a bound on characters alone holds a short
+    // head and lets any tail through. A text holds no NUL, and is bounded by its bytes as well as by its
+    // characters: what is counted is then all there is, in the tables and in what is read from them.
     public static string Bounded(string column, int most) => string.Create(
         CultureInfo.InvariantCulture,
-        $"typeof({column}) = 'text' AND length({column}) BETWEEN 1 AND {most}");
+        $"typeof({column}) = 'text' AND length(CAST({column} AS BLOB)) BETWEEN 1 AND {most * MostBytesInACharacter} "
+        + $"AND instr(CAST({column} AS BLOB), x'00') = 0 AND length({column}) BETWEEN 1 AND {most}");
 
     public static string IsInstant(string column) =>
         $"typeof({column}) = 'integer' AND {column} BETWEEN {EarliestInstant} AND {LatestInstant}";
@@ -48,13 +65,17 @@ internal static class BaselineTables
     public static string IsSet(string column) =>
         $"typeof({column}) = 'integer' AND {column} BETWEEN {SmallestSet} AND {LargestSet}";
 
+    // Every one of its bytes is one of the pattern's characters, so it holds no NUL and nothing past them.
     public static string IsId(string column) => string.Create(
         CultureInfo.InvariantCulture,
-        $"typeof({column}) = 'text' AND length({column}) = {IdLength}");
+        $"typeof({column}) = 'text' AND length(CAST({column} AS BLOB)) = {IdLength} AND {column} GLOB '{IdPattern}'");
 
     public static string IsFingerprint(string column) => string.Create(
         CultureInfo.InvariantCulture,
-        $"typeof({column}) = 'text' AND length({column}) = {TamperingConsts.DigestLength} AND {column} NOT GLOB '*[^0-9a-f]*'");
+        $"typeof({column}) = 'text' AND length(CAST({column} AS BLOB)) = {TamperingConsts.DigestLength} "
+        + $"AND length({column}) = {TamperingConsts.DigestLength} AND {column} NOT GLOB '*[^0-9a-f]*'");
+
+    private static string Repeat(int count) => string.Concat(Enumerable.Repeat(Hex, count));
 }
 
 /// <summary>An approved set as the table holds it. It says what the table is, and nothing reads or writes through it.</summary>

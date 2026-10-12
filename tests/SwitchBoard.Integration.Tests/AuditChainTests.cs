@@ -963,7 +963,7 @@ public sealed class AuditChainTests(ITestOutputHelper output)
 
         var applied = await store.MigrateAsync();
 
-        Assert.Equal(3, applied.Count);
+        Assert.Equal(4, applied.Count);
         Assert.EndsWith("_CreateAccessTokensAndAuditTrail", applied[0], StringComparison.Ordinal);
         Assert.EndsWith("_CreateAccessTokensAndAuditTrail", Assert.Single(await ByHandAsync(store, "SELECT MigrationId FROM __EFMigrationsHistory")), StringComparison.Ordinal);
         var table = (await ByHandAsync(store, "SELECT sql FROM sqlite_master WHERE name = 'control_audit_entries'")).Single();

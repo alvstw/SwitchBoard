@@ -44,13 +44,13 @@ namespace SwitchBoard.Machine.Persistence.Migrations
 
                     b.ToTable("machine_baseline_member", null, t =>
                         {
-                            t.HasCheckConstraint("CK_machine_baseline_member_fingerprint_is_a_digest", "typeof(fingerprint) = 'text' AND length(fingerprint) = 64 AND fingerprint NOT GLOB '*[^0-9a-f]*'");
+                            t.HasCheckConstraint("CK_machine_baseline_member_fingerprint_is_a_digest", "typeof(fingerprint) = 'text' AND length(CAST(fingerprint AS BLOB)) = 64 AND length(fingerprint) = 64 AND fingerprint NOT GLOB '*[^0-9a-f]*'");
 
-                            t.HasCheckConstraint("CK_machine_baseline_member_id_is_a_uuid", "typeof(id) = 'text' AND length(id) = 36");
+                            t.HasCheckConstraint("CK_machine_baseline_member_id_is_a_uuid", "typeof(id) = 'text' AND length(CAST(id AS BLOB)) = 36 AND id GLOB '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-7[0-9a-f][0-9a-f][0-9a-f]-[89ab][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'");
 
-                            t.HasCheckConstraint("CK_machine_baseline_member_identity_is_bounded", "typeof(identity) = 'text' AND length(identity) BETWEEN 1 AND 2048");
+                            t.HasCheckConstraint("CK_machine_baseline_member_identity_is_bounded", "typeof(identity) = 'text' AND length(CAST(identity AS BLOB)) BETWEEN 1 AND 8192 AND instr(CAST(identity AS BLOB), x'00') = 0 AND length(identity) BETWEEN 1 AND 2048");
 
-                            t.HasCheckConstraint("CK_machine_baseline_member_set_id_is_a_uuid", "typeof(set_id) = 'text' AND length(set_id) = 36");
+                            t.HasCheckConstraint("CK_machine_baseline_member_set_id_is_a_uuid", "typeof(set_id) = 'text' AND length(CAST(set_id AS BLOB)) = 36 AND set_id GLOB '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-7[0-9a-f][0-9a-f][0-9a-f]-[89ab][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'");
                         });
                 });
 
@@ -86,11 +86,11 @@ namespace SwitchBoard.Machine.Persistence.Migrations
                         {
                             t.HasCheckConstraint("CK_machine_baseline_set_approved_at_is_an_instant", "typeof(approved_at) = 'integer' AND approved_at BETWEEN -62135596800000 AND 253402300799999");
 
-                            t.HasCheckConstraint("CK_machine_baseline_set_approved_by_is_a_name", "typeof(approved_by) = 'text' AND length(approved_by) BETWEEN 1 AND 128");
+                            t.HasCheckConstraint("CK_machine_baseline_set_approved_by_is_a_name", "typeof(approved_by) = 'text' AND length(CAST(approved_by AS BLOB)) BETWEEN 1 AND 512 AND instr(CAST(approved_by AS BLOB), x'00') = 0 AND length(approved_by) BETWEEN 1 AND 128");
 
-                            t.HasCheckConstraint("CK_machine_baseline_set_approved_on_is_a_version", "approved_on IS NULL OR (typeof(approved_on) = 'text' AND length(approved_on) BETWEEN 1 AND 32)");
+                            t.HasCheckConstraint("CK_machine_baseline_set_approved_on_is_a_version", "approved_on IS NULL OR (typeof(approved_on) = 'text' AND length(CAST(approved_on AS BLOB)) BETWEEN 1 AND 128 AND instr(CAST(approved_on AS BLOB), x'00') = 0 AND length(approved_on) BETWEEN 1 AND 32)");
 
-                            t.HasCheckConstraint("CK_machine_baseline_set_id_is_a_uuid", "typeof(id) = 'text' AND length(id) = 36");
+                            t.HasCheckConstraint("CK_machine_baseline_set_id_is_a_uuid", "typeof(id) = 'text' AND length(CAST(id AS BLOB)) = 36 AND id GLOB '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-7[0-9a-f][0-9a-f][0-9a-f]-[89ab][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'");
 
                             t.HasCheckConstraint("CK_machine_baseline_set_watched_set_is_a_number", "typeof(watched_set) = 'integer' AND watched_set BETWEEN -2147483648 AND 2147483647");
                         });

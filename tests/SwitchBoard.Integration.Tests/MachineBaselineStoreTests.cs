@@ -100,12 +100,12 @@ public sealed class MachineBaselineStoreTests
         await using var store = await StoreAsync();
 
         var tables = await QueryAsync(store, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", reader => reader.GetString(0));
-        var machines = await QueryAsync(store, "SELECT MigrationId FROM __EFMigrationsHistory_Machine", reader => reader.GetString(0));
+        var machines = await QueryAsync(store, "SELECT MigrationId FROM __EFMigrationsHistory_Machine ORDER BY MigrationId", reader => reader.GetString(0));
 
         Assert.Contains("machine_baseline_set", tables);
         Assert.Contains("machine_baseline_member", tables);
         Assert.Contains("network_recovery_policy", tables);
-        Assert.EndsWith("_CreateMachineBaseline", Assert.Single(machines), StringComparison.Ordinal);
+        Assert.Equal([Released, Bounded], machines);
         Assert.Equal(
             ["approved_at", "approved_by", "approved_on", "id", "watched_set"],
             (await QueryAsync(store, "SELECT name FROM pragma_table_info('machine_baseline_set')", reader => reader.GetString(0))).Order());
@@ -123,7 +123,7 @@ public sealed class MachineBaselineStoreTests
 
         var applied = await store.MigrateAsync();
 
-        Assert.EndsWith("_CreateMachineBaseline", Assert.Single(applied), StringComparison.Ordinal);
+        Assert.Equal([Released, Bounded], applied);
         Assert.Null((await ShownAsync(store)).ApprovedAt);
         Assert.Equal("kept", Assert.Single((await store.RequestAsync(new ListAccessTokens())).Value).Name);
         Assert.Empty(await store.MigrateAsync());
@@ -254,6 +254,17 @@ public sealed class MachineBaselineStoreTests
     [InlineData($"{ASet}; {MemberInto} ('{MemberId}', '{SetId}', 'a', '{Digest}0')")]
     [InlineData($"{ASet}; {MemberInto} ('{MemberId}', '{SetId}', 'a', '{Digest}'), ('01900000-0000-7000-8000-000000000011', '{SetId}', 'a', '{Digest}')")]
     [InlineData($"{MemberInto} ('{MemberId}', '{SetId}', 'a', '{Digest}')")]
+    [InlineData($"{SetInto} ('01900000-0000-4000-8000-000000000001', 1, 1760000000000, 'someone', NULL)")]
+    [InlineData($"{SetInto} ('01900000-0000-7000-c000-000000000001', 1, 1760000000000, 'someone', NULL)")]
+    [InlineData($"{SetInto} ('0190000A-0000-7000-8000-000000000001', 1, 1760000000000, 'someone', NULL)")]
+    [InlineData($"{SetInto} ('{SetId}' || char(0) || 'x', 1, 1760000000000, 'someone', NULL)")]
+    [InlineData($"{SetInto} ('{SetId}', 1, 1760000000000, 'someone' || char(0) || hex(zeroblob(1000)), NULL)")]
+    [InlineData($"{SetInto} ('{SetId}', 1, 1760000000000, CAST(x'61c0' || unhex(replace(hex(zeroblob(600)), '00', '80')) AS TEXT), NULL)")]
+    [InlineData($"{SetInto} ('{SetId}', 1, 1760000000000, 'someone', '27.0.1' || char(0) || 'x')")]
+    [InlineData($"{ASet}; {MemberInto} ('{MemberId}' || char(0) || 'x', '{SetId}', 'a', '{Digest}')")]
+    [InlineData($"{ASet}; {MemberInto} ('{MemberId}', '{SetId}', 'a' || char(0) || hex(zeroblob(5000)), '{Digest}')")]
+    [InlineData($"{ASet}; {MemberInto} ('{MemberId}', '{SetId}', CAST(x'61c0' || unhex(replace(hex(zeroblob(9000)), '00', '80')) AS TEXT), '{Digest}')")]
+    [InlineData($"{ASet}; {MemberInto} ('{MemberId}', '{SetId}', 'a', '{Digest}' || char(0) || 'x')")]
     public async Task The_tables_refuse_what_they_do_not_hold(string sql)
     {
         await using var store = await StoreAsync();
@@ -309,6 +320,122 @@ public sealed class MachineBaselineStoreTests
         await WriteByHandAsync(store, "DROP TABLE machine_baseline_member; DROP TABLE machine_baseline_set");
 
         await Assert.ThrowsAsync<SqliteException>(() => BaselineAsync(store));
+    }
+
+    // SECURITY INVARIANT: a text is read only where it is bounded whole. The store counts a text's characters only
+    // as far as its first NUL, so a short name with a long tail behind a NUL would pass a bound on characters
+    // alone, and be read whole into the program before the model refused it.
+    [Fact]
+    public async Task A_text_with_a_long_tail_behind_a_NUL_is_not_read_into_the_program()
+    {
+        const int Tail = 8_000_000;
+        await using var store = await StoreAsync();
+        await ApprovedAsync(store);
+        await store.WriteAroundTheChecksAsync(
+            $"UPDATE machine_baseline_set SET approved_by = approved_by || char(0) || hex(zeroblob({Tail})); "
+            + $"UPDATE machine_baseline_member SET identity = identity || char(0) || hex(zeroblob({Tail})) WHERE rowid = (SELECT min(rowid) FROM machine_baseline_member)");
+
+        // The store answers at once, on the thread that asks, so what the read takes is what this thread allocates.
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var reading = BaselineAsync(store);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(reading.IsCompleted);
+        Assert.Empty((await reading).Value.Sets);
+        Assert.InRange(allocated, 0, Tail / 4);
+    }
+
+    // ---- brought up to date from the tables as released ----------------------------------------------------------
+
+    // The tables exactly as the first migration of the module made them, in the release that first carried them.
+    private const string ReleasedTables = """
+        CREATE TABLE "machine_baseline_set" (
+            "id" TEXT NOT NULL CONSTRAINT "PK_machine_baseline_set" PRIMARY KEY,
+            "watched_set" INTEGER NOT NULL,
+            "approved_at" INTEGER NOT NULL,
+            "approved_by" TEXT NOT NULL,
+            "approved_on" TEXT NULL,
+            CONSTRAINT "CK_machine_baseline_set_approved_at_is_an_instant" CHECK (typeof(approved_at) = 'integer' AND approved_at BETWEEN -62135596800000 AND 253402300799999),
+            CONSTRAINT "CK_machine_baseline_set_approved_by_is_a_name" CHECK (typeof(approved_by) = 'text' AND length(approved_by) BETWEEN 1 AND 128),
+            CONSTRAINT "CK_machine_baseline_set_approved_on_is_a_version" CHECK (approved_on IS NULL OR (typeof(approved_on) = 'text' AND length(approved_on) BETWEEN 1 AND 32)),
+            CONSTRAINT "CK_machine_baseline_set_id_is_a_uuid" CHECK (typeof(id) = 'text' AND length(id) = 36),
+            CONSTRAINT "CK_machine_baseline_set_watched_set_is_a_number" CHECK (typeof(watched_set) = 'integer' AND watched_set BETWEEN -2147483648 AND 2147483647)
+        );
+        CREATE TABLE "machine_baseline_member" (
+            "id" TEXT NOT NULL CONSTRAINT "PK_machine_baseline_member" PRIMARY KEY,
+            "set_id" TEXT NOT NULL,
+            "identity" TEXT NOT NULL,
+            "fingerprint" TEXT NOT NULL,
+            CONSTRAINT "CK_machine_baseline_member_fingerprint_is_a_digest" CHECK (typeof(fingerprint) = 'text' AND length(fingerprint) = 64 AND fingerprint NOT GLOB '*[^0-9a-f]*'),
+            CONSTRAINT "CK_machine_baseline_member_id_is_a_uuid" CHECK (typeof(id) = 'text' AND length(id) = 36),
+            CONSTRAINT "CK_machine_baseline_member_identity_is_bounded" CHECK (typeof(identity) = 'text' AND length(identity) BETWEEN 1 AND 2048),
+            CONSTRAINT "CK_machine_baseline_member_set_id_is_a_uuid" CHECK (typeof(set_id) = 'text' AND length(set_id) = 36),
+            CONSTRAINT "FK_machine_baseline_member_machine_baseline_set_set_id" FOREIGN KEY ("set_id") REFERENCES "machine_baseline_set" ("id") ON DELETE CASCADE
+        );
+        CREATE UNIQUE INDEX "IX_machine_baseline_member_set_id_identity" ON "machine_baseline_member" ("set_id", "identity");
+        CREATE UNIQUE INDEX "IX_machine_baseline_set_watched_set" ON "machine_baseline_set" ("watched_set");
+        """;
+
+    private const string Released = "20261012092936_CreateMachineBaseline";
+    private const string Bounded = "20261012170832_BoundMachineBaselineTextsWhole";
+
+    // Puts back the tables as released, holding what the store held, and takes away the record of every later
+    // migration of the module: the store is then as the released one left it, with that approval in it.
+    private static Task<int> AsReleasedAsync(TemporaryStore store) => WriteByHandAsync(
+        store,
+        "PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE; "
+        + "CREATE TABLE kept_set AS SELECT * FROM machine_baseline_set; CREATE TABLE kept_member AS SELECT * FROM machine_baseline_member; "
+        + "DROP TABLE machine_baseline_member; DROP TABLE machine_baseline_set; "
+        + ReleasedTables
+        + "INSERT INTO machine_baseline_set (id, watched_set, approved_at, approved_by, approved_on) SELECT id, watched_set, approved_at, approved_by, approved_on FROM kept_set; "
+        + "INSERT INTO machine_baseline_member (id, set_id, identity, fingerprint) SELECT id, set_id, identity, fingerprint FROM kept_member; "
+        + "DROP TABLE kept_set; DROP TABLE kept_member; "
+        + $"DELETE FROM __EFMigrationsHistory_Machine WHERE MigrationId <> '{Released}'; COMMIT");
+
+    private static Task<List<string>> TablesAsync(TemporaryStore store) => QueryAsync(
+        store,
+        "SELECT sql FROM sqlite_master WHERE name IN ('machine_baseline_set', 'machine_baseline_member') ORDER BY name",
+        reader => reader.GetString(0));
+
+    [Fact]
+    public async Task A_store_made_by_the_released_tables_is_brought_up_to_date_and_keeps_its_approval()
+    {
+        await using var store = await StoreAsync();
+        var approved = LaunchItems(await ApprovedAsync(store));
+        var members = await MembersAsync(store);
+        await AsReleasedAsync(store);
+
+        var applied = await store.MigrateAsync();
+
+        Assert.Equal([Bounded], applied);
+        Assert.All(await TablesAsync(store), sql => Assert.Contains("CAST(", sql, StringComparison.Ordinal));
+        Assert.Equal(members, await MembersAsync(store));
+        var held = LaunchItems(await ShownAsync(store));
+        Assert.Equal((SetState.AsApproved, approved.Approval), (held.State, held.Approval));
+        Assert.Empty(await store.MigrateAsync());
+        await Assert.ThrowsAsync<SqliteException>(() => WriteByHandAsync(store, "UPDATE machine_baseline_set SET approved_by = approved_by || char(0) || 'x'"));
+    }
+
+    // A store holding what the tables now refuse was written around SwitchBoard: it is not brought up to date by
+    // dropping what it holds, and is left as it was, so that what was written there is still there to be seen.
+    [Fact]
+    public async Task A_store_made_by_the_released_tables_that_holds_what_they_now_refuse_is_left_as_it_was()
+    {
+        await using var store = await StoreAsync();
+        await ApprovedAsync(store);
+        await AsReleasedAsync(store);
+        await WriteByHandAsync(store, "UPDATE machine_baseline_set SET approved_by = approved_by || char(0) || 'x'");
+        var tables = await TablesAsync(store);
+        var members = await MembersAsync(store);
+
+        await Assert.ThrowsAnyAsync<Exception>(store.MigrateAsync);
+
+        Assert.Equal(tables, await TablesAsync(store));
+        Assert.Equal(members, await MembersAsync(store));
+        Assert.Equal(
+            [Released],
+            await QueryAsync(store, "SELECT MigrationId FROM __EFMigrationsHistory_Machine", reader => reader.GetString(0)));
+        Assert.Empty(await QueryAsync(store, "SELECT name FROM sqlite_master WHERE name LIKE 'ef_temp_%'", reader => reader.GetString(0)));
     }
 
     // ---- read whole or not at all --------------------------------------------------------------------------------

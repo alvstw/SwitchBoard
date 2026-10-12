@@ -12,9 +12,13 @@ using SwitchBoard.Machine.Domain.Posture;
 using SwitchBoard.Machine.Domain.Tampering;
 using SwitchBoard.Machine.Internal.Posture;
 using SwitchBoard.Machine.Internal.Tampering;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using SwitchBoard.Platform.Abstractions.Storage;
 using SwitchBoard.Platform.Contracts.Access;
 using SwitchBoard.Platform.Contracts.Audit;
+using SwitchBoard.Platform.Persistence;
+using SwitchBoard.Platform.Persistence.Storage;
 
 namespace SwitchBoard.Integration.Tests;
 
@@ -123,9 +127,9 @@ public sealed class MachineBaselineStoreTests
     [Fact]
     public async Task A_store_made_before_the_module_had_tables_gains_them_and_keeps_what_it_held()
     {
-        await using var store = await StoreAsync();
+        await using var store = await MadeByAnEarlierReleaseAsync(machineUpTo: null);
         await store.RequestAsync(new IssueAccessToken("kept", AccessPermissions.Observe, null, Operator));
-        await WriteByHandAsync(store, "DROP TABLE machine_baseline_member; DROP TABLE machine_baseline_set; DROP TABLE __EFMigrationsHistory_Machine");
+        Assert.Empty(await QueryAsync(store, "SELECT name FROM sqlite_master WHERE name LIKE '%machine%'", reader => reader.GetString(0)));
 
         var applied = await store.MigrateAsync();
 
@@ -134,6 +138,57 @@ public sealed class MachineBaselineStoreTests
         Assert.Equal("kept", Assert.Single((await store.RequestAsync(new ListAccessTokens())).Value).Name);
         Assert.Empty(await store.MigrateAsync());
     }
+
+    // What an installed Mac holds: a store the release that first carried the module's tables made, by its own
+    // migration, with no row in them. It gains the later migration, and nothing else of it changes.
+    [Fact]
+    public async Task A_store_made_by_the_released_migration_and_holding_no_row_is_brought_up_to_date()
+    {
+        await using var store = await MadeByAnEarlierReleaseAsync(machineUpTo: Released);
+        await store.RequestAsync(new IssueAccessToken("kept", AccessPermissions.Observe, null, Operator));
+        Assert.Equal(
+            ReleasedTables.Split("CREATE ", StringSplitOptions.RemoveEmptyEntries).Select(Spaced).Where(sql => sql.StartsWith("TABLE", StringComparison.Ordinal)).Order(StringComparer.Ordinal),
+            (await TablesAsync(store)).Select(sql => Spaced(sql["CREATE ".Length..])).Order(StringComparer.Ordinal));
+
+        var applied = await store.MigrateAsync();
+
+        Assert.Equal([Bounded], applied);
+        Assert.All(await TablesAsync(store), sql => Assert.Contains("CAST(", sql, StringComparison.Ordinal));
+        Assert.Empty(await MembersAsync(store));
+        Assert.Null((await ShownAsync(store)).ApprovedAt);
+        Assert.Equal("kept", Assert.Single((await store.RequestAsync(new ListAccessTokens())).Value).Name);
+        Assert.Equal([Released, Bounded], await QueryAsync(store, "SELECT MigrationId FROM __EFMigrationsHistory_Machine ORDER BY MigrationId", reader => reader.GetString(0)));
+        Assert.Empty(await store.MigrateAsync());
+    }
+
+    // A store as an earlier release left it, made by that release's own migrations and not by taking anything away
+    // from a newer one: the platform's and every other owner's as they are, and the module's up to the migration
+    // named, or none of them. The composition is this release's, as it is when this release opens that store.
+    private async Task<TemporaryStore> MadeByAnEarlierReleaseAsync(string? machineUpTo)
+    {
+        Type? machine = null;
+        var store = await TemporaryStore.CreateAsync(migrate: false, services =>
+        {
+            StandIns(services, _launchItems);
+            machine = services.Select(service => service.ServiceType)
+                .Single(type => type.IsSubclassOf(typeof(DbContext)) && type.Assembly.GetName().Name == "SwitchBoard.Machine.Persistence");
+        });
+
+        await store.InScopeAsync<IServiceProvider>(async provider =>
+        {
+            var others = provider.GetServices<IStoreMigration>().Where(owner => owner.GetType().Assembly != machine!.Assembly).ToList();
+            await new DatabaseMigrator(provider.GetRequiredService<SwitchBoardDbContext>(), provider.GetRequiredService<SwitchBoardStorage>(), others)
+                .MigrateAsync(CancellationToken.None);
+            if (machineUpTo is not null)
+            {
+                await ((DbContext)provider.GetRequiredService(machine!)).GetService<IMigrator>().MigrateAsync(machineUpTo);
+            }
+        });
+
+        return store;
+    }
+
+    private static string Spaced(string sql) => string.Join(' ', sql.Split((char[])[' ', '\n', '\r', '\t'], StringSplitOptions.RemoveEmptyEntries)).TrimEnd(';');
 
     // SECURITY INVARIANT: nothing approves but a person. A store that was only brought up to date holds no
     // baseline, and reading the sets, however often, writes none.
@@ -478,6 +533,9 @@ public sealed class MachineBaselineStoreTests
         """;
 
     private const string Released = "20261012092936_CreateMachineBaseline";
+
+    // SQLITE_CONSTRAINT: a row the tables refuse.
+    private const int ConstraintFailed = 19;
     private const string Bounded = "20261012170832_BoundMachineBaselineTextsWhole";
 
     // Puts back the tables as released, holding what the store held, and takes away the record of every later
@@ -492,6 +550,19 @@ public sealed class MachineBaselineStoreTests
         + "INSERT INTO machine_baseline_member (id, set_id, identity, fingerprint) SELECT id, set_id, identity, fingerprint FROM kept_member; "
         + "DROP TABLE kept_set; DROP TABLE kept_member; "
         + $"DELETE FROM __EFMigrationsHistory_Machine WHERE MigrationId <> '{Released}'; COMMIT");
+
+    // Every value of every row of the module's tables, byte for byte.
+    private static async Task<List<string>> RowsAsync(TemporaryStore store) =>
+    [
+        .. await QueryAsync(
+            store,
+            "SELECT hex(id) || ',' || hex(watched_set) || ',' || hex(approved_at) || ',' || hex(approved_by) || ',' || ifnull(hex(approved_on), 'none') FROM machine_baseline_set ORDER BY id",
+            reader => reader.GetString(0)),
+        .. await QueryAsync(
+            store,
+            "SELECT hex(id) || ',' || hex(set_id) || ',' || hex(identity) || ',' || hex(fingerprint) FROM machine_baseline_member ORDER BY id",
+            reader => reader.GetString(0)),
+    ];
 
     private static Task<List<string>> TablesAsync(TemporaryStore store) => QueryAsync(
         store,
@@ -527,12 +598,13 @@ public sealed class MachineBaselineStoreTests
         await AsReleasedAsync(store);
         await WriteByHandAsync(store, "UPDATE machine_baseline_set SET approved_by = approved_by || char(0) || 'x'");
         var tables = await TablesAsync(store);
-        var members = await MembersAsync(store);
+        var rows = await RowsAsync(store);
 
-        await Assert.ThrowsAnyAsync<Exception>(store.MigrateAsync);
+        var refused = await Assert.ThrowsAsync<SqliteException>(store.MigrateAsync);
 
+        Assert.Equal(ConstraintFailed, refused.SqliteErrorCode);
         Assert.Equal(tables, await TablesAsync(store));
-        Assert.Equal(members, await MembersAsync(store));
+        Assert.Equal(rows, await RowsAsync(store));
         Assert.Equal(
             [Released],
             await QueryAsync(store, "SELECT MigrationId FROM __EFMigrationsHistory_Machine", reader => reader.GetString(0)));

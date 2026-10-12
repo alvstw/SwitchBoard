@@ -1,8 +1,12 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using SwitchBoard.Kernel.Results;
+using SwitchBoard.Machine.Abstractions.Tampering;
 using SwitchBoard.Machine.Application.Tampering;
 using SwitchBoard.Machine.Contracts.Tampering;
 using SwitchBoard.Machine.Domain.Posture;
 using SwitchBoard.Machine.Domain.Tampering;
+using SwitchBoard.Machine.Internal.Tampering;
 using SwitchBoard.Machine.Tests.Fakes;
 
 namespace SwitchBoard.Machine.Tests.Tampering;
@@ -100,30 +104,75 @@ public sealed class ValuesTests
         object[] holders =
         [
             member, member.Identity, reading, inventory, stored, Assert.Single(baseline.Sets), Assert.Single(Assert.Single(baseline.Sets).Members),
-            comparison, changed, answer, set, Assert.Single(set.Members), changeDto,
+            comparison, changed, answer, set, Assert.Single(set.Members), changeDto, new BaselineApproval(null, baseline.Sets, []),
         ];
 
         Assert.All(holders, holder => Assert.DoesNotContain("secret", holder.ToString(), StringComparison.OrdinalIgnoreCase));
         Assert.All(holders, holder => Assert.DoesNotContain("secret", $"{holder}", StringComparison.OrdinalIgnoreCase));
     }
 
-    // A record prints every value it holds unless it says otherwise, so every record of the watch's that holds an
-    // identity, or what holds one, says how it prints. A class that does not prints its name.
+    // A record prints every value it holds unless it says otherwise, so every record of the module's that holds an
+    // identity, or holds what holds one, says how it prints. A class or a struct that does not prints its name.
+    // It is asked of every assembly of the module these tests reference. The two they do not are named: their rows
+    // and readings are classes, and a record that holds an identity added to them is not seen here. Whether what a
+    // record prints in its own words holds no identity is for the test above, which prints them.
     [Fact]
-    public void Every_record_of_the_watch_that_holds_an_identity_says_how_it_prints()
+    public void Every_record_of_the_module_that_holds_an_identity_says_how_it_prints()
     {
-        string[] holding = ["Identity", "Member", "Members", "Changes", "Sets", "Readings", "Reading"];
-        var holders = new[] { typeof(Member).Assembly, typeof(MemberDto).Assembly }
+        Assembly[] scanned =
+        [
+            typeof(Member).Assembly, typeof(MemberDto).Assembly, typeof(IInventoryRecord).Assembly, typeof(InventoryRecord).Assembly,
+            typeof(IInventoryReader).Assembly,
+        ];
+        string[] notReferencedHere = ["SwitchBoard.Machine.MacOS", "SwitchBoard.Machine.Persistence"];
+        var projects = Directory.GetDirectories(Path.Combine(RepositoryRoot(), "src", "modules", "Machine")).Select(Path.GetFileName).Order(StringComparer.Ordinal);
+        Assert.Equal(projects, scanned.Select(assembly => assembly.GetName().Name).Concat(notReferencedHere).Order(StringComparer.Ordinal));
+
+        var holders = scanned
             .SelectMany(assembly => assembly.GetTypes())
-            .Where(type => type.Namespace?.EndsWith(".Tampering", StringComparison.Ordinal) == true)
-            .Where(type => type.GetProperties().Any(property => holding.Contains(property.Name)))
+            .Where(type => !type.IsInterface && !type.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false))
+            .Where(type => HoldsAnIdentity(type, []))
             .ToList();
 
         Assert.Contains(typeof(StoredMember), holders);
         Assert.Contains(typeof(MemberDto), holders);
+        Assert.Contains(typeof(BaselineApproval), holders);
+        Assert.Contains(typeof(TamperingDto), holders);
         Assert.All(holders, type => Assert.False(
-            type.GetMethod(nameof(ToString), Type.EmptyTypes)!.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute), inherit: false),
+            type.GetMethod(nameof(ToString), Type.EmptyTypes)!.IsDefined(typeof(CompilerGeneratedAttribute), inherit: false),
             $"{type.Name} prints every value it holds."));
+    }
+
+    // A type holds an identity where it is one, where it holds one as text under that name, as the records of an
+    // answer do, or where anything it shows holds one: a property, a field, an element, or a type argument of one.
+    private static bool HoldsAnIdentity(Type type, HashSet<Type> seen)
+    {
+        if (type == typeof(MemberIdentity))
+        {
+            return true;
+        }
+
+        if (type.Namespace?.StartsWith("SwitchBoard.", StringComparison.Ordinal) != true || !seen.Add(type))
+        {
+            return type.IsArray ? HoldsAnIdentity(type.GetElementType()!, seen) : type.IsGenericType && type.GetGenericArguments().Any(argument => HoldsAnIdentity(argument, seen));
+        }
+
+        var shown = type.GetProperties(BindingFlags.Public | BindingFlags.Instance).Select(property => (property.Name, Type: property.PropertyType))
+            .Concat(type.GetFields(BindingFlags.Public | BindingFlags.Instance).Select(field => (field.Name, Type: field.FieldType)));
+        return shown.Any(value => (value.Name == "Identity" && value.Type == typeof(string)) || HoldsAnIdentity(value.Type, seen));
+    }
+
+    private static string RepositoryRoot()
+    {
+        for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
+        {
+            if (File.Exists(Path.Combine(folder.FullName, "SwitchBoard.slnx")))
+            {
+                return folder.FullName;
+            }
+        }
+
+        throw new InvalidOperationException("The repository these tests were built from was not found above where they run.");
     }
 
     [Fact]

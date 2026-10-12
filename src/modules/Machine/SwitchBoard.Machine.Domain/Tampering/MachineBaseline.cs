@@ -285,4 +285,8 @@ public sealed class MachineBaseline : AggregateRoot<MachineBaselineId>
 /// What an approval came to: when a set was approved before it, or null when none ever was; the sets it approved,
 /// as they now are; and the sets it could not, which keep what was approved of them before.
 /// </summary>
-public sealed record BaselineApproval(DateTimeOffset? PreviousAt, IReadOnlyList<ApprovedSet> Approved, IReadOnlyList<WatchedSet> NotRead);
+public sealed record BaselineApproval(DateTimeOffset? PreviousAt, IReadOnlyList<ApprovedSet> Approved, IReadOnlyList<WatchedSet> NotRead)
+{
+    // The sets it approved hold their members, which are a map of this Mac's weak places: it says how many.
+    public override string ToString() => $"{Approved.Count} sets approved, {NotRead.Count} not read";
+}

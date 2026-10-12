@@ -6,14 +6,15 @@ using SwitchBoard.Machine.Internal.Tampering;
 namespace SwitchBoard.Machine.Tests.Fakes;
 
 /// <summary>
-/// A source of a watched set that answers what a test tells it to, and counts how often it was asked. By itself
-/// it reads the members it was given, all made up.
+/// A source of a watched set that answers what a test tells it to, and counts how often it was asked and how
+/// often it has answered, with a signal for each. By itself it reads the members it was given, all made up.
 /// </summary>
 internal sealed class FakeSetSource(WatchedSet set, params Member[] members) : IWatchedSetSource
 {
-    private int _asked;
+    private readonly Counted _asked = new();
+    private readonly Counted _answered = new();
 
-    public int Asked => Volatile.Read(ref _asked);
+    public int Asked => _asked.Count;
 
     public string Name => $"fake {set}";
 
@@ -29,10 +30,23 @@ internal sealed class FakeSetSource(WatchedSet set, params Member[] members) : I
     /// <summary>What it does when it is asked. A test replaces it to fail, to hang, or to answer something else.</summary>
     public Func<DateTimeOffset, SetReading>? Answer { get; set; }
 
+    /// <summary>Done once it has been asked this many times in all: the call is out, and may not have answered.</summary>
+    public Task AskedFor(int times) => _asked.Reached(times);
+
+    /// <summary>Done once it has answered, or failed, this many times in all: what it was asked has come back.</summary>
+    public Task AnsweredFor(int times) => _answered.Reached(times);
+
     public SetReading Read(DateTimeOffset at)
     {
-        Interlocked.Increment(ref _asked);
-        return Answer is { } answer ? answer(at) : SetReading.Of(set, Members, Source, at, $"{Members.Count} made-up members.");
+        _asked.Step();
+        try
+        {
+            return Answer is { } answer ? answer(at) : SetReading.Of(set, Members, Source, at, $"{Members.Count} made-up members.");
+        }
+        finally
+        {
+            _answered.Step();
+        }
     }
 }
 

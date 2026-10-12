@@ -55,7 +55,11 @@ public static class ApproveMachineBaselineHandler
 
         // What is there now is read there and then, and the approval is held against it: an approval takes what
         // is on this Mac as it approves, and only when that is what whoever approves was shown.
-        var inventory = await inventories.ReadAfreshAsync(cancellation);
+        var fresh = await inventories.ReadAfreshAsync(cancellation);
+        if (!fresh.TryGetValue(out var inventory, out var notReadAfresh))
+        {
+            return trace.Complete(Result.Failure<TamperingDto, Error>(notReadAfresh));
+        }
 
         // Read, decided, and written as one step that nothing comes between, so that what this records as the
         // approval before is the one that was there. It is dated as it is decided, once the lock is had.

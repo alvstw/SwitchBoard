@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using CSharpFunctionalExtensions;
 using Microsoft.Extensions.Logging;
+using SwitchBoard.Kernel.Results;
 using SwitchBoard.Machine.Contracts.Posture;
 using SwitchBoard.Machine.Contracts.Tampering;
 using SwitchBoard.Machine.Domain.Posture;
@@ -30,6 +31,12 @@ internal sealed class InventoryRecord : IInventoryRecord
     /// </summary>
     internal static readonly TimeSpan GivenUpAfter = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// The most who may wait for a fresh reading behind the one under way. Only an approval asks for one, and a
+    /// person approves once at a time: this is more than ever wait at once, and whoever asks past it is refused.
+    /// </summary>
+    internal const int MostWaitingAfresh = 8;
+
     private readonly IReadOnlyList<KnownSource> _sources;
     private readonly IRunningSystem _system;
     private readonly TimeProvider _time;
@@ -47,7 +54,11 @@ internal sealed class InventoryRecord : IInventoryRecord
     private readonly ConcurrentDictionary<KnownSource, bool> _saidToBeUnverified = new(ReferenceEqualityComparer.Instance);
 
     private volatile Inventory? _latest;
-    private Task<Inventory>? _reading;
+
+    // The reading under way, and the one that begins when it ends, for those who asked for a fresh one meanwhile.
+    // There is a next only while one is under way. Both are read and written under the gate.
+    private Round? _underWay;
+    private Round? _next;
 
     // What the version was last asked, for as long as it has not come back: it is asked as a source is, once at a
     // time. One reading is under way at a time, so only that one reads and writes this.
@@ -86,48 +97,93 @@ internal sealed class InventoryRecord : IInventoryRecord
 
     /// <summary>
     /// Reads every source again and keeps what they answer. It does not throw for a source that fails or hangs,
-    /// and it is done within the sources' deadline whatever they do.
+    /// and it is done within the sources' deadline whatever they do. A reading under way is joined, and is never
+    /// waited behind: this is the reading on the clock.
     /// </summary>
     public Task<Inventory> ReadNowAsync(CancellationToken cancellationToken)
     {
-        Task<Inventory> reading;
+        Round round;
         lock (_gate)
         {
-            if (_reading is null || _reading.IsCompleted)
-            {
-                // Off the caller's thread from its first line: a source is a call that returns when macOS answers.
-                _reading = Task.Run(ReadAsync, CancellationToken.None);
-            }
-
-            reading = _reading;
+            round = _underWay ?? Begin(new Round());
         }
 
         // Whoever asked may stop waiting. The reading itself goes on to its end, for the next who asks.
-        return reading.WaitAsync(cancellationToken);
+        return round.Done.Task.WaitAsync(cancellationToken);
     }
 
     /// <summary>
     /// Reads every source in a reading that begins after it was asked for. A reading under way may have asked a
-    /// source before then, so it is not joined: the fresh one begins when it ends, and is the one whoever asks
-    /// next joins.
+    /// source before then, so it is not joined: the next one, which begins when it ends, is, by everyone who asks
+    /// for a fresh reading until it begins. Past the most that may wait for it, whoever asks is refused.
     /// </summary>
-    public Task<Inventory> ReadAfreshAsync(CancellationToken cancellationToken)
+    public async Task<Result<Inventory, Error>> ReadAfreshAsync(CancellationToken cancellationToken)
     {
-        Task<Inventory> reading;
+        Round round;
         lock (_gate)
         {
-            reading = _reading is { IsCompleted: false } underWay ? AfterAsync(underWay) : Task.Run(ReadAsync, CancellationToken.None);
-            _reading = reading;
+            // SECURITY INVARIANT: whoever asks for a fresh reading waits for the reading under way at most, and then
+            // for the next, which everyone who asked before it began shares, so that a burst costs two readings and
+            // a wait of two deadlines at most. Past the most that may wait, whoever asks is refused, at once.
+            if (_underWay is null)
+            {
+                round = Begin(new Round());
+            }
+            else if ((_next ??= new Round()).Waiting < MostWaitingAfresh)
+            {
+                round = _next;
+            }
+            else
+            {
+                return new TooManyWaitingForAReadingError(MostWaitingAfresh);
+            }
+
+            round.Waiting++;
         }
 
-        return reading.WaitAsync(cancellationToken);
+        try
+        {
+            return await round.Done.Task.WaitAsync(cancellationToken);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                round.Waiting--;
+            }
+        }
     }
 
-    // What the reading under way comes to is its own to answer for: the fresh one waits for its end, however it ends.
-    private async Task<Inventory> AfterAsync(Task underWay)
+    // Under the gate. Off the caller's thread from its first line: a source is a call that returns when macOS answers.
+    private Round Begin(Round round)
     {
-        await Task.WhenAny(underWay);
-        return await Task.Run(ReadAsync, CancellationToken.None);
+        _underWay = round;
+        _ = Task.Run(() => RunAsync(round), CancellationToken.None);
+        return round;
+    }
+
+    // What a reading comes to is its own to answer for, however it ends. The next begins as it ends, before whoever
+    // waited for this one is answered, and only where someone still waits for it: one that everyone who asked for
+    // has stopped waiting for is never begun, and reads nothing for nobody.
+    private async Task RunAsync(Round round)
+    {
+        var ended = ReadAsync();
+        await Task.WhenAny(ended);
+
+        lock (_gate)
+        {
+            _underWay = null;
+            if (_next is { } next)
+            {
+                _next = null;
+                if (next.Waiting > 0)
+                {
+                    Begin(next);
+                }
+            }
+        }
+
+        round.Done.SetFromTask(ended);
     }
 
     private async Task<Inventory> ReadAsync()
@@ -274,6 +330,15 @@ internal sealed class InventoryRecord : IInventoryRecord
     // reason. The set does not keep the members it had before.
     private static SetReading Unread(KnownSource source, DateTimeOffset at, NotReadReason why, string detail) =>
         SetReading.NotRead(source.Set, why, source.From, at, detail);
+
+    /// <summary>One reading, and how many wait for it to begin after they asked.</summary>
+    private sealed class Round
+    {
+        public TaskCompletionSource<Inventory> Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>How many who asked for a fresh reading wait for this one. Read and written under the gate.</summary>
+        public int Waiting { get; set; }
+    }
 
     /// <summary>A source, and what it said of itself as the program was put together.</summary>
     private sealed class KnownSource(IWatchedSetSource source)

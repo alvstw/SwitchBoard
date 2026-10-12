@@ -15,6 +15,9 @@ public sealed class InventoryRecordTests
 {
     private static readonly TimeSpan Second = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan Tick = TimeSpan.FromMilliseconds(1);
+
+    // How long a test waits for what it is testing before it fails. Only a test that would never end waits so long.
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
     private static readonly DateTimeOffset Start = new(2026, 10, 12, 8, 0, 0, TimeSpan.Zero);
 
     private readonly RecordingLogger<InventoryRecord> _log = new();
@@ -24,6 +27,24 @@ public sealed class InventoryRecordTests
     private InventoryRecord Record(IRunningSystem system, params IWatchedSetSource[] sources) => new(sources, system, _time, _log);
 
     private InventoryRecord Record(params IWatchedSetSource[] sources) => Record(FakeRunningSystem.Verified, sources);
+
+    // A source whose first reading is held until the test releases it: a reading under way, for as long as a test
+    // needs one. Every later reading answers at once.
+    private static FakeSetSource HeldTheFirstTime(ManualResetEventSlim release, params Member[] members)
+    {
+        var source = new FakeSetSource(WatchedSet.LaunchItems, members);
+        source.Answer = at =>
+        {
+            var held = source.Members;
+            if (source.Asked == 1 && !release.Wait(Limit))
+            {
+                throw new TimeoutException("The test never released the reading it held.");
+            }
+
+            return SetReading.Of(WatchedSet.LaunchItems, held, source.Source, at, "Made up.");
+        };
+        return source;
+    }
 
     private static async Task UntilAsync(Func<bool> holds)
     {
@@ -100,9 +121,83 @@ public sealed class InventoryRecordTests
         release.Set();
 
         Assert.Single((await underWay).Of(WatchedSet.LaunchItems).Members);
-        Assert.Equal(2, (await fresh).Of(WatchedSet.LaunchItems).Members.Count);
+        Assert.Equal(2, (await fresh).Value.Of(WatchedSet.LaunchItems).Members.Count);
         Assert.Equal(2, source.Asked);
-        Assert.Same(await fresh, await record.LatestAsync(CancellationToken.None));
+        Assert.Same((await fresh).Value, await record.LatestAsync(CancellationToken.None));
+    }
+
+    // SECURITY INVARIANT: whoever asks for a fresh reading waits for the reading under way at most, and then for
+    // the next, which everyone who asked before it began shares: a burst costs two readings, not one for each who
+    // asked. Past the most that may wait, whoever asks is refused at once, and is told why.
+    [Fact]
+    public async Task A_burst_of_fresh_readings_shares_the_next_reading_and_past_the_most_that_may_wait_is_refused()
+    {
+        using var release = new ManualResetEventSlim();
+        var source = HeldTheFirstTime(release, MadeUp.Member("a"));
+        var record = Record(source);
+
+        var underWay = record.ReadAfreshAsync(CancellationToken.None);
+        await source.AskedFor(1).WaitAsync(Limit);
+        source.Members = [MadeUp.Member("a"), MadeUp.Member("b")];
+        var waiting = Enumerable.Range(0, InventoryRecord.MostWaitingAfresh).Select(_ => record.ReadAfreshAsync(CancellationToken.None)).ToList();
+        var past = record.ReadAfreshAsync(CancellationToken.None);
+        var refusedAtOnce = past.IsCompleted;
+        release.Set();
+
+        Assert.True(refusedAtOnce);
+        Assert.Equal(InventoryRecord.MostWaitingAfresh, Assert.IsType<TooManyWaitingForAReadingError>((await past).Error).Most);
+        Assert.Single((await underWay.WaitAsync(Limit)).Value.Of(WatchedSet.LaunchItems).Members);
+        var fresh = await Task.WhenAll(waiting).WaitAsync(Limit);
+        Assert.All(fresh, shared => Assert.Same(fresh[0].Value, shared.Value));
+        Assert.Equal(2, fresh[0].Value.Of(WatchedSet.LaunchItems).Members.Count);
+        Assert.Equal(2, source.Asked);
+    }
+
+    // A fresh reading is begun for those who wait for it. One whose every caller went away while it waited is not
+    // begun at all: nothing is read for nobody.
+    [Fact]
+    public async Task A_fresh_reading_that_everyone_who_asked_for_has_stopped_waiting_for_is_never_begun()
+    {
+        using var release = new ManualResetEventSlim();
+        var source = HeldTheFirstTime(release, MadeUp.Member("a"));
+        var record = Record(source);
+
+        var underWay = record.ReadAfreshAsync(CancellationToken.None);
+        await source.AskedFor(1).WaitAsync(Limit);
+        using var goesAway = new CancellationTokenSource();
+        var gone = record.ReadAfreshAsync(goesAway.Token);
+        await goesAway.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => gone.WaitAsync(Limit));
+        release.Set();
+        await underWay.WaitAsync(Limit);
+
+        // Nothing was under way when this asked, so its reading is its own, and the second the source was asked.
+        Assert.True((await record.ReadAfreshAsync(CancellationToken.None).WaitAsync(Limit)).IsSuccess);
+        Assert.Equal(2, source.Asked);
+    }
+
+    // The reading on the clock is never put behind those who wait for a fresh one: it joins the reading under way,
+    // and is answered when that ends, whatever waits or is refused behind it.
+    [Fact]
+    public async Task The_reading_on_the_clock_joins_the_reading_under_way_and_waits_for_none_behind_it()
+    {
+        using var release = new ManualResetEventSlim();
+        var source = HeldTheFirstTime(release, MadeUp.Member("a"));
+        var record = Record(source);
+
+        var underWay = record.ReadAfreshAsync(CancellationToken.None);
+        await source.AskedFor(1).WaitAsync(Limit);
+        var waiting = Enumerable.Range(0, InventoryRecord.MostWaitingAfresh + 1).Select(_ => record.ReadAfreshAsync(CancellationToken.None)).ToList();
+        var onTheClock = record.ReadNowAsync(CancellationToken.None);
+        release.Set();
+
+        Assert.Same((await underWay.WaitAsync(Limit)).Value, await onTheClock.WaitAsync(Limit));
+        await Task.WhenAll(waiting).WaitAsync(Limit);
+        Assert.Equal(2, source.Asked);
+
+        var next = await record.ReadNowAsync(CancellationToken.None).WaitAsync(Limit);
+        Assert.Equal(3, source.Asked);
+        Assert.Same(next, await record.LatestAsync(CancellationToken.None));
     }
 
     // SECURITY INVARIANT: a source is asked on every version of macOS, and what it reads where it was not
@@ -216,6 +311,9 @@ public sealed class InventoryRecordTests
 
     [Fact]
     public void The_deadline_of_a_source_is_five_seconds() => Assert.Equal(TimeSpan.FromSeconds(5), InventoryRecord.GivenUpAfter);
+
+    [Fact]
+    public void The_most_that_may_wait_for_a_fresh_reading_is_eight() => Assert.Equal(8, InventoryRecord.MostWaitingAfresh);
 
     // SECURITY INVARIANT: the reading's deadline covers the version of macOS as well as every source. A version
     // read that hangs costs the reading its five seconds and no more: every set is read, and is unverified, since

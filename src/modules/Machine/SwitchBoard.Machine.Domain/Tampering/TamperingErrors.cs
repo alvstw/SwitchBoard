@@ -1,3 +1,4 @@
+using System.Globalization;
 using SwitchBoard.Kernel.Results;
 
 namespace SwitchBoard.Machine.Domain.Tampering;
@@ -26,3 +27,12 @@ public sealed record BaselineNotWholeError()
 /// </summary>
 public sealed record BaselineApprovedMeanwhileError()
     : BusinessRuleError("Another approval was written while this one read the watched sets, so this one is refused and nothing of it is stored. Look again, and approve what is there then.");
+
+/// <summary>
+/// More approvals wait for the watched sets to be read afresh than may wait at once. This one is refused before
+/// anything is read for it, and nothing of it is stored.
+/// </summary>
+public sealed record TooManyWaitingForAReadingError(int Most)
+    : UnavailableError(string.Create(
+        CultureInfo.InvariantCulture,
+        $"{Most} approvals are already waiting for the watched sets to be read afresh, which is as many as may wait at once, so this one is refused and nothing of it is stored. Approve again once they are done."));

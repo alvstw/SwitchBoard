@@ -185,6 +185,11 @@ Read this when your change is at something a caller, a browser, the engine, or a
   - Of two approvals at once, the slower is refused, in one program or in two. An approval names the sets that
     were approved when it began to read, and is written only if, under the store's lock for writing, they are
     still the ones approved.
+  - An approval reads the sets in a reading that begins after it asked. It waits for the reading under way at
+    most, and then for the next, which every approval that asked before it began shares, so that a burst costs
+    two readings. Past eight waiting, an approval is refused at once, with a failure of its own, and a reading
+    that everyone who asked for has stopped waiting for is not begun. The reading on the clock joins the one
+    under way, and never waits behind those.
   - The baseline in the store is input. It is read whole or not at all: its sets and their members are read of
     one moment, and a store that holds more rows than a baseline can is not read, never read in part. A set or
     a member is approved only where every value of it is understood as it is written: a value that is there

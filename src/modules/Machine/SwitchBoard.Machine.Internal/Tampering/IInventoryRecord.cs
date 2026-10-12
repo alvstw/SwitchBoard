@@ -1,3 +1,5 @@
+using CSharpFunctionalExtensions;
+using SwitchBoard.Kernel.Results;
 using SwitchBoard.Machine.Domain.Tampering;
 
 namespace SwitchBoard.Machine.Internal.Tampering;
@@ -20,7 +22,8 @@ public interface IInventoryRecord
     /// <summary>
     /// Reads every set in a reading that begins after this is asked for, within the sources' deadline, and keeps
     /// what they answer. It never joins a reading already under way, which may have read a set before this was
-    /// asked: it waits for that one to end, and then reads again.
+    /// asked: it waits for that one to end, and for the next, which everyone who asks meanwhile shares. Where as
+    /// many wait for that one as may, it is refused at once, with what refused it.
     /// </summary>
-    Task<Inventory> ReadAfreshAsync(CancellationToken cancellationToken);
+    Task<Result<Inventory, Error>> ReadAfreshAsync(CancellationToken cancellationToken);
 }

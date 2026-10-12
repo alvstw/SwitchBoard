@@ -22,5 +22,17 @@ public sealed record Approver
         return cleaned.Length > 0 ? new Approver(cleaned) : new InvalidValueError("Whoever approves has a name.");
     }
 
+    /// <summary>
+    /// Takes a name as the store holds it: one an approval wrote, exactly as <see cref="Create"/> made it, or
+    /// nothing. A stored name is never cleaned, trimmed, or cut into one: what would change in that is not
+    /// what an approval wrote.
+    /// </summary>
+    public static Maybe<Approver> Stored(string? name) =>
+        name is { Length: > 0 and <= TamperingConsts.MaxApproverLength }
+        && Create(name).TryGetValue(out var approver)
+        && string.Equals(approver.Value, name, StringComparison.Ordinal)
+            ? approver
+            : Maybe<Approver>.None;
+
     public override string ToString() => Value;
 }

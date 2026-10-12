@@ -107,4 +107,20 @@ public sealed class ValuesTests
         Assert.IsType<InvalidValueError>(Approver.Create(null).Error);
         Assert.IsType<InvalidValueError>(Approver.Create(" \n ").Error);
     }
+
+    // Whatever name an approval writes is read back as the name it wrote, so that no approval is lost to its own
+    // name; and what is stored is taken only as an approval wrote it.
+    [Theory]
+    [InlineData("dashboard")]
+    [InlineData("  dashboard ")]
+    [InlineData("a\u001bb")]
+    [InlineData("a\ud83d\ude00b")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b")]
+    public void A_name_an_approval_writes_is_read_back_as_it_was_written(string name)
+    {
+        var written = Approver.Create(name).Value;
+
+        Assert.Equal(written, Approver.Stored(written.Value).Value);
+        Assert.Equal(written.Value == name, Approver.Stored(name).HasValue);
+    }
 }

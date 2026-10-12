@@ -42,7 +42,7 @@ internal sealed class FakeBaselineRepository : IBaselineRepository
                     var before = Sets.Where(row => row.Set == (int)set.Set).Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
                     Sets.RemoveAll(row => row.Set == (int)set.Set);
                     Members.RemoveAll(row => row.SetId is { } id && before.Contains(id));
-                    Sets.Add(new StoredSet(set.Id.ToString(), (int)set.Set, set.At, set.By.Value, set.On.TryGetValue(out var on) ? on.ToString() : null));
+                    Sets.Add(new StoredSet(set.Id.ToString(), (int)set.Set, set.At, set.By.Value, set.On.HasValue, set.On.TryGetValue(out var on) ? on.ToString() : null));
                     Members.AddRange(set.Members.Select(member =>
                         new StoredMember(member.Id.ToString(), set.Id.ToString(), member.Member.Identity.Value, member.Member.Fingerprint.Value)));
                     Writes++;

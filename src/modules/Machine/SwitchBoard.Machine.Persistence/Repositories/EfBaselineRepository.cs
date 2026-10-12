@@ -22,6 +22,9 @@ internal sealed class StoredSetRow
 
     public string? By { get; set; }
 
+    /// <summary>Whether a version is there at all, whatever it is.</summary>
+    public bool OnHeld { get; set; }
+
     public string? On { get; set; }
 }
 
@@ -48,19 +51,21 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
     /// <summary>The most rows of approved members that are read: every set full, and no more.</summary>
     internal static readonly int MostMemberRows = TamperingConsts.MostMembers * Enum.GetValues<WatchedSet>().Length;
 
-    // SECURITY INVARIANT: the rows are read as input. Whoever can write the file can put anything in a column,
-    // and a number too large, a fraction, a text too long, or bytes must neither make the baseline impossible to
-    // read, and so impossible to approve again, nor be converted into a value it does not say. So the store is
-    // asked for each value only where it is of the kind and the size the table says, and answers with nothing
-    // everywhere else; what comes back is bounded by its count as well, one row past the most there can be, so
-    // that a store holding more is known to. The model then takes as approved only what it understands whole.
-    // The tables refuse such values too; this is for rows written around their checks.
+    // SECURITY INVARIANT: the rows are read as input. Whoever can write the file can put anything in a column, and a
+    // number too large, a fraction, a text too long, or bytes must neither make the baseline impossible to read, and
+    // so impossible to approve again, nor be converted into a value it does not say. So the store is asked for each
+    // value only where it is of the kind and the size the table says, and answers with nothing everywhere else. Where
+    // a column may hold nothing, whether it holds anything is asked apart, so that what is there and of another kind
+    // is never taken for nothing. What comes back is bounded by its count as well, one row past the most there can be,
+    // so that a store holding more is known to. The model then takes as approved only what it understands whole. The
+    // tables refuse such values too; this is for rows written around their checks.
     private static readonly string ReadSets =
         "SELECT "
         + $"{Checked(BaselineTables.IsId(BaselineTables.Id), BaselineTables.Id, nameof(StoredSetRow.Id))}, "
         + $"{Checked(BaselineTables.IsSet(BaselineTables.WatchedSet), BaselineTables.WatchedSet, nameof(StoredSetRow.Set))}, "
         + $"{Checked(BaselineTables.IsInstant(BaselineTables.ApprovedAt), BaselineTables.ApprovedAt, nameof(StoredSetRow.At))}, "
         + $"{Checked(BaselineTables.Bounded(BaselineTables.ApprovedBy, TamperingConsts.MaxApproverLength), BaselineTables.ApprovedBy, nameof(StoredSetRow.By))}, "
+        + $"{BaselineTables.ApprovedOn} IS NOT NULL AS \"{nameof(StoredSetRow.OnHeld)}\", "
         + $"{Checked(BaselineTables.Bounded(BaselineTables.ApprovedOn, BaselineTables.MaxVersionLength), BaselineTables.ApprovedOn, nameof(StoredSetRow.On))} "
         + string.Create(CultureInfo.InvariantCulture, $"FROM {BaselineTables.Sets} LIMIT {MostSetRows + 1}");
 
@@ -127,7 +132,7 @@ internal sealed class EfBaselineRepository(MachineDbContext dbContext) : IBaseli
         }
 
         return MachineBaseline.Stored(
-            [.. sets.Select(row => new StoredSet(row.Id, row.Set, row.At is { } at ? DateTimeOffset.FromUnixTimeMilliseconds(at) : null, row.By, row.On))],
+            [.. sets.Select(row => new StoredSet(row.Id, row.Set, row.At is { } at ? DateTimeOffset.FromUnixTimeMilliseconds(at) : null, row.By, row.OnHeld, row.On))],
             [.. members.Select(row => new StoredMember(row.Id, row.SetId, row.Identity, row.Fingerprint))]);
     }
 

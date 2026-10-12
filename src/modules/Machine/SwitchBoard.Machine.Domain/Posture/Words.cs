@@ -20,6 +20,7 @@ internal static class Words
             }
         }).Trim();
 
-        return cleaned.Length <= most ? cleaned : cleaned[..most];
+        // What is cut is trimmed again, so that what is cleaned once is cleaned: cleaning it again changes nothing.
+        return cleaned.Length <= most ? cleaned : cleaned[..most].TrimEnd();
     }
 }

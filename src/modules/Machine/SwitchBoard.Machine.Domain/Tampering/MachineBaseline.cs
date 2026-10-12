@@ -13,6 +13,8 @@ namespace SwitchBoard.Machine.Domain.Tampering;
 /// </summary>
 public sealed class MachineBaseline : AggregateRoot<MachineBaselineId>
 {
+    private const string IdentityFormat = "D";
+
     private readonly Dictionary<WatchedSet, ApprovedSet> _sets;
 
     private MachineBaseline(Dictionary<WatchedSet, ApprovedSet> sets, int notUnderstood)
@@ -199,45 +201,66 @@ public sealed class MachineBaseline : AggregateRoot<MachineBaselineId>
 
     private static Maybe<ApprovedSet> SetOf(StoredSet stored, List<StoredMember> held)
     {
-        if (!Guid.TryParseExact(stored.Id, "D", out var id)
+        if (!IsMadeHere(stored.Id, out var id)
             || stored.Set is not { } number
             || number is < int.MinValue or > int.MaxValue
             || !Enum.IsDefined((WatchedSet)number)
             || stored.At is not { } at
-            || !Approver.Create(stored.By).TryGetValue(out var by)
+            || !Approver.Stored(stored.By).TryGetValue(out var by)
+            || !TryVersionOf(stored, out var on)
             || held.Count > TamperingConsts.MostMembers)
         {
             return Maybe<ApprovedSet>.None;
         }
 
-        // A version that is not one was not told, and a change is then never said to have come with an update.
-        var on = stored.On is not null && MacOSVersion.Create(stored.On).TryGetValue(out var version) ? Maybe.From(version) : Maybe<MacOSVersion>.None;
-
+        // Rows under one identity cannot be told apart, so none of them is taken, whatever else is wrong with
+        // any: one that is not understood never leaves the other standing as the member that was approved.
         var understood = new List<ApprovedMember>(held.Count);
-        foreach (var row in held)
+        foreach (var rows in held.GroupBy(row => row.Identity, StringComparer.Ordinal))
         {
-            if (MemberOf(row).TryGetValue(out var member))
+            if (rows.Count() == 1 && MemberOf(rows.Single()).TryGetValue(out var member))
             {
                 understood.Add(member);
             }
         }
 
-        var once = understood
-            .GroupBy(member => member.Member.Identity.Value, StringComparer.Ordinal)
-            .Where(group => group.Count() == 1)
-            .Select(group => group.Single())
-            .OrderBy(member => member.Member.Identity)
-            .ToList();
+        return new ApprovedSet(new ApprovedSetId(id), (WatchedSet)number, at, by, on, [.. understood.OrderBy(member => member.Member.Identity)]);
+    }
 
-        return new ApprovedSet(new ApprovedSetId(id), (WatchedSet)number, at, by, on, once);
+    // A version that was not told is held as none. One that is there is a version, or the set is not understood:
+    // what cannot be read is never taken for what was not told.
+    private static bool TryVersionOf(StoredSet stored, out Maybe<MacOSVersion> on)
+    {
+        on = Maybe<MacOSVersion>.None;
+        if (!stored.OnHeld)
+        {
+            return stored.On is null;
+        }
+
+        if (!MacOSVersion.Create(stored.On).TryGetValue(out var version))
+        {
+            return false;
+        }
+
+        on = version;
+        return true;
     }
 
     private static Maybe<ApprovedMember> MemberOf(StoredMember row) =>
-        Guid.TryParseExact(row.Id, "D", out var id)
+        IsMadeHere(row.Id, out var id)
         && MemberIdentity.Create(row.Identity).TryGetValue(out var identity)
         && Fingerprint.Create(row.Fingerprint).TryGetValue(out var fingerprint)
             ? new ApprovedMember(new ApprovedMemberId(id), new Member(identity, fingerprint))
             : Maybe<ApprovedMember>.None;
+
+    // An identity in the store is one the model made, written as it writes one, or it is not understood: a UUID of
+    // version 7 and of the standard's variant, in lowercase hexadecimal with its hyphens. A UUID of another
+    // version, or the same one written another way, is something the model never wrote.
+    private static bool IsMadeHere(string? text, out Guid id) =>
+        Guid.TryParseExact(text, IdentityFormat, out id)
+        && id.Version == 7
+        && (id.Variant & 0b1100) == 0b1000
+        && string.Equals(id.ToString(IdentityFormat), text, StringComparison.Ordinal);
 
     // When a set was approved is kept to the millisecond and no finer, which is what a store keeps: whoever
     // approves is then answered with exactly what the next reading says.

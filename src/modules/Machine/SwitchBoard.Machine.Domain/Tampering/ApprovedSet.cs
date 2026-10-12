@@ -46,8 +46,12 @@ public sealed record ApprovedMember(ApprovedMemberId Id, Member Member)
     public override string ToString() => $"an approved member, {Id}";
 }
 
-/// <summary>An approved set as the store holds it, taken as it is: each value is whatever is there, or nothing where what is there is of another kind.</summary>
-public sealed record StoredSet(string? Id, long? Set, DateTimeOffset? At, string? By, string? On);
+/// <summary>
+/// An approved set as the store holds it, taken as it is: each value is whatever is there, or nothing where what
+/// is there is of another kind. Whether a version is there at all is held apart from what it is, so that a
+/// version that cannot be read is never taken for one that was not told.
+/// </summary>
+public sealed record StoredSet(string? Id, long? Set, DateTimeOffset? At, string? By, bool OnHeld, string? On);
 
 /// <summary>An approved member as the store holds it, taken as it is, with the identity of the approval of the set it belongs to.</summary>
 public sealed record StoredMember(string? Id, string? SetId, string? Identity, string? Fingerprint);

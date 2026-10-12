@@ -271,10 +271,17 @@ public sealed class MachineBaselineStoreTests
     [InlineData("UPDATE machine_baseline_set SET approved_by = ''", SetState.NotApproved)]
     [InlineData("UPDATE machine_baseline_set SET watched_set = 99", SetState.NotApproved)]
     [InlineData("PRAGMA foreign_keys = OFF; UPDATE machine_baseline_set SET id = 'not-a-uuid-0000-0000-0000-000000000000'", SetState.NotApproved)]
+    [InlineData("UPDATE machine_baseline_set SET approved_on = CAST(approved_on AS BLOB)", SetState.NotApproved)]
+    [InlineData("UPDATE machine_baseline_set SET approved_on = 'twenty-seven'", SetState.NotApproved)]
+    [InlineData("UPDATE machine_baseline_set SET approved_by = ' ' || approved_by", SetState.NotApproved)]
+    [InlineData("PRAGMA foreign_keys = OFF; UPDATE machine_baseline_set SET id = upper(id); UPDATE machine_baseline_member SET set_id = upper(set_id)", SetState.NotApproved)]
+    [InlineData("PRAGMA foreign_keys = OFF; UPDATE machine_baseline_set SET id = substr(id, 1, 14) || '4' || substr(id, 16); UPDATE machine_baseline_member SET set_id = substr(set_id, 1, 14) || '4' || substr(set_id, 16)", SetState.NotApproved)]
     [InlineData("UPDATE machine_baseline_member SET fingerprint = upper(fingerprint)", SetState.Changed)]
     [InlineData("UPDATE machine_baseline_member SET identity = identity || char(8238)", SetState.Changed)]
     [InlineData("UPDATE machine_baseline_member SET id = substr('not-a-uuid-' || identity, 1, 36)", SetState.Changed)]
     [InlineData("UPDATE machine_baseline_member SET id = CAST(id AS BLOB)", SetState.Changed)]
+    [InlineData("UPDATE machine_baseline_member SET id = upper(id)", SetState.Changed)]
+    [InlineData("UPDATE machine_baseline_member SET id = '00000000-0000-0000-0000-000000000000' WHERE rowid = (SELECT min(rowid) FROM machine_baseline_member)", SetState.Changed)]
     [InlineData("PRAGMA foreign_keys = OFF; UPDATE machine_baseline_member SET set_id = '01900000-0000-7000-8000-000000000099'", SetState.Changed)]
     public async Task A_row_written_around_the_checks_is_not_taken_as_approved(string sql, SetState stands)
     {

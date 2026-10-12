@@ -237,7 +237,7 @@ public sealed class MachineBaselineTests
     // Each set's approval has an identity of its own, as the store keys it, and a member names the one it is of.
     private static string ApprovalOf(WatchedSet set) => $"01900000-0000-7000-8000-{(int)set:D12}";
 
-    private static StoredSet StoredSetOf(WatchedSet set, string? on = "27.0.1") => new(ApprovalOf(set), (int)set, At, "test-operator", on);
+    private static StoredSet StoredSetOf(WatchedSet set, string? on = "27.0.1") => new(ApprovalOf(set), (int)set, At, "test-operator", on is not null, on);
 
     private static StoredMember StoredMemberOf(WatchedSet set, Member member) =>
         new(Guid.CreateVersion7(At).ToString("D"), ApprovalOf(set), member.Identity.Value, member.Fingerprint.Value);
@@ -262,15 +262,47 @@ public sealed class MachineBaselineTests
     // approved, and its members with it: it then stands not approved, and never as approved.
     public static TheoryData<StoredSet> SetsNotUnderstood => new()
     {
-        new StoredSet(LaunchItemsApproval, null, At, "test-operator", null),
-        new StoredSet(LaunchItemsApproval, 99, At, "test-operator", null),
-        new StoredSet(LaunchItemsApproval, -1, At, "test-operator", null),
-        new StoredSet(LaunchItemsApproval, (long)int.MaxValue + 1 + (int)WatchedSet.LaunchItems, At, "test-operator", null),
-        new StoredSet(LaunchItemsApproval, (int)WatchedSet.LaunchItems, null, "test-operator", null),
-        new StoredSet(LaunchItemsApproval, (int)WatchedSet.LaunchItems, At, null, null),
-        new StoredSet(LaunchItemsApproval, (int)WatchedSet.LaunchItems, At, " \u0007 ", null),
-        new StoredSet("not the identity of anything at all", (int)WatchedSet.LaunchItems, At, "test-operator", null),
+        new StoredSet(LaunchItemsApproval, null, At, "test-operator", false, null),
+        new StoredSet(LaunchItemsApproval, 99, At, "test-operator", false, null),
+        new StoredSet(LaunchItemsApproval, -1, At, "test-operator", false, null),
+        new StoredSet(LaunchItemsApproval, (long)int.MaxValue + 1 + (int)WatchedSet.LaunchItems, At, "test-operator", false, null),
+        new StoredSet(LaunchItemsApproval, (int)WatchedSet.LaunchItems, null, "test-operator", false, null),
+        new StoredSet(LaunchItemsApproval, (int)WatchedSet.LaunchItems, At, null, false, null),
+        new StoredSet(LaunchItemsApproval, (int)WatchedSet.LaunchItems, At, " \u0007 ", false, null),
+        new StoredSet("not the identity of anything at all", (int)WatchedSet.LaunchItems, At, "test-operator", false, null),
+
+        // A name is held as an approval writes it, or it is not understood: never cleaned, trimmed, or cut.
+        new StoredSet(LaunchItemsApproval, (int)WatchedSet.LaunchItems, At, " test-operator", false, null),
+        new StoredSet(LaunchItemsApproval, (int)WatchedSet.LaunchItems, At, "test\u0007operator", false, null),
+        new StoredSet(LaunchItemsApproval, (int)WatchedSet.LaunchItems, At, new string('a', TamperingConsts.MaxApproverLength + 1), false, null),
+
+        // A version held is a version, and one that is there and cannot be read is not the same as none.
+        new StoredSet(LaunchItemsApproval, (int)WatchedSet.LaunchItems, At, "test-operator", true, "twenty-seven"),
+        new StoredSet(LaunchItemsApproval, (int)WatchedSet.LaunchItems, At, "test-operator", true, null),
+        new StoredSet(LaunchItemsApproval, (int)WatchedSet.LaunchItems, At, "test-operator", false, "27.0.1"),
+
+        // An identity is in the form the model makes one, and of its version, or it is not one.
+        new StoredSet(Guid.Empty.ToString("D"), (int)WatchedSet.LaunchItems, At, "test-operator", false, null),
+        new StoredSet(Guid.NewGuid().ToString("D"), (int)WatchedSet.LaunchItems, At, "test-operator", false, null),
+        new StoredSet(MadeAt(At).ToUpperInvariant(), (int)WatchedSet.LaunchItems, At, "test-operator", false, null),
+        new StoredSet($"{{{MadeAt(At)}}}", (int)WatchedSet.LaunchItems, At, "test-operator", false, null),
+        new StoredSet(WithVariant(MadeAt(At), 'c'), (int)WatchedSet.LaunchItems, At, "test-operator", false, null),
     };
+
+    // An identity as the model makes one, in lowercase hexadecimal; none of them is made of digits alone.
+    private static string MadeAt(DateTimeOffset at)
+    {
+        while (true)
+        {
+            var made = Guid.CreateVersion7(at).ToString("D");
+            if (made.Any(char.IsAsciiLetterLower))
+            {
+                return made;
+            }
+        }
+    }
+
+    private static string WithVariant(string id, char variant) => $"{id[..19]}{variant}{id[20..]}";
 
     [Theory]
     [MemberData(nameof(SetsNotUnderstood))]
@@ -295,9 +327,9 @@ public sealed class MachineBaselineTests
     }
 
     [Fact]
-    public void A_version_that_is_no_version_was_not_told_and_the_set_is_approved_all_the_same()
+    public void A_set_that_holds_no_version_was_approved_where_the_version_could_not_be_told()
     {
-        var stored = MachineBaseline.Stored([StoredSetOf(WatchedSet.LaunchItems, on: "twenty-seven")], []);
+        var stored = MachineBaseline.Stored([StoredSetOf(WatchedSet.LaunchItems, on: null)], []);
 
         Assert.False(Assert.Single(stored.Sets).On.HasValue);
         Assert.Equal(0, stored.NotUnderstood);
@@ -313,6 +345,10 @@ public sealed class MachineBaselineTests
         new StoredMember(Guid.CreateVersion7(At).ToString("D"), LaunchItemsApproval, "a\u202e", MadeUp.Member("a").Fingerprint.Value),
         new StoredMember(Guid.CreateVersion7(At).ToString("D"), LaunchItemsApproval, "a", null),
         new StoredMember(Guid.CreateVersion7(At).ToString("D"), LaunchItemsApproval, "a", MadeUp.Member("a").Fingerprint.Value.ToUpperInvariant()),
+        new StoredMember(Guid.Empty.ToString("D"), LaunchItemsApproval, "a", MadeUp.Member("a").Fingerprint.Value),
+        new StoredMember(Guid.NewGuid().ToString("D"), LaunchItemsApproval, "a", MadeUp.Member("a").Fingerprint.Value),
+        new StoredMember(MadeAt(At).ToUpperInvariant(), LaunchItemsApproval, "a", MadeUp.Member("a").Fingerprint.Value),
+        new StoredMember(WithVariant(MadeAt(At), '0'), LaunchItemsApproval, "a", MadeUp.Member("a").Fingerprint.Value),
     };
 
     [Theory]
@@ -341,6 +377,27 @@ public sealed class MachineBaselineTests
 
         Assert.Equal(["b"], Assert.Single(stored.Sets).Members.Select(member => member.Member.Identity.Value));
         Assert.Equal(2, stored.NotUnderstood);
+    }
+
+    // SECURITY INVARIANT: every row that shares an identity with another is not approved, whatever else is wrong
+    // with either. One of them not understood does not make the other the member that was approved.
+    [Theory]
+    [InlineData("not a fingerprint")]
+    [InlineData(null)]
+    public void A_stored_member_that_shares_its_identity_with_a_row_not_understood_is_not_approved(string? fingerprint)
+    {
+        var stored = MachineBaseline.Stored(
+            [StoredSetOf(WatchedSet.LaunchItems)],
+            [
+                StoredMemberOf(WatchedSet.LaunchItems, MadeUp.Member("a")),
+                StoredMemberOf(WatchedSet.LaunchItems, MadeUp.Member("a")) with { Fingerprint = fingerprint },
+                StoredMemberOf(WatchedSet.LaunchItems, MadeUp.Member("b")),
+            ]);
+
+        Assert.Equal(["b"], Assert.Single(stored.Sets).Members.Select(member => member.Member.Identity.Value));
+        Assert.Equal(2, stored.NotUnderstood);
+        var comparison = Compared(stored, Of(Read(WatchedSet.LaunchItems, MadeUp.Member("a"), MadeUp.Member("b"))), WatchedSet.LaunchItems);
+        Assert.Equal((SetState.Changed, MemberChangeKind.Added, "a"), (comparison.State, Assert.Single(comparison.Changes).Kind, comparison.Changes[0].Identity.Value));
     }
 
     [Fact]

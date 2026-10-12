@@ -182,21 +182,5 @@ public sealed record Reading
         ? $"Read on macOS {version}, which its source was not verified on: it was verified on {verifiedOn}."
         : $"Read on a macOS whose version could not be told. Its source was verified on {verifiedOn}, and not on this.";
 
-    // What a source says in words is written by SwitchBoard, with now and then a number this Mac gave. It is
-    // still bounded and cleaned here, so that no reading can carry a line break or a control character to a
-    // terminal or a page, whoever wrote the source.
-    private static string Words(string text, int most)
-    {
-        ArgumentNullException.ThrowIfNull(text);
-
-        var cleaned = string.Create(text.Length, text, static (span, original) =>
-        {
-            for (var index = 0; index < span.Length; index++)
-            {
-                span[index] = char.IsControl(original[index]) || char.IsSurrogate(original[index]) ? ' ' : original[index];
-            }
-        }).Trim();
-
-        return cleaned.Length <= most ? cleaned : cleaned[..most];
-    }
+    private static string Words(string text, int most) => Posture.Words.Clean(text, most);
 }

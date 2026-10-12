@@ -67,9 +67,14 @@ and its entry here goes.
 - **The Machine module beyond posture**: a watch for tampering against a baseline the owner approves, whether
   macOS and its malware data are current, and which programs on this Mac listen. The design is
   `local/design/machine.md`. Its first part, posture, is built: the module's projects, its reader of property
-  lists, `GET /v1/machine/posture`, and `switchboard machine posture show`. Everything else is not built: there
-  is no baseline, nothing is compared, and nothing is fetched. These rules bind any work on it from the first
-  line, and posture already keeps them:
+  lists, `GET /v1/machine/posture`, and `switchboard machine posture show`. Of the watch for tampering, the
+  model, the store of the baseline, the record that reads the watched sets, and the two messages are built;
+  no source reads a set yet, so every set is not read, and nothing hosts the reading on its clock. Still to
+  come: a source for each set, the file sets first; `GET /v1/machine/tampering` and
+  `PUT /v1/machine/tampering/baseline`, both needing `Administer`, the inventory being knowledge about this
+  Mac of the same kind as which program talked to where; `switchboard machine tampering show` and `approve`;
+  and the daemon hosting the reading. Nothing is compared against a feed, and nothing is fetched. These rules
+  bind any work on it from the first line, and posture and the watch for tampering already keep them:
   - It only reads. Nothing on this Mac is ever put right by it: not a launch item removed, not a certificate
     untrusted, not a setting changed.
   - A source that cannot be read is "not read", never on and never off. Each source says which versions of

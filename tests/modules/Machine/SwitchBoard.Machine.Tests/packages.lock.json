@@ -442,6 +442,8 @@
           "SwitchBoard.Machine.Contracts": "[1.0.0, )",
           "SwitchBoard.Machine.Domain": "[1.0.0, )",
           "SwitchBoard.Machine.Internal": "[1.0.0, )",
+          "SwitchBoard.Platform.Abstractions": "[1.0.0, )",
+          "SwitchBoard.Platform.Contracts": "[1.0.0, )",
           "WolverineFx": "[6.48.3, )"
         }
       },
@@ -464,6 +466,14 @@
           "SwitchBoard.Kernel": "[1.0.0, )",
           "SwitchBoard.Machine.Contracts": "[1.0.0, )",
           "SwitchBoard.Machine.Domain": "[1.0.0, )"
+        }
+      },
+      "switchboard.platform.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Platform.Contracts": "[1.0.0, )",
+          "WolverineFx": "[6.48.3, )"
         }
       },
       "switchboard.platform.contracts": {

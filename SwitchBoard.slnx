@@ -31,6 +31,7 @@
     <Project Path="src/modules/Machine/SwitchBoard.Machine.Internal/SwitchBoard.Machine.Internal.csproj" />
     <Project Path="src/modules/Machine/SwitchBoard.Machine.Domain/SwitchBoard.Machine.Domain.csproj" />
     <Project Path="src/modules/Machine/SwitchBoard.Machine.Application/SwitchBoard.Machine.Application.csproj" />
+    <Project Path="src/modules/Machine/SwitchBoard.Machine.Persistence/SwitchBoard.Machine.Persistence.csproj" />
     <Project Path="src/modules/Machine/SwitchBoard.Machine.MacOS/SwitchBoard.Machine.MacOS.csproj" />
   </Folder>
   <Folder Name="/src/composition/">

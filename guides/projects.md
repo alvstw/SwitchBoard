@@ -62,17 +62,26 @@ Read this when you need to know what a project, a tool, or a directory is for, o
   that relays the engine's protocol, and the only one that references a reverse proxy. The daemon is the one
   program allowed to reference it.
 - `src/modules/Machine/SwitchBoard.Machine.Contracts`: the machine module's values: its messages and what they
-  answer, and the words of posture: the protections, what a reading says, how it stands, and why one was not
-  read. No package at all.
+  answer, the words of posture: the protections, what a reading says, how it stands, and why one was not
+  read, and the words of the watch for tampering: the watched sets, how a set stands against the baseline,
+  and how a member changed. No package at all.
 - `src/modules/Machine/SwitchBoard.Machine.Abstractions`: the machine module's ports for programs:
-  `IPostureReader`, which the daemon hosts. References nothing.
+  `IPostureReader`, which the daemon hosts, and `IInventoryReader`, which reads the watched sets on the same
+  clock. References nothing.
 - `src/modules/Machine/SwitchBoard.Machine.Domain`: private. This Mac's posture as a pure model: a protection
   and which way its switch means, a reading of it, posture as every protection's latest reading, and the
-  versions of macOS a source was verified on.
+  versions of macOS a source was verified on. And the watch for tampering: a member of a watched set, a
+  reading of a set, the inventory of every set and its digest, and the baseline, the one aggregate, which
+  approves and holds what it approved against what was read.
 - `src/modules/Machine/SwitchBoard.Machine.Internal`: private. The port every source of posture implements, the
-  port that says which macOS is running, and where posture is kept.
-- `src/modules/Machine/SwitchBoard.Machine.Application`: private. The module's handlers, what keeps posture in
-  memory and asks the sources against a deadline, the loop that reads it again, and `MachineModule`.
+  port that says which macOS is running, and where posture is kept; the port every source of a watched set
+  implements, where the inventory is kept, and where the baseline is stored.
+- `src/modules/Machine/SwitchBoard.Machine.Application`: private. The module's handlers, what keeps posture and
+  the inventory in memory and asks their sources against a deadline, the loops that read them again, and
+  `MachineModule`.
+- `src/modules/Machine/SwitchBoard.Machine.Persistence`: private. The module's own tables in the one database,
+  the baseline's: an EF Core context of its own, its mappings, its repository, and its migrations, recorded in
+  a history table of its own. The platform says where the database is and when it is brought up to date.
 - `src/modules/Machine/SwitchBoard.Machine.MacOS`: private. The adapter to this Mac itself, and the only code of
   the module that asks macOS anything: one source for each thing read, the calls into the system's libraries,
   the reading of a file as input, and the module's own reader of property lists. It starts no program, opens

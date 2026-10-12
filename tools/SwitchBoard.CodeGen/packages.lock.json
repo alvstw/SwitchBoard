@@ -429,6 +429,7 @@
           "SwitchBoard.Machine.Domain": "[1.0.0, )",
           "SwitchBoard.Machine.Internal": "[1.0.0, )",
           "SwitchBoard.Machine.MacOS": "[1.0.0, )",
+          "SwitchBoard.Machine.Persistence": "[1.0.0, )",
           "SwitchBoard.Network.Application": "[1.0.0, )",
           "SwitchBoard.Network.Contracts": "[1.0.0, )",
           "SwitchBoard.Network.Domain": "[1.0.0, )",
@@ -462,6 +463,8 @@
           "SwitchBoard.Machine.Contracts": "[1.0.0, )",
           "SwitchBoard.Machine.Domain": "[1.0.0, )",
           "SwitchBoard.Machine.Internal": "[1.0.0, )",
+          "SwitchBoard.Platform.Abstractions": "[1.0.0, )",
+          "SwitchBoard.Platform.Contracts": "[1.0.0, )",
           "WolverineFx": "[6.48.3, )"
         }
       },
@@ -494,6 +497,17 @@
           "SwitchBoard.Machine.Contracts": "[1.0.0, )",
           "SwitchBoard.Machine.Domain": "[1.0.0, )",
           "SwitchBoard.Machine.Internal": "[1.0.0, )"
+        }
+      },
+      "switchboard.machine.persistence": {
+        "type": "Project",
+        "dependencies": {
+          "Microsoft.EntityFrameworkCore.Sqlite": "[10.0.12, )",
+          "SwitchBoard.Kernel": "[1.0.0, )",
+          "SwitchBoard.Machine.Contracts": "[1.0.0, )",
+          "SwitchBoard.Machine.Domain": "[1.0.0, )",
+          "SwitchBoard.Machine.Internal": "[1.0.0, )",
+          "SwitchBoard.Platform.Abstractions": "[1.0.0, )"
         }
       },
       "switchboard.network.abstractions": {

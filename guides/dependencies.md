@@ -32,12 +32,13 @@ row here differ, in either direction.
 | `SwitchBoard.Network.Mihomo` | `Kernel`, `Network.Contracts`, `Network.Domain`, `Network.Internal` | `Microsoft.Extensions.Http`, `Microsoft.Extensions.Options.ConfigurationExtensions` |
 | `SwitchBoard.Network.Mihomo.WebUi` | `Kernel`, `Network.Contracts`, `Network.Domain`, `Network.Internal`, `Network.Mihomo` | `Yarp.ReverseProxy` |
 | `SwitchBoard.Machine.Abstractions` | none | none |
-| `SwitchBoard.Machine.Application` | `Kernel`, `Machine.Abstractions`, `Machine.Contracts`, `Machine.Domain`, `Machine.Internal` | `WolverineFx` |
+| `SwitchBoard.Machine.Application` | `Kernel`, `Machine.Abstractions`, `Machine.Contracts`, `Machine.Domain`, `Machine.Internal`, `Platform.Abstractions`, `Platform.Contracts` | `WolverineFx` |
 | `SwitchBoard.Machine.Contracts` | `Platform.Contracts` | none |
 | `SwitchBoard.Machine.Domain` | `Kernel`, `Machine.Contracts` | none |
 | `SwitchBoard.Machine.Internal` | `Kernel`, `Machine.Contracts`, `Machine.Domain` | none |
+| `SwitchBoard.Machine.Persistence` | `Kernel`, `Machine.Contracts`, `Machine.Domain`, `Machine.Internal`, `Platform.Abstractions` | `Microsoft.EntityFrameworkCore.Design`, `Microsoft.EntityFrameworkCore.Sqlite` |
 | `SwitchBoard.Machine.MacOS` | `Kernel`, `Machine.Contracts`, `Machine.Domain`, `Machine.Internal` | `Microsoft.Extensions.Options.ConfigurationExtensions` |
-| `SwitchBoard.Composition` | `Kernel`, `Machine.Application`, `Machine.Contracts`, `Machine.Domain`, `Machine.Internal`, `Machine.MacOS`, `Network.Application`, `Network.Contracts`, `Network.Domain`, `Network.Internal`, `Network.MacOS`, `Network.Mihomo`, `Network.Persistence`, `Platform.Abstractions`, `Platform.Application`, `Platform.Contracts`, `Platform.Domain`, `Platform.Internal`, `Platform.Persistence` | `WolverineFx` |
+| `SwitchBoard.Composition` | `Kernel`, `Machine.Application`, `Machine.Contracts`, `Machine.Domain`, `Machine.Internal`, `Machine.MacOS`, `Machine.Persistence`, `Network.Application`, `Network.Contracts`, `Network.Domain`, `Network.Internal`, `Network.MacOS`, `Network.Mihomo`, `Network.Persistence`, `Platform.Abstractions`, `Platform.Application`, `Platform.Contracts`, `Platform.Domain`, `Platform.Internal`, `Platform.Persistence` | `WolverineFx` |
 | `SwitchBoard.Cli` | `Composition`, `Kernel`, `Machine.Contracts`, `Network.Contracts`, `Output`, `Platform.Abstractions`, `Platform.Contracts`, `Transport` | `Microsoft.Extensions.Hosting`, `Spectre.Console`, `System.CommandLine` |
 | `SwitchBoard.Daemon` | `Composition`, `Kernel`, `Machine.Abstractions`, `Machine.Contracts`, `Network.Abstractions`, `Network.Contracts`, `Network.Mihomo.WebUi`, `Platform.Abstractions`, `Platform.Contracts`, `Transport` | `FastEndpoints`, `FastEndpoints.OpenApi`, `Scalar.AspNetCore`, `Serilog.AspNetCore` |
 | `SwitchBoard.WebGateway` | `Transport` | `Yarp.ReverseProxy` |

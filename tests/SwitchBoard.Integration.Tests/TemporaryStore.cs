@@ -48,12 +48,12 @@ internal sealed class TemporaryStore : IAsyncDisposable
 
     public string DatabasePath => Path.Combine(DataDirectory, SwitchBoardStorage.DatabaseFileName);
 
-    public static async Task<TemporaryStore> CreateAsync(bool migrate = true)
+    public static async Task<TemporaryStore> CreateAsync(bool migrate = true, Action<IServiceCollection>? services = null)
     {
         var parent = Directory.CreateTempSubdirectory("switchboard-integration-tests-").FullName;
 
         // A child that does not exist yet, so the store has to create and protect it itself.
-        var store = await OpenAsync(Path.Combine(parent, "data"));
+        var store = await OpenAsync(Path.Combine(parent, "data"), services);
         if (migrate)
         {
             await store.MigrateAsync();
@@ -62,8 +62,11 @@ internal sealed class TemporaryStore : IAsyncDisposable
         return store;
     }
 
-    /// <summary>Starts a second, independent composition over an existing data directory.</summary>
-    public static async Task<TemporaryStore> OpenAsync(string dataDirectory)
+    /// <summary>
+    /// Starts a second, independent composition over an existing data directory. What a test adds to it, such as
+    /// a stand-in for a source of this Mac's own, is added last, over what the composition registered.
+    /// </summary>
+    public static async Task<TemporaryStore> OpenAsync(string dataDirectory, Action<IServiceCollection>? services = null)
     {
         var engine = new StubEngine();
         var routes = new StubRoutes();
@@ -76,6 +79,7 @@ internal sealed class TemporaryStore : IAsyncDisposable
         builder.Services.AddSingleton<IMachineAddresses>(engine);
         builder.Services.RemoveAll<IRouteSource>();
         builder.Services.AddSingleton<IRouteSource>(routes);
+        services?.Invoke(builder.Services);
 
         var host = builder.Build();
         await host.StartAsync();

@@ -228,7 +228,7 @@ it prints the command, which each person who opens the dashboard runs as themsel
 | `/Library/LaunchDaemons/local.switchboard.engine.plist` | `root:wheel` | `644` | Starts the engine at boot, as root |
 | `/Library/LaunchDaemons/local.switchboard.daemon.plist` | `root:wheel` | `644` | Starts the daemon at boot, as `_switchboard` |
 | `/Library/LaunchDaemons/local.switchboard.web.plist` | `root:wheel` | `644` | Starts the web gateway at boot, as `_switchboard_web` |
-| `/usr/local/bin/switchboard` | `root:wheel` | `755` | A short script that runs the token commands as `_switchboard`, through `sudo`, and the three `platform dashboard` commands as whoever typed them |
+| `/usr/local/bin/switchboard` | `root:wheel` | `755` | A short script that runs basic words, including posture, as whoever typed them without a store, and words that need the installed store as `_switchboard` through `sudo -k`, saying why before asking for a password |
 
 The job definitions are written but **not loaded**. `/Library/LaunchDaemons` and `/usr/local/bin` exist on a
 normal Mac and are left as they are; they are created only if missing.

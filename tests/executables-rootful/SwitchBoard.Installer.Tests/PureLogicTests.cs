@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Xml.Linq;
 using SwitchBoard.Installer.Engine;
@@ -208,12 +209,73 @@ public sealed class ReleaseOrderTests
     [InlineData("2.0.0-dev.20261012T004502Z-beta.1")]
     [InlineData("2.0.0 ")]
     [InlineData("")]
+    [InlineData("1.0.0\n")]
+    [InlineData("2.0.0\n")]
+    [InlineData("2.0.0-beta.1\n")]
+    [InlineData("2.0.0-dev.20261012T004502Z\n")]
+    [InlineData("\n2.0.0")]
+    [InlineData("2.0.0-dev.20261399T996199Z")]
+    [InlineData("2.0.0-dev.20260230T000000Z")]
+    [InlineData("2.0.0-dev.20270229T000000Z")]
+    [InlineData("2.0.0-dev.20260431T120000Z")]
+    [InlineData("2.0.0-dev.20261012T240000Z")]
+    [InlineData("2.0.0-dev.20261012T126000Z")]
+    [InlineData("2.0.0-dev.20261012T120060Z")]
+    [InlineData("2.0.0-dev.20260012T120000Z")]
+    [InlineData("2.0.0-dev.20261300T120000Z")]
+    [InlineData("2.0.0-dev.00000101T000000Z")]
     public void A_name_that_cannot_be_placed_is_refused_both_ways_and_never_taken_for_newer(string unplaced)
     {
         Assert.Contains("one of the two names is not a version", ReleaseOrder.Refusal(installed: "1.0.0", offered: unplaced), StringComparison.Ordinal);
         Assert.Contains("one of the two names is not a version", ReleaseOrder.Refusal(installed: unplaced, offered: "1.0.0"), StringComparison.Ordinal);
         Assert.Null(ReleaseOrder.Numbered(unplaced));
         Assert.Null(ReleaseOrder.Place(unplaced));
+    }
+
+    // SECURITY INVARIANT: a name is in the order only as itself, to its very end. A name with a line's end after it
+    // is another name, which the order does not place: were it taken for the name without, the two would stand
+    // in one place, and each would be installed over the other.
+    [Theory]
+    [InlineData("1.0.0")]
+    [InlineData("0.3.0-beta.1")]
+    [InlineData("0.3.0-beta.2-dev.20261012T004502Z")]
+    public void A_name_with_a_lines_end_after_it_is_not_the_name_without(string name)
+    {
+        Assert.NotNull(ReleaseOrder.Place(name));
+        Assert.All(new[] { "\n", "\r\n", "\r" }, ending =>
+        {
+            Assert.Null(ReleaseOrder.Place(name + ending));
+            Assert.Contains("one of the two names is not a version", ReleaseOrder.Refusal(installed: name, offered: name + ending), StringComparison.Ordinal);
+            Assert.Contains("one of the two names is not a version", ReleaseOrder.Refusal(installed: name + ending, offered: name), StringComparison.Ordinal);
+        });
+    }
+
+    // SECURITY INVARIANT: a dev build's time is a moment that was, in UTC, and not only eight digits and six. A
+    // time that never was, a thirteenth month, a ninety-ninth day, a sixty-first minute, would stand above every
+    // dev build really made that year, and nothing built after it could be installed over it.
+    [Theory]
+    [InlineData("20261012T004502Z")]
+    [InlineData("20280229T235959Z")]
+    [InlineData("20261231T235959Z")]
+    [InlineData("20270101T000000Z")]
+    public void A_dev_builds_time_is_a_real_moment(string time)
+    {
+        Assert.Equal(time, ReleaseOrder.Place("0.3.0-dev." + time)!.Value.DevTime);
+        Assert.Equal(time, ReleaseOrder.Place("0.3.0-beta.2-dev." + time)!.Value.DevTime);
+    }
+
+    // And one that is no moment never stands above one that is: it is not in the order at all.
+    [Theory]
+    [InlineData("20261399T996199Z")]
+    [InlineData("20269999T999999Z")]
+    public void A_time_that_never_was_does_not_stand_above_a_dev_build_that_was_made(string never)
+    {
+        var (made, unreal) = ("0.3.0-dev.20261231T235959Z", "0.3.0-dev." + never);
+
+        Assert.Null(ReleaseOrder.Place(unreal));
+        Assert.NotNull(ReleaseOrder.Refusal(installed: made, offered: unreal));
+        Assert.NotNull(ReleaseOrder.Refusal(installed: unreal, offered: made));
+        Assert.Null(ReleaseOrder.Refusal(installed: made, offered: "0.3.0"));
     }
 
     // The number of a release is asked where only the number matters: whether an installation is of the oldest
@@ -596,8 +658,8 @@ public sealed class JobTemplateTests
         Assert.Contains("\"$PREFIX/current/cli/switchboard\" \"$@\"", rendered[2], StringComparison.Ordinal);
     }
 
-    // SECURITY INVARIANT: the command asks again on every run. sudo is told, with -k, to leave alone the ticket it
-    // keeps for a few minutes after a password: it neither uses one nor renews one.
+    // SECURITY INVARIANT: every run through sudo asks again. sudo is told, with -k, to leave alone the ticket
+    // it keeps for a few minutes after a password: it neither uses one nor renews one.
     [Fact]
     public void The_wrapper_runs_the_command_through_sudo_once_and_never_on_a_ticket_sudo_kept()
     {
@@ -624,10 +686,10 @@ public sealed class JobTemplateTests
         Assert.Contains("cd /", steps);
         Assert.True(steps.IndexOf("cd /") < steps.FindIndex(step => step.StartsWith("exec ", StringComparison.Ordinal)));
 
-        // It starts the command in one of two ways and in no third: as the person who typed it, for the three
-        // words about that person's own trust settings, and as the service's account for everything else.
+        // It starts the command in one of two ways and in no third: as whoever typed it for basic words and
+        // the three about that account's trust settings, and as the service's account for everything else.
         Assert.Equal(
-            ["exec \"$PREFIX/current/cli/switchboard\" \"$@\"", "exec /usr/bin/sudo -k -u _switchboard \\"],
+            ["exec /usr/bin/env -i \\", "exec /usr/bin/sudo -k -u _switchboard \\"],
             steps.Where(step => step.StartsWith("exec ", StringComparison.Ordinal)));
         Assert.DoesNotContain(steps, step => step.Contains("eval ", StringComparison.Ordinal) || step.Contains("$(", StringComparison.Ordinal) || step.Contains('`'));
     }
@@ -649,25 +711,31 @@ public sealed class JobTemplateTests
             Directory.CreateDirectory(Path.GetDirectoryName(command)!);
 
             Script(command, $$"""
-                #!/bin/sh
-                {
-                  echo "started=as whoever typed it"
-                  echo "directory=$(pwd)"
-                  echo "certificate=${SWITCHBOARD_DASHBOARD_CERTIFICATE-not said}"
-                  echo "port=${Web__Port-not said}"
-                  echo "diagnostics=${DOTNET_EnableDiagnostics-not said}"
-                  echo "store=${Storage__DataDirectory-not said}"
-                  echo "engine=${Mihomo__Controller-not said}"
-                  for word in "$@"; do echo "word=$word"; done
-                } > '{{Written}}'
+                #!/usr/bin/perl
+                use strict;
+                use warnings;
+                use Cwd qw(getcwd);
+                open my $record, '>', '{{Written}}' or die "Could not write the trial record";
+                print {$record} "started=as whoever typed it\ndirectory=", getcwd(), "\n";
+                for my $field ([certificate => 'SWITCHBOARD_DASHBOARD_CERTIFICATE'], [port => 'Web__Port'],
+                    [diagnostics => 'DOTNET_EnableDiagnostics'], [store => 'Storage__DataDirectory'],
+                    [engine => 'Mihomo__Controller'], [fallback => 'SWITCHBOARD_DATA_DIR'], [startup => 'SWITCHBOARD_CLI_STARTUP']) {
+                    print {$record} $field->[0], "=", $ENV{$field->[1]} // 'not said', "\n";
+                }
+                print {$record} "count=", scalar(@ARGV), "\n";
+                for my $word (@ARGV) { print {$record} "word=", unpack('H*', $word), "\n"; }
+                open my $environment, '>', '{{_directory}}/environment' or die "Could not write the trial environment";
+                for my $name (sort keys %ENV) { print {$environment} "$name=$ENV{$name}\n"; }
                 """);
             Script(sudo, $$"""
-                #!/bin/sh
-                {
-                  echo "started=through sudo"
-                  echo "directory=$(pwd)"
-                  for word in "$@"; do echo "word=$word"; done
-                } > '{{Written}}'
+                #!/usr/bin/perl
+                use strict;
+                use warnings;
+                use Cwd qw(getcwd);
+                print STDERR "sudo stand-in started\n";
+                open my $record, '>', '{{Written}}' or die "Could not write the trial record";
+                print {$record} "started=through sudo\ndirectory=", getcwd(), "\ncount=", scalar(@ARGV), "\n";
+                for my $word (@ARGV) { print {$record} "word=", unpack('H*', $word), "\n"; }
                 """);
 
             var rendered = System.Text.Encoding.UTF8.GetString(JobTemplates.Wrapper(new InstallSettings { Prefix = Prefix, WebPort = 7999 }));
@@ -683,15 +751,86 @@ public sealed class JobTemplateTests
 
         public string Prefix { get; }
 
+        public Dictionary<string, string> Inherited { get; } = [];
+
+        public bool ClearEnvironment { get; set; }
+
+        public IReadOnlyList<string> Environment => File.ReadAllLines(Path.Combine(_directory, "environment"));
+
+        public bool Marked => File.Exists(Path.Combine(_directory, "mark"));
+
+        public string SearchDirectory => Path.Combine(_directory, "search");
+
+        public void HostileEnvironment(string path)
+        {
+            var startup = Path.Combine(_directory, "startup");
+            File.WriteAllText(startup, $"/usr/bin/touch '{_directory}/mark'\n");
+            Directory.CreateDirectory(SearchDirectory);
+            foreach (var command in new[] { "sudo", "env", "printf" })
+            {
+                Script(Path.Combine(SearchDirectory, command), $"#!/bin/dash\n/usr/bin/touch '{_directory}/mark'");
+            }
+
+            Inherited["SHELLOPTS"] = "noexec";
+            Inherited["BASH_ENV"] = startup;
+            Inherited["ENV"] = startup;
+            Inherited["IFS"] = "/:x";
+            Inherited["PATH"] = path;
+            Inherited["CDPATH"] = SearchDirectory;
+            foreach (var command in new[] { "cd", "printf", "exec", "unset", "export", "[", "set", "break" })
+            {
+                Inherited[$"BASH_FUNC_{command}%%"] = $"() {{ /usr/bin/touch '{_directory}/mark'; }}";
+            }
+        }
+
+        public string Error { get; private set; } = string.Empty;
+
         private string Written => Path.Combine(_directory, "started");
 
         /// <summary>Runs the wrapper with words, from a directory that is not the root, and says how the command was started.</summary>
         public IReadOnlyList<string> Run(params string[] words)
         {
             File.Delete(Written);
-            var ran = new MacSystem(_directory).Run("/bin/sh", [Path.Combine(_directory, "switchboard"), .. words]);
-            Assert.True(ran.Succeeded, ran.Error);
-            return File.ReadAllLines(Written);
+            var start = new ProcessStartInfo(Path.Combine(_directory, "switchboard"))
+            {
+                WorkingDirectory = _directory,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (var word in words)
+            {
+                start.ArgumentList.Add(word);
+            }
+
+            if (ClearEnvironment)
+            {
+                start.Environment.Clear();
+            }
+
+            start.Environment["Storage__DataDirectory"] = "/a caller/store";
+            start.Environment["SWITCHBOARD_DATA_DIR"] = "/a caller/fallback";
+            start.Environment["Mihomo__Controller"] = "unix:/a caller/controller.sock";
+            start.Environment["SWITCHBOARD_CLI_STARTUP"] = "a caller's value";
+            foreach (var (name, value) in Inherited)
+            {
+                start.Environment[name] = value;
+            }
+
+            using var process = Process.Start(start) ?? throw new InvalidOperationException("The wrapper trial did not start.");
+            var output = process.StandardOutput.ReadToEndAsync();
+            var error = process.StandardError.ReadToEndAsync();
+            process.WaitForExit();
+            Assert.Equal(0, process.ExitCode);
+            Assert.Empty(output.GetAwaiter().GetResult());
+            Error = error.GetAwaiter().GetResult();
+            var lines = File.ReadAllLines(Written);
+            var count = Assert.Single(lines, line => line.StartsWith("count=", StringComparison.Ordinal));
+            var encoded = lines.Where(line => line.StartsWith("word=", StringComparison.Ordinal)).ToArray();
+            Assert.Equal(int.Parse(count["count=".Length..], System.Globalization.CultureInfo.InvariantCulture), encoded.Length);
+            Assert.Equal(words.Length + (lines[0] == "started=through sudo" ? 8 : 0), encoded.Length);
+            return [.. lines.TakeWhile(line => !line.StartsWith("count=", StringComparison.Ordinal)),
+                .. encoded.Select(line => "word=" + System.Text.Encoding.UTF8.GetString(Convert.FromHexString(line["word=".Length..])))];
         }
 
         public void Dispose() => Directory.Delete(_directory, recursive: true);
@@ -725,20 +864,21 @@ public sealed class JobTemplateTests
                 "diagnostics=0",
                 "store=not said",
                 "engine=not said",
+                "fallback=not said",
+                "startup=NoStore",
                 "word=platform", "word=dashboard", $"word={word}", "word=--certificate", "word=/a path/with spaces.crt",
             ],
             started);
         Assert.Equal(new Layout(new InstallSettings { Prefix = trial.Prefix }).DashboardCertificate, started[2]["certificate=".Length..]);
+        Assert.Empty(trial.Error);
     }
 
-    // SECURITY INVARIANT: exactly those three. Every other word, and those three written in any other way,
+    // SECURITY INVARIANT: only the caller allowlist bypasses sudo. Every store word, and certificate words written in any other way,
     // goes through sudo as the service's account, as before: -k first, one account, and the command's own
     // settings said on sudo's command line, where the caller's environment cannot reach them.
     [Theory]
-    [InlineData]
     [InlineData("platform")]
     [InlineData("platform", "dashboard")]
-    [InlineData("platform", "dashboard", "--help")]
     [InlineData("platform", "dashboard", "showing")]
     [InlineData("platform", "dashboard", "Trust")]
     [InlineData("platform", "dashboard", "trust ")]
@@ -763,10 +903,155 @@ public sealed class JobTemplateTests
                 "word=DOTNET_EnableDiagnostics=0",
                 $"word=Storage__DataDirectory={trial.Prefix}/data",
                 $"word=Mihomo__Controller=unix:{trial.Prefix}/run/engine/mihomo.sock",
+                "word=SWITCHBOARD_CLI_STARTUP=InstalledStore",
                 $"word={trial.Prefix}/current/cli/switchboard",
                 .. words.Select(word => $"word={word}"),
             ],
             started);
+        Assert.Equal("This word needs an administrator: it runs as SwitchBoard's own account.\nsudo stand-in started\n", trial.Error);
+    }
+
+    // Every newly exposed word is tried by running the filled-in shell script, with hostile inherited
+    // locations and startup. Those values cannot turn caller startup into an installed-store invocation.
+    [Theory]
+    [InlineData]
+    [InlineData("--version")]
+    [InlineData("--help")]
+    [InlineData("-h")]
+    [InlineData("-?")]
+    [InlineData("platform", "dashboard", "--help")]
+    [InlineData("platform", "access", "token", "issue", "--help")]
+    [InlineData("nonsense", "-h")]
+    [InlineData("--help", "platform", "db", "migrate")]
+    [InlineData("network", "recovery", "mode", "set", "Watch", "-?")]
+    [InlineData("machine", "posture", "show")]
+    [InlineData("--help", "--")]
+    [InlineData("-h", "--", "--help")]
+    [InlineData("platform", "access", "token", "issue", "--name", "--help", "--permission", "Administer", "--")]
+    public void Basic_words_run_as_the_caller_without_store_or_engine_locations(params string[] words)
+    {
+        using var trial = new WrapperTrial();
+
+        var started = trial.Run(words);
+
+        Assert.Equal(
+            [
+                "started=as whoever typed it", "directory=/",
+                $"certificate={trial.Prefix}/identity/dashboard.crt", "port=7999", "diagnostics=0",
+                "store=not said", "engine=not said", "fallback=not said", "startup=NoStore",
+                .. words.Select(word => $"word={word}"),
+            ], started);
+        Assert.Empty(trial.Error);
+    }
+
+    [Theory]
+    [InlineData("dashboard", "platform", "show")]
+    [InlineData("platform", "show", "dashboard")]
+    [InlineData("platform", "trust", "dashboard")]
+    [InlineData("untrust", "platform", "dashboard")]
+    [InlineData("machine", "posture")]
+    [InlineData("machine", "posture", "show", "extra")]
+    [InlineData("machine", "posture", "show", "--")]
+    [InlineData("--", "machine", "posture", "show")]
+    [InlineData("--", "--help")]
+    [InlineData("--version", "platform")]
+    [InlineData("--helpful")]
+    [InlineData("--help=value")]
+    [InlineData("--Help")]
+    public void Near_misses_keep_exactly_the_existing_sudo_line_with_only_the_fixed_startup_added(params string[] words) =>
+        Every_other_word_goes_through_sudo_as_the_services_account(words);
+
+    public static TheoryData<string, string, string> DashboardWordsInAnotherOrder()
+    {
+        var cases = new TheoryData<string, string, string>();
+        foreach (var word in new[] { "show", "trust", "untrust" })
+        {
+            cases.Add("platform", word, "dashboard");
+            cases.Add("dashboard", "platform", word);
+            cases.Add("dashboard", word, "platform");
+            cases.Add(word, "platform", "dashboard");
+            cases.Add(word, "dashboard", "platform");
+        }
+
+        return cases;
+    }
+
+    [Theory]
+    [MemberData(nameof(DashboardWordsInAnotherOrder))]
+    public void Every_other_order_of_the_three_dashboard_words_needs_the_services_account(string first, string second, string third) =>
+        Every_other_word_goes_through_sudo_as_the_services_account(first, second, third);
+
+    [Fact]
+    public void A_store_word_says_why_before_sudo_can_ask()
+    {
+        using var trial = new WrapperTrial();
+
+        trial.Run("platform", "db", "migrate");
+
+        Assert.Equal("This word needs an administrator: it runs as SwitchBoard's own account.\nsudo stand-in started\n", trial.Error);
+    }
+
+    // SECURITY INVARIANT: the named shell ignores inherited options, startup files and exported functions.
+    // PATH and CDPATH cannot select a command or a working directory on either launch path.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Hostile_shell_environment_cannot_skip_or_replace_either_launch(bool searchedPath, bool throughSudo)
+    {
+        using var trial = new WrapperTrial();
+        trial.HostileEnvironment(searchedPath ? trial.SearchDirectory + ":/usr/bin:/bin" : string.Empty);
+        var started = trial.Run(throughSudo ? ["platform", "db", "migrate"] : ["--help"]);
+
+        Assert.Equal(throughSudo ? "started=through sudo" : "started=as whoever typed it", started[0]);
+        Assert.Equal("directory=/", started[1]);
+        Assert.False(trial.Marked);
+        Assert.Equal(throughSudo ? "This word needs an administrator: it runs as SwitchBoard's own account.\nsudo stand-in started\n" : string.Empty, trial.Error);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Caller_startup_receives_only_the_fixed_environment_and_set_terminal_and_account_values(bool setPermitted)
+    {
+        using var trial = new WrapperTrial { ClearEnvironment = true };
+        string[] permitted = ["HOME", "USER", "LOGNAME", "TERM", "LANG", "LC_ALL", "LC_CTYPE", "NO_COLOR", "COLUMNS", "LINES", "TMPDIR", "__CF_USER_TEXT_ENCODING"];
+        foreach (var name in setPermitted ? permitted : [])
+        {
+            trial.Inherited[name] = name == "NO_COLOR" ? string.Empty : "a value for " + name;
+        }
+
+        foreach (var name in new[] { "DOTNET_STARTUP_HOOKS", "DOTNET_ROOT", "DOTNET_EnableDiagnostics", "COMPlus_ReadyToRun", "CORECLR_PROFILER", "COREHOST_TRACE", "Storage__Available", "NOT_ALLOWED" })
+        {
+            trial.Inherited[name] = "an inherited value";
+        }
+
+        trial.Run("--help");
+        Assert.Equal(
+            (setPermitted ? permitted : []).Select(name => $"{name}={trial.Inherited[name]}").Concat(
+            ["SWITCHBOARD_CLI_STARTUP=NoStore", "DOTNET_EnableDiagnostics=0", $"SWITCHBOARD_DASHBOARD_CERTIFICATE={trial.Prefix}/identity/dashboard.crt", "Web__Port=7999"]).Order(StringComparer.Ordinal),
+            trial.Environment.Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Stand_ins_preserve_empty_newline_spaced_and_many_words_without_ambiguous_records(bool throughSudo)
+    {
+        using var trial = new WrapperTrial();
+        string[] words = [throughSudo ? "a-store-word" : "--help", "", "a\nword=b", "a word with spaces", .. Enumerable.Range(0, 2048).Select(index => "word-" + index)];
+        var started = trial.Run(words);
+        Assert.Equal(words.Select(word => "word=" + word), started.TakeLast(words.Length));
+    }
+
+    [Fact]
+    public void The_wrapper_names_dash_and_both_searched_programs_by_full_path()
+    {
+        var rendered = System.Text.Encoding.UTF8.GetString(JobTemplates.Wrapper(Defaults));
+        Assert.StartsWith("#!/bin/dash\n", rendered, StringComparison.Ordinal);
+        Assert.Contains("exec /usr/bin/env -i", rendered, StringComparison.Ordinal);
+        Assert.Contains("exec /usr/bin/sudo -k -u _switchboard", rendered, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -784,7 +1069,10 @@ public sealed class JobTemplateTests
             }
 
             File.WriteAllBytes(Path.Combine(directory, "switchboard"), JobTemplates.Wrapper(Defaults));
-            var syntax = system.Run("/bin/sh", "-n", Path.Combine(directory, "switchboard"));
+            var wrapper = File.ReadAllText(Path.Combine(directory, "switchboard"));
+            var shell = wrapper.Split('\n')[0][2..];
+            Assert.Equal("/bin/dash", shell);
+            var syntax = system.Run(shell, "-n", Path.Combine(directory, "switchboard"));
             Assert.True(syntax.Succeeded, syntax.Error);
         }
         finally

@@ -37,7 +37,7 @@ internal static class DashboardCommands
     {
         var certificate = new Option<FileInfo?>("--certificate")
         {
-            Description = "The dashboard's certificate, when it is not the installed one: for a trial, or when running from source.",
+            Description = "A certificate to use in place of the installed one.",
             Recursive = true,
         };
 
@@ -57,7 +57,7 @@ internal static class DashboardCommands
                 var error = CliOutput.For(parseResult.InvocationConfiguration.Error);
                 return Find(parseResult.GetValue(named), time.GetUtcNow(), environment, reading) is { } found
                     ? found.Refusals.Count == 0 ? act(output, error, found with { Address = AddressFrom(environment) }) : Refuse(error, found)
-                    : Refuse(error, "No certificate was named. An installed 'switchboard' knows where the dashboard's is; from source, name one with --certificate.");
+                    : Refuse(error, "No certificate was named. From source, name one with --certificate.");
             });
             return word;
         }
@@ -104,7 +104,7 @@ internal static class DashboardCommands
         var refusals = new List<string>();
         if (!string.IsNullOrEmpty(environment("SUDO_USER")) || FileFacts.CurrentAccount == Root)
         {
-            refusals.Add("This is for your own account. Run it as yourself, without sudo: it changes the trust settings of whoever runs it.");
+            refusals.Add("Run it as yourself, without sudo: it changes the trust settings of whoever runs it.");
         }
 
         FileFacts facts;
@@ -177,9 +177,9 @@ internal static class DashboardCommands
     }
 
     // Safari goes by what macOS says. Chrome reads the same settings and passes over any that is limited to one
-    // name, so there the warning stays, and the key is what a person compares it by.
+    // name, so there the warning stays.
     private const string WhatBrowsersDo =
-        "Safari goes by this account's trust. Chrome does not read a trust that is limited to one name: it keeps its warning, and shows this key";
+        "Safari goes by this account's trust. Chrome does not read a trust that is limited to one name, and keeps its warning";
 
     private static int Show(IOutput output, Found found, IAccountTrust trust)
     {
@@ -190,14 +190,14 @@ internal static class DashboardCommands
         output.Fields(
             ("Address", found.Address),
             ("Certificate", found.Installed ? found.Path : $"{found.Path} (named by you; not the installed one)"),
-            ("Its key", ServerPin.Of(certificate).ToString()),
-            ("Holds until", found.NotHolding is null ? Instant(certificate.NotAfter) : $"{Instant(certificate.NotAfter)}. {found.NotHolding} A browser refuses it whatever this account trusts"),
-            ("It is", $"a leaf for {CertificateScope.DashboardName}, for serving TLS, and nothing else"),
+            ("Key", ServerPin.Of(certificate).ToString()),
+            ("Expires", found.NotHolding is null ? Instant(certificate.NotAfter) : $"{Instant(certificate.NotAfter)}. {found.NotHolding} A browser refuses it whatever this account trusts"),
+            ("For", $"serving TLS as {CertificateScope.DashboardName}, and nothing else"),
             ("This account", state switch
             {
-                AccountTrustState.Trusted when accepted => $"trusts it, for TLS for {CertificateScope.DashboardName} only, and macOS accepts it under that name",
-                AccountTrustState.Trusted => $"has the trust this command writes, and macOS does not accept the certificate all the same: {why}",
-                AccountTrustState.NotTrusted => "does not trust it; a browser will show a warning. 'switchboard platform dashboard trust' adds it",
+                AccountTrustState.Trusted when accepted => $"trusts it, for TLS for {CertificateScope.DashboardName} only, and macOS accepts it",
+                AccountTrustState.Trusted => $"has the trust this command writes, but macOS does not accept the certificate: {why}",
+                AccountTrustState.NotTrusted => "does not trust it. 'switchboard platform dashboard trust' adds it",
                 AccountTrustState.TrustedOtherwise => "has trust settings for it that this command did not write. 'untrust' removes them",
                 _ => "has trust settings that could not be read",
             }),
@@ -224,7 +224,7 @@ internal static class DashboardCommands
 
         output.Fields(
             ("Trusting", found.Installed ? found.Path : $"{found.Path} (named by you; not the installed one)"),
-            ("Its key", ServerPin.Of(certificate).ToString()),
+            ("Key", ServerPin.Of(certificate).ToString()),
             ("For", $"TLS, for {CertificateScope.DashboardName}; this account only"),
             ("Until", Instant(certificate.NotAfter)));
         output.Line("macOS now asks for this account's password.");
@@ -246,11 +246,11 @@ internal static class DashboardCommands
 
         if (!trust.Accepts(certificate, CertificateScope.DashboardName, out var why))
         {
-            error.Error($"The trust was written, and macOS does not accept the certificate all the same: {why}. 'switchboard platform dashboard untrust' removes what was written.");
+            error.Error($"The trust was written, but macOS does not accept the certificate: {why}. 'switchboard platform dashboard untrust' removes it.");
             return CliHost.Refused;
         }
 
-        output.Success($"This account trusts the dashboard's certificate, for TLS for {CertificateScope.DashboardName} and for nothing else, and macOS accepts it under that name.");
+        output.Success($"This account trusts the dashboard's certificate, for TLS for {CertificateScope.DashboardName} and for nothing else, and macOS accepts it.");
         output.Fields(("Open", found.Address), ("Browsers", WhatBrowsersDo));
         return CliHost.Success;
     }

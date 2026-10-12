@@ -13,7 +13,7 @@ internal static class TokenCommands
 
     public static Command Create(Option<DirectoryInfo?> dataDirectory)
     {
-        var token = new Command("token", "Issue, list, and revoke the access tokens that guard the API.");
+        var token = new Command("token", "Issue, list, and revoke access tokens.");
         token.Subcommands.Add(CreateIssue(dataDirectory));
         token.Subcommands.Add(CreateList(dataDirectory));
         token.Subcommands.Add(CreateRevoke(dataDirectory));
@@ -43,7 +43,7 @@ internal static class TokenCommands
             Description = "Issue a token without an expiry. Prefer an expiring token.",
         };
 
-        var issue = new Command("issue", "Issue a new access token. The token is shown once.");
+        var issue = new Command("issue", "Issue an access token. It is shown once.");
         issue.Options.Add(name);
         issue.Options.Add(permissions);
         issue.Options.Add(expiresInDays);
@@ -87,7 +87,7 @@ internal static class TokenCommands
                         // by programs, so nothing may style it or fold it.
                         output.Verbatim(issued.BearerToken);
                         output.Blank();
-                        output.Warning("This is the only time the token is shown. Store it now; it cannot be recovered.");
+                        output.Warning("Store it now: it is not shown again and cannot be recovered.");
                     })
                     .ToUnitResult();
             },
@@ -98,7 +98,7 @@ internal static class TokenCommands
 
     private static Command CreateList(Option<DirectoryInfo?> dataDirectory)
     {
-        var list = new Command("list", "List access tokens. Secrets are never stored, so none are shown.");
+        var list = new Command("list", "List access tokens.");
         list.SetAction((parseResult, cancellationToken) => CliHost.RunAsync(
             parseResult,
             dataDirectory,
@@ -108,7 +108,7 @@ internal static class TokenCommands
                 {
                     if (tokens.Count == 0)
                     {
-                        output.Line("No access tokens have been issued.");
+                        output.Line("No access tokens.");
                         return;
                     }
 

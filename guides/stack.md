@@ -57,4 +57,6 @@ Read this when you choose a library or a tool, decide how a program is published
   `OutputTests` holds the behaviour and `DependencyTreeTests` holds the rule.
 - A program that runs as root takes no terminal library, and no assembly of ours but a command-line program
   uses `Spectre.Console`.
-- The operator CLI hosts the same bus and also migrates the database.
+- The operator CLI hosts the same bus and migrates the database when started with a store. Installed caller
+  startup reads posture without resolving or migrating one; mistaken use of the store fails before finding
+  a path. Help and the version start no host.

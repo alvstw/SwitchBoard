@@ -216,7 +216,7 @@ public sealed class SharingServicesSourceTests : IDisposable
         File.WriteAllText(_places.RemoteManagementMarker, "enabled");
         File.SetUnixFileMode(_places.RemoteManagementMarker, UnixFileMode.None);
 
-        IsNotRead(Read().Of(Protection.RemoteManagement), NotReadReason.Refused, "macOS refused to open it for the account SwitchBoard runs as.");
+        IsNotRead(Read().Of(Protection.RemoteManagement), NotReadReason.Refused, "macOS refused to open it for the account that read it.");
     }
 
     // The marker is believed only while the agent's own job file names it. When macOS moves the switch, the
@@ -297,7 +297,7 @@ public sealed class SharingServicesSourceTests : IDisposable
         File.Delete(_places.RemoteManagementFolder);
         Directory.CreateDirectory(_places.RemoteManagementFolder);
         File.SetUnixFileMode(_places.RemoteManagementFolder, UnixFileMode.None);
-        IsNotRead(Read().Of(Protection.RemoteManagement), NotReadReason.Refused, "macOS refused to open it for the account SwitchBoard runs as.");
+        IsNotRead(Read().Of(Protection.RemoteManagement), NotReadReason.Refused, "macOS refused to open it for the account that read it.");
     }
 
     // The folder and the file are written out side by side, and have to be one place.

@@ -11,7 +11,7 @@ internal static class RecoveryModeCommands
 {
     public static Command Create(Option<DirectoryInfo?> dataDirectory)
     {
-        var mode = new Command("mode", "Show or set the recovery mode: how far the network monitor goes when it finds a fault.");
+        var mode = new Command("mode", "Show or set the recovery mode.");
         mode.Subcommands.Add(CreateShow(dataDirectory));
         mode.Subcommands.Add(CreateSet(dataDirectory));
         return mode;
@@ -19,7 +19,7 @@ internal static class RecoveryModeCommands
 
     private static Command CreateShow(Option<DirectoryInfo?> dataDirectory)
     {
-        var show = new Command("show", "Show the recovery mode as it is stored.");
+        var show = new Command("show", "Show the recovery mode.");
         show.SetAction((parseResult, cancellationToken) => CliHost.RunAsync(
             parseResult,
             dataDirectory,
@@ -36,7 +36,7 @@ internal static class RecoveryModeCommands
     {
         var mode = new Argument<RecoveryMode>("mode")
         {
-            Description = "The mode to set. Off: the monitor asks nothing. Watch: it asks, and records what each diagnosis would call for, and does none of it.",
+            Description = "Off: the monitor asks nothing. Watch: it asks, records what it would do, and does none of it.",
         };
 
         // Only the modes there are, by name; a number or combined enum text is not accepted.
@@ -49,11 +49,7 @@ internal static class RecoveryModeCommands
             dataDirectory,
             (bus, _, output, ct) => bus
                 .RequestAsync(new SetRecoveryMode(parseResult.GetValue(mode), CliHost.LocalOperator), ct)
-                .Tap(stored =>
-                {
-                    output.Success($"The recovery mode is {stored.Mode}.");
-                    Show(output, stored);
-                })
+                .Tap(stored => Show(output, stored))
                 .ToUnitResult(),
             cancellationToken));
 

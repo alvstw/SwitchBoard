@@ -83,6 +83,14 @@ Read this when your change is at something a caller, a browser, the engine, or a
 - The store is the daemon's account's alone, and is the gate for everything kept in it: tokens, the audit
   trail, the recovery mode. What is read back from it is still checked, because whoever can write the file
   can write it around the commands.
+- Installed caller startup has no store: the wrapper makes a new environment with a fixed allowlist and
+  startup variable, the CLI checks its own word allowlist, its composition binds no inherited settings,
+  and the storage adapter refuses resolution before finding a path. Only program code can disable the
+  store; ordinary storage configuration cannot. Installed store startup refuses caller `--data-dir`.
+  An exact `--help`, `-h`, or `-?` before the first `--` (or with no `--`) never invokes an action, even
+  when an option would consume it as a value; after that terminator it is an argument. The CLI expands no
+  response file in any startup state, and its built runtime configuration disables startup hooks even
+  when it is started directly. `InstalledCliTests` and `JobTemplateTests` hold these.
 - The audit trail drops only its oldest entries, only by its retention, and never silently: its answer says
   how many it has dropped and when the oldest it holds occurred. No setting takes the retention below its
   floor, a trim is not something a caller can ask for, and an access token that is still valid is never
@@ -157,8 +165,10 @@ Read this when your change is at something a caller, a browser, the engine, or a
     update switches and the login window's are read from their own files, and what a configuration profile
     manages in their place is not read. Neither has a reader. Say both wherever these readings are described.
   - Nothing the module reads is sent anywhere, and no assembly of it references the networking library.
-  - Who administers this Mac is named only to a caller that holds `Administer`. A caller that may observe is
-    told how many administrators there are. The names are in no detail, no log line, and no printed reading.
+  - The API names who administers this Mac only to a caller that holds `Administer`. A caller that may observe
+    is told how many administrators there are. The names are in no detail, no log line, and no printed reading.
+    The posture command reads as whoever runs it, without a store on an installed Mac, and shows the names
+    that account may read from macOS.
   - "On" is not good news for every protection. What is shown as good or bad goes by a reading's `Standing`,
     which the model works out from which way the protection's switch means: a sharing service that is on
     stands exposed.

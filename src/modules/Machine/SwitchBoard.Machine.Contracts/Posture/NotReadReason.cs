@@ -12,7 +12,7 @@ public enum NotReadReason
     /// </summary>
     OutsideVerifiedBuilds = 1,
 
-    /// <summary>macOS refused the account SwitchBoard runs as.</summary>
+    /// <summary>macOS refused the account that read it.</summary>
     Refused = 2,
 
     /// <summary>

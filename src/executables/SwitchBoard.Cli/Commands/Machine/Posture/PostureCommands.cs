@@ -9,19 +9,19 @@ namespace SwitchBoard.Cli.Commands.Machine.Posture;
 
 internal static class PostureCommands
 {
-    public static Command Create(Option<DirectoryInfo?> dataDirectory)
+    public static Command Create(Option<DirectoryInfo?> dataDirectory, bool storageAvailable)
     {
-        var posture = new Command("posture", "Whether this Mac's own protections are on, each with where it was read and when.");
-        posture.Subcommands.Add(CreateShow(dataDirectory));
+        var posture = new Command("posture", "Whether this Mac's own protections are on.");
+        posture.Subcommands.Add(CreateShow(dataDirectory, storageAvailable));
         return posture;
     }
 
-    private static Command CreateShow(Option<DirectoryInfo?> dataDirectory)
+    private static Command CreateShow(Option<DirectoryInfo?> dataDirectory, bool storageAvailable)
     {
-        var show = new Command("show", "Read this Mac's posture now, as the account that runs the command, and show every protection.");
+        var show = new Command("show", "Read this Mac's protections now, as the account that runs the command.");
 
-        // The command is run by whoever owns the data directory, which is what authorises everything it does:
-        // that account is shown who administers this Mac, as a caller with the highest permission is.
+        // The reading is made by the account that runs the command, from what that account may read of this
+        // Mac. It needs no store; the module is asked through its contract, with the members named.
         show.SetAction((parseResult, cancellationToken) => CliHost.RunAsync(
             parseResult,
             dataDirectory,
@@ -29,7 +29,8 @@ internal static class PostureCommands
                 .RequestAsync(new GetPosture(WithMemberNames: true), ct)
                 .Tap(posture => Show(output, posture))
                 .ToUnitResult(),
-            cancellationToken));
+            cancellationToken,
+            storageAvailable));
 
         return show;
     }

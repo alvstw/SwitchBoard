@@ -205,7 +205,7 @@ public sealed class AdministratorsSourceTests : IDisposable
         IReadOnlyList<string> answered = ["root", "avery"];
         IsNotRead(Assert.Single(Answering(answered, flatFile: _folder.File("nothing-here")).Read(At)), NotReadReason.NotThere, couldNotBeTold + "It is not there.");
         IsNotRead(Assert.Single(Answering(answered, flatFile: link).Read(At)), NotReadReason.NotUnderstood, couldNotBeTold + "It is a link, or is reached through one, and links are not followed.");
-        IsNotRead(Assert.Single(Answering(answered, flatFile: refused).Read(At)), NotReadReason.Refused, couldNotBeTold + "macOS refused to open it for the account SwitchBoard runs as.");
+        IsNotRead(Assert.Single(Answering(answered, flatFile: refused).Read(At)), NotReadReason.Refused, couldNotBeTold + "macOS refused to open it for the account that read it.");
         IsNotRead(Assert.Single(Answering(answered, flatFile: large).Read(At)), NotReadReason.NotUnderstood, couldNotBeTold + $"It is larger than the {FlatGroupFile.MostBytes} bytes that are read.");
         IsNotRead(Assert.Single(Answering(answered, flatFile: _folder.File("a-folder")).Read(At)), NotReadReason.NotUnderstood, couldNotBeTold + "It is not a regular file.");
         IsNotRead(Assert.Single(Answering(answered, flatFile: _folder.Write("cut", "wheel:*:0:root\nadmin:*:80:root")).Read(At)), NotReadReason.NotUnderstood, couldNotBeTold + "Its last line has no end, and a file written whole has one.");

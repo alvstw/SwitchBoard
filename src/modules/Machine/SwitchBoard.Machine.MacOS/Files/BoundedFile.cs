@@ -111,7 +111,7 @@ internal static partial class BoundedFile
     private static SourceReadError NotOpened(int error) => error switch
     {
         MacSystem.NoSuchEntry or MacSystem.NotADirectory => new SourceReadError(ReadFault.NotThere, "It is not there."),
-        MacSystem.AccessDenied or MacSystem.NotPermitted => new SourceReadError(ReadFault.Refused, "macOS refused to open it for the account SwitchBoard runs as."),
+        MacSystem.AccessDenied or MacSystem.NotPermitted => new SourceReadError(ReadFault.Refused, "macOS refused to open it for the account that read it."),
         MacSystem.LinkMet => new SourceReadError(ReadFault.Link, "It is a link, or is reached through one, and links are not followed."),
         _ => new SourceReadError(ReadFault.CallFailed, $"It could not be opened (error {error})."),
     };

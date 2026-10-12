@@ -5,6 +5,56 @@ and what changed since the release before it. A build made to try something, a d
 here. This file is in no release. What a user reads is `release/documents/RELEASE-NOTES.md`, which has the
 versions only, and the beta being built while there is one.
 
+## 0.3.0-beta.2
+
+Not released yet.
+
+Since 0.3.0-beta.1:
+
+- **The `switchboard` command asks for a password only where one is needed.** Nothing at all, `--version`
+  alone, a request for help, the three words about the dashboard's certificate, and `machine posture show`
+  run as whoever typed them, with no store. Every other word says why, then goes through `sudo -k` as
+  before. The program holds the same list itself and, started as the caller, refuses every word that needs
+  the store.
+- What starts as the caller starts in an environment the script makes, through `/usr/bin/env -i`. The script
+  is run by `/bin/dash`: under `/bin/sh`, an inherited `SHELLOPTS=noexec` made it run nothing and end with 0.
+  Start-up hooks are off in the command, and it reads no response file.
+- Help never acts: an exact `--help`, `-h`, or `-?` before the first `--` shows help whatever else is typed.
+  Before, `token issue --name --help` issued a token named `--help`.
+- An installed command takes no `--data-dir`. The bare command shows the help and ends with 0.
+- The command says less: shorter descriptions, `network recovery mode set` prints the two fields only, and
+  the line about Chrome no longer says what Chrome shows.
+- The installer places every alpha below every beta and every beta below its version, and a dev build just
+  below the version it leads to. It refuses a dev build's time that never was and a name with a line's end
+  after it. A name offered over itself is the same release and is not read.
+- Releases are made by C# scripts alone: `tools/release.cs` and `tools/check.cs`. Both workflows start only
+  by hand and run nothing but those scripts. There are two release notes, this file and the public one.
+- The release tool holds every earlier zip to a SHA-256 before it runs anything of it, the one of
+  0.3.0-beta.1 written in the tool. A zip's hash is taken once and the zip is held to it where it is used:
+  verification unpacks its own copy, and a zip is kept only if it still has that hash. This is against
+  accident and against another account; a program running as the same account can change the source, the
+  tools, or what is built before any hash is taken.
+- The tool builds a kept release from the tag's commit copied out of Git, refuses a tag it cannot read, and
+  relies on no question to Git that failed. A tag that names its release may say words after its two lines,
+  as those of 0.2.0 and 0.2.1 do, and nothing is read from them.
+- `publish` takes the build job's SHA-256 from its environment and never from a shell line, knows the release
+  it made by its id, and holds the tag on GitHub to the one here before creating and again before opening.
+  An ordinary child of it has one minute, the upload of an asset twelve minutes, everything together
+  twenty minutes, and the report of what is on GitHub after a failure thirty seconds of its own. A child
+  that passes its time is stopped with its descendants. No child of the tool but `gh` is handed a token.
+- Tests: a test of the daemon no longer depends on which of two threads is first when the daemon refuses to
+  start; the workflows are read strictly, and a workflow written another way is refused; the release tool is
+  run as a process against stand-ins for `gh` and Git.
+
+Known:
+
+- `publish` and both workflows have not run to their end on GitHub. The first real use is watched by a
+  person. A rule on GitHub that makes `v*` tags unchangeable is the owner's to set; without it, the time
+  between the last check of the tag and the publication is open.
+- The installer does not refuse a Mac that has no `/bin/dash`. There the command fails and does nothing.
+- Chrome keeps its certificate warning, as before.
+- Some tests fail when the Mac is made very slow. None has failed on GitHub's runner.
+
 ## 0.3.0-beta.1
 
 2026-10-12, commit `9e26f39`, tag `v0.3.0-beta.1`. Built on the owner's Mac.
@@ -29,9 +79,10 @@ Since 0.2.1:
 - One release tool, `tools/release.cs`, with the version in `VERSION`.
 
 Known when it was released: its installer still treats a beta and the version it leads to as the same place
-in the order. The tag names no SHA-256, because it was made when GitHub was to build the release. Chrome
-keeps its certificate warning, since it ignores a trust limited to one name. The `switchboard` command asks
-for an administrator for every word but three.
+in the order. The tag names no SHA-256, because it was made when GitHub was to build the release: its
+release exists all the same, the release tool holds its zip to the hash above, and nothing builds it again.
+Chrome keeps its certificate warning, since it ignores a trust limited to one name. The `switchboard`
+command asks for an administrator for every word but three.
 
 ## 0.2.1
 

@@ -26,6 +26,13 @@ public sealed class SwitchBoardStorage : IStorageLocation
     {
         ArgumentNullException.ThrowIfNull(options);
 
+        // SECURITY INVARIANT: a program started without a store cannot fall back to one in the caller's
+        // home. Refuse before resolving any path, so even mistaken use makes no directory or database.
+        if (!options.Value.Available)
+        {
+            throw new InvalidOperationException("This program was started without a store.");
+        }
+
         DataDirectory = Path.GetFullPath(ResolveDataDirectory(options.Value.DataDirectory));
         DatabasePath = Path.Combine(DataDirectory, DatabaseFileName);
         ConnectionString = new SqliteConnectionStringBuilder

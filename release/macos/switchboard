@@ -1,14 +1,17 @@
-#!/bin/sh
+#!/bin/dash
 # Operator entry point for an installed SwitchBoard.
 #
-# The CLI administers access tokens, so it runs as the service account that owns the data directory. Only an
-# administrator can do that: sudo asks for the administrator's own password, and the audit trail records who
-# invoked it.
+# A word that reads or changes what SwitchBoard keeps runs as the service account that owns the data
+# directory. Only an administrator can do that: sudo asks for the administrator's own password, and the
+# audit trail records who invoked it. Basic words run as whoever typed them, without a store.
 #
-# SECURITY INVARIANT: every run asks again. With -k, sudo neither uses nor renews the ticket it keeps for a few
-# minutes after a password, so nothing else that runs in this terminal in that time can issue itself a token.
+# SECURITY INVARIANT: every run through sudo asks again. With -k, sudo neither uses nor renews the ticket it
+# keeps for a few minutes after a password, so nothing else that runs in this terminal in that time can issue
+# itself a token.
 #
 # Words between @ signs are filled in by the installer.
+# SECURITY INVARIANT: the named shell takes no options, startup file, or exported functions from the
+# caller's environment. Interpreter startup must be safe before any command in this script can run.
 set -eu
 
 PREFIX="@PREFIX@"
@@ -20,25 +23,66 @@ PREFIX="@PREFIX@"
 # goes through sudo takes a path of the caller's, and the three below take none that is not a full path.
 cd /
 
+as_caller=false
+help=false
+for word in "$@"; do
+  case "$word" in
+    --help|-h|-\?) help=true ;;
+    --) break ;;
+  esac
+done
+
+if [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = "--version" ]; } \
+  || [ "$help" = true ]; then
+  as_caller=true
+fi
+
 # SECURITY INVARIANT: the three words about the dashboard's certificate are for the account of whoever types
 # them. Whether an account trusts that certificate is the account's own, so for exactly these three the
 # command runs as that person and never through sudo: no administrator is asked, and neither root nor the
 # service's account touches anybody's trust settings. It is told where the certificate is and on which port
-# the dashboard is served, and nothing of the store or of the engine. Every other word, and these three
-# written in any other order, goes the way below it.
+# the dashboard is served, and nothing of the store or of the engine. Help, the sole version word, the bare
+# command, and the exact posture word also run as the caller, with no store. Every other word, and these
+# three written in any other order without help, goes the way below it.
 if [ "$#" -ge 3 ] && [ "$1" = "platform" ] && [ "$2" = "dashboard" ]; then
   case "$3" in
-    show|trust|untrust)
-      export DOTNET_EnableDiagnostics=0
-      export SWITCHBOARD_DASHBOARD_CERTIFICATE="$PREFIX/identity/dashboard.crt"
-      export Web__Port="@WEB_PORT@"
-      exec "$PREFIX/current/cli/switchboard" "$@"
-      ;;
+    show|trust|untrust) as_caller=true ;;
   esac
 fi
 
+if [ "$#" -eq 3 ] && [ "$1" = "machine" ] && [ "$2" = "posture" ] && [ "$3" = "show" ]; then
+  as_caller=true
+fi
+
+if [ "$as_caller" = true ]; then
+  # SECURITY INVARIANT: the caller's environment cannot turn this into installed-store startup, supply
+  # a store or controller location, or load runtime code before the program's independent allowlist.
+  # Keep only set terminal and account values, including an explicitly empty value, in a new environment.
+  set -- "$PREFIX/current/cli/switchboard" "$@"
+  if [ "${HOME+x}" = x ]; then set -- "HOME=$HOME" "$@"; fi
+  if [ "${USER+x}" = x ]; then set -- "USER=$USER" "$@"; fi
+  if [ "${LOGNAME+x}" = x ]; then set -- "LOGNAME=$LOGNAME" "$@"; fi
+  if [ "${TERM+x}" = x ]; then set -- "TERM=$TERM" "$@"; fi
+  if [ "${LANG+x}" = x ]; then set -- "LANG=$LANG" "$@"; fi
+  if [ "${LC_ALL+x}" = x ]; then set -- "LC_ALL=$LC_ALL" "$@"; fi
+  if [ "${LC_CTYPE+x}" = x ]; then set -- "LC_CTYPE=$LC_CTYPE" "$@"; fi
+  if [ "${NO_COLOR+x}" = x ]; then set -- "NO_COLOR=$NO_COLOR" "$@"; fi
+  if [ "${COLUMNS+x}" = x ]; then set -- "COLUMNS=$COLUMNS" "$@"; fi
+  if [ "${LINES+x}" = x ]; then set -- "LINES=$LINES" "$@"; fi
+  if [ "${TMPDIR+x}" = x ]; then set -- "TMPDIR=$TMPDIR" "$@"; fi
+  if [ "${__CF_USER_TEXT_ENCODING+x}" = x ]; then set -- "__CF_USER_TEXT_ENCODING=$__CF_USER_TEXT_ENCODING" "$@"; fi
+  exec /usr/bin/env -i \
+    SWITCHBOARD_CLI_STARTUP=NoStore \
+    DOTNET_EnableDiagnostics=0 \
+    SWITCHBOARD_DASHBOARD_CERTIFICATE="$PREFIX/identity/dashboard.crt" \
+    Web__Port="@WEB_PORT@" \
+    "$@"
+fi
+
+printf '%s\n' "This word needs an administrator: it runs as SwitchBoard's own account." >&2
 exec /usr/bin/sudo -k -u @SERVICE_ACCOUNT@ \
   DOTNET_EnableDiagnostics=0 \
   Storage__DataDirectory="$PREFIX/data" \
   Mihomo__Controller="unix:$PREFIX/run/engine/mihomo.sock" \
+  SWITCHBOARD_CLI_STARTUP=InstalledStore \
   "$PREFIX/current/cli/switchboard" "$@"

@@ -26,7 +26,7 @@ internal static class CliHost
     public const int DoesNotHold = 3;
 
     /// <summary>
-    /// The CLI acts for whoever runs it; ownership of the data directory is what authorises them. When it is
+    /// The CLI's store words act for whoever runs them; ownership of the data directory authorises them. When
     /// run through sudo as the service account, the person who invoked sudo is named too, so the audit trail
     /// does not attribute everything to the service account. That name is an aid to attribution, not proof.
     /// </summary>
@@ -42,19 +42,21 @@ internal static class CliHost
     }
 
     /// <summary>
-    /// Runs a command against a started bus with an up-to-date database. A failure the model defines becomes a
-    /// message on the error stream and a non-zero exit code.
+    /// Runs a command against a started bus, with an up-to-date database when storage is available. A failure
+    /// the model defines becomes a message on the error stream and a non-zero exit code.
     /// </summary>
     public static Task<int> RunAsync(
         ParseResult parseResult,
         Option<DirectoryInfo?> dataDirectory,
         Func<IMessageBus, IServiceProvider, IOutput, CancellationToken, Task<UnitResult<Error>>> command,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        bool storageAvailable = true) =>
         RunAsync(
             parseResult,
             dataDirectory,
             (bus, services, output, cancellation) => command(bus, services, output, cancellation).Map(() => Success),
-            cancellationToken);
+            cancellationToken,
+            storageAvailable);
 
     /// <summary>
     /// The same, for a command whose answer decides what it exits with: it showed what it found, and says with
@@ -64,17 +66,23 @@ internal static class CliHost
         ParseResult parseResult,
         Option<DirectoryInfo?> dataDirectory,
         Func<IMessageBus, IServiceProvider, IOutput, CancellationToken, Task<Result<int, Error>>> command,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool storageAvailable = true)
     {
         var output = CliOutput.For(parseResult.InvocationConfiguration.Output);
         var error = CliOutput.For(parseResult.InvocationConfiguration.Error);
 
-        using var host = BuildHost(parseResult.GetValue(dataDirectory)?.FullName);
+        using var host = BuildHost(parseResult.GetValue(dataDirectory)?.FullName, storageAvailable);
         await host.StartAsync(cancellationToken);
         try
         {
             await using var scope = host.Services.CreateAsyncScope();
-            await scope.ServiceProvider.GetRequiredService<IDatabaseMigrator>().MigrateAsync(cancellationToken);
+            // SECURITY INVARIANT: caller startup reads this Mac without resolving or migrating any store.
+            // The storage adapter also refuses resolution, so a mistaken use cannot make a per-user store.
+            if (storageAvailable)
+            {
+                await scope.ServiceProvider.GetRequiredService<IDatabaseMigrator>().MigrateAsync(cancellationToken);
+            }
 
             var bus = scope.ServiceProvider.GetRequiredService<IMessageBus>();
             var result = await command(bus, scope.ServiceProvider, output, cancellationToken);
@@ -93,13 +101,19 @@ internal static class CliHost
         }
     }
 
-    private static IHost BuildHost(string? dataDirectory)
+    private static IHost BuildHost(string? dataDirectory, bool storageAvailable)
     {
         // SECURITY INVARIANT: the CLI reads configuration from the environment and its own arguments only. It
         // never picks up a settings file from the directory it happens to be run in.
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });
-        builder.Configuration.AddEnvironmentVariables();
-        if (dataDirectory is not null)
+        // SECURITY INVARIANT: caller startup is told nothing of the store or engine, including settings the
+        // wrapper did not recognise. The same composition starts with its defaults and storage disabled.
+        if (storageAvailable)
+        {
+            builder.Configuration.AddEnvironmentVariables();
+        }
+
+        if (storageAvailable && dataDirectory is not null)
         {
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -111,6 +125,14 @@ internal static class CliHost
         builder.Logging.ClearProviders();
 
         builder.Services.AddOptions<StorageOptions>().BindConfiguration(StorageOptions.SectionName);
+        // The way the wrapper started the program decides this, never a storage setting from the caller.
+        builder.Services.PostConfigure<StorageOptions>(options =>
+        {
+            if (!storageAvailable)
+            {
+                options.StartWithoutStore();
+            }
+        });
         builder.Services.AddSwitchBoard();
 
         return builder.Build();

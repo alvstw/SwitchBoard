@@ -25,7 +25,7 @@ internal static class DatabaseCommands
             },
             cancellationToken));
 
-        var database = new Command("db", "Manage SwitchBoard's database.");
+        var database = new Command("db", "SwitchBoard's database.");
         database.Subcommands.Add(migrate);
         return database;
     }

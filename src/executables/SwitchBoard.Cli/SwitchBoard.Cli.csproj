@@ -15,6 +15,8 @@
     <PublishReadyToRun>true</PublishReadyToRun>
     <!-- The words that change an account's trust settings call macOS's security library directly. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- SECURITY INVARIANT: no inherited startup hook runs code before the command checks its startup. -->
+    <StartupHookSupport>false</StartupHookSupport>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SwitchBoard.Integration.Tests" />

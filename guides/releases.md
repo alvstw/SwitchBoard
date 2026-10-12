@@ -12,12 +12,36 @@ Read this when your change would make a release differ, or when you build a rele
   released here, on a Mac, by `release`, and what that keeps is the version's release. The other is for a
   version that is to be built on GitHub: `release --elsewhere` proves and tags it here, and `bundle --keep`
   builds its release from the tag, on GitHub's runner. The tag says which: one that names a release file and
-  its SHA-256 was released where it was tagged, and nothing builds that version again; one that names none
-  is built from, once. All of it is the release tool's doing: no step of a release is in a workflow or in a
+  its SHA-256 was released where it was tagged, and that tag is never built again as a kept release. A check may still be built from its commit. A tag that says its release is built elsewhere
+  authorizes a build on each run; a later run is stopped at `publish` if GitHub already has a release for the
+  tag. An annotation that says neither
+  is refused. All of it is the release tool's doing: no step of a release is in a workflow or in a
   shell. The tool pushes nothing.
 - **The files of a GitHub release are built on GitHub's runner and nowhere else.** A zip built on a Mac is
   never uploaded, by any word: of the two ways, only the one through GitHub puts files on GitHub. `publish`
   runs in the Release workflow and refuses anywhere else, and it refuses a version whose tag names a release.
+  The build tool writes the kept zip's SHA-256 into the runner's output after verification. The build job
+  hands it to the publish step's own `SWITCHBOARD_RELEASE_SHA256` environment variable; `publish` requires sixty-four
+  lower-case hexadecimal digits before starting any child, and refuses a different zip. Its `run:` holds no
+  expression and the tool takes no `--sha256` option. The publish step runs the
+  already built tool with `--no-build`, without restoring. Only gh inherits its token; every child, verification's included,
+  has the runner's command-file variables removed. The local tag object is pinned once; its commit and annotation come from that object. GitHub must
+  name that same object before creation and again before publication. Creation returns the draft's ID;
+  uploads, draft checks, publication and public readback all use that ID. The release's tag, draft and
+  prerelease flags, and its two assets' names, sizes and hashes must read back as sent. Any failure after
+  creation may have happened reports the observed absent, draft, public or unknown state and how to recover;
+  a fully checked draft is identified as such. An ordinary child has one minute; an asset upload has
+  twelve minutes. All publication children together have twenty minutes. A child that passes its deadline
+  is stopped with its descendants and waited for within a bound. Output is collected as it arrives, and
+  draining the pipes has at most five seconds of its own, within the child's remaining deadline; unfinished
+  pipes are then closed and the collected text is used. Recovery has thirty seconds of its own to ask what
+  is there. Test settings may shorten these limits and never lengthen them. Scratch cleanup failure is reported separately. A run cancelled or killed
+  from outside reports nothing: inspect the tag's release on GitHub, its draft or public state and its assets
+  before retrying; do not rebuild the version while a release may be there.
+  None of this sequence has yet run against GitHub. A person watches the first real use, including the
+  creation response, uploads and digest readbacks. The owner must set a GitHub tag ruleset for release tags
+  (`v*`) that prevents updates and deletions, with no bypass applicable to publication. That rule is what
+  closes the time between checking the remote tag and making the draft public; its existence is not assumed.
 - **How a version moves.** `set <version>` names it, or `bump` works the next one out. The work is done.
   `bundle` builds its release and verifies it, as a check, and deletes it. The owner says that it is to be
   released. The work is committed. `release` builds that commit, copied out of Git and nothing else, as a
@@ -28,16 +52,38 @@ Read this when your change would make a release differ, or when you build a rele
 - **Two workflows can be run on GitHub's macOS runner, and neither starts by itself.** They are in
   `.github/workflows`, and a person starts each by hand, from the Actions page: no push, pull request, tag,
   or time of day starts one. `ci.yml` runs `tools/check.cs`, the repository's checks, whole. `release.yml`
-  has the ref checked by the first and then runs the release tool. On a tag that names no release it builds
+  has the ref checked by the first and then runs the release tool. On a tag that declares its release is built elsewhere it builds
   the version's release with `bundle --keep` and publishes it with `publish`. On a branch it is a rehearsal:
   a dev build of the branch, left as an artifact of the run, with nothing tagged or published. A workflow
   holds no logic: each thing it runs is one line that runs one of the repository's scripts, and the one
   choice it makes is whether the ref is a tag. Started, it is strict: nothing in it may fail and the run
   pass. Hold a workflow to these: every action is named by its commit, with its version beside it; a token
-  only reads, except in the one job that publishes, where it reaches one step, the tool's `publish`, after
-  the tool was built without it; the engine is fetched by the tool, which holds it to a SHA-256; no step
+  only reads, except in the one job that publishes: of what the repository itself runs, one step receives
+  it, the tool's `publish`, after the tool was built without it. GitHub's pinned actions receive the job's
+  token as they always do, including checkout and the artifact download; the engine is fetched by the tool, which holds it to a SHA-256; no step
   fetches a file of a release from GitHub; and a release is built without a cache of packages.
-  `WorkflowTests` holds these.
+  `WorkflowTests` first removes comments, then accepts only the block keys and block list items these two
+  workflows use, with no unnamed continuation. Flow collections, quoted keys, block scalars, anchors and tags
+  are refused. Every expression has one exact spelling and position; the token expression occurs once, the
+  build hash comes from `steps.bundle`, and publication's `run:` has no expression. The tests inventory every file under `.github` and accept exactly these two workflows. Conditions, action
+  commits in order within each job, dependencies, triggers and permissions are held where they stand, with
+  mutated copies as well. Adding a step means updating the tests' reader to name its shape and position,
+  including any positions of later steps it changes, and retaining a mutation that proves the new restriction.
+  Updating an action's commit also updates the reader's exact list.
+- **Every earlier zip is held to a release hash before anything in it runs.** The tool copies it to its
+  own scratch directory, checks that copy's SHA-256 against the strictly read tag, then checks its manifest
+  and expected version. A missing hash or an unreadable declaration refuses the upgrade. The sole historical
+  exception, `v0.3.0-beta.1`, has its zip hash pinned in the tool; it is never hashless or rebuilt. Verification is handed that snapshot and its hash, makes a copy of its own, checks that copy at the boundary
+  where it opens it, and unpacks that copy. The candidate's SHA-256 is taken when its zip is made, handed to
+  verification in the same way, and used again when the zip is kept and its hash is handed on or written into a tag.
+  These checks are against accident and against another account, relying on private scratch directories
+  beneath trusted ancestry. Without a setting, scratch uses /private/tmp, whose root ownership and sticky
+  bit prevent another account from renaming this account's entries. SWITCHBOARD_RELEASE_TEMP exists for
+  tests: its real path is resolved first and accepted only when it is a directory owned by this account and
+  closed to group and others. Every ancestor through the root must be owned by root or this account, with
+  no group or other write permission unless sticky. Failure refuses before anything is made. A program
+  running as the same account while a release is made can change the source, the tools, or what is built
+  before any hash is taken. A private directory and hash checks do not isolate that program.
 - **What is proven where.** Here, on a Mac, before a tag is made: the commit builds, passes verification, and
   upgrades from the oldest release that can be upgraded in place and from the newest release below this
   version, each from that release's own zip. `release --elsewhere` writes a line into the tag for each
@@ -81,7 +127,8 @@ Read this when your change would make a release differ, or when you build a rele
   word the Release workflow runs. It refuses where there is no tag `v<version>`; for a tag that is not
   annotated, because what it says cannot be read; for a tag that names a release, because that version was
   released where it was tagged; on a commit that is not the tag's; while the tree has a change; and when a
-  zip of that version is kept already. An upgrade it proves itself where the earlier release's zip is kept.
+  zip of that version is kept already. It builds from a copy of the tag's commit out of Git, with nothing
+  of the working directory's ignored files. An annotation that cannot be read as either way is refused. An upgrade it proves itself where the earlier release's zip is kept.
   Where it is not, as on a runner, the tag has to hold the line that says the upgrade was proven where the
   tag was made: then the release is built and verified without that upgrade, and says where it was proven;
   with no zip and no line, it refuses. No option builds over a kept release: replacing one is the owner's
@@ -159,9 +206,12 @@ Read this when your change would make a release differ, or when you build a rele
   what is tagged and what is kept, which is what a Mac that is kept up to date runs. The verification asks
   of each what that release is, and not what it is named: one that serves without TLS and keeps a store
   this release replaces, as 0.2.1 does, or one that serves over TLS and keeps the store this release keeps.
-  `bundle`, `adhoc`, and `release` take both zips from `local/releases` when `--from` names no other, and
-  say plainly of each that is not kept there that its upgrade was not proven; `release` refuses then, with
-  or without `--elsewhere`, and `bundle --keep` holds the tag to having said so. `verify` proves an upgrade
+  Each zip is copied into the word's scratch directory before anything of it is run, under the release-hash
+  rule above. What is run, hashed, and named in an upgrade attestation is that copy. `bundle` as a check and
+  `adhoc` take both zips from `local/releases` unless `--from` names one alone. `release`, with or without
+  `--elsewhere`, and `bundle --keep` refuse `--from`: they find both zips themselves. Each missing upgrade
+  is said so; `release` refuses then, and `bundle --keep` requires the tag's attestation by the whole zip
+  name, runtime included. `verify` proves an upgrade
   only from the zip that `--from` names. So those zips are kept; `status` says whether the oldest is there.
 - **A store is brought up to date, or it is replaced; never both.** A release that replaces the store gives its
   own another file name and says in its notes that tokens and the audit trail are not carried over. The

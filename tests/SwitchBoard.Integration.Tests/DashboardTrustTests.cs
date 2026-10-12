@@ -60,7 +60,7 @@ public sealed class DashboardTrustTests : IDisposable
         Assert.Contains("https://switchboard.localhost:7781", output, StringComparison.Ordinal);
         Assert.Matches("sha256//[A-Za-z0-9+/]{43}=", output);
         Assert.Contains("2027-10-11 07:55Z", output, StringComparison.Ordinal);
-        Assert.Contains("a leaf for switchboard.localhost", output, StringComparison.Ordinal);
+        Assert.Contains("serving TLS as switchboard.localhost, and nothing else", output, StringComparison.Ordinal);
         Assert.Contains("does not trust it", output, StringComparison.Ordinal);
         Assert.Contains("named by you; not the installed one", output, StringComparison.Ordinal);
         Assert.Equal(0, _account.Asked);
@@ -82,7 +82,7 @@ public sealed class DashboardTrustTests : IDisposable
             Assert.Contains("Safari goes by this account's trust", said, StringComparison.Ordinal);
             Assert.Contains("Chrome does not read a trust that is limited to one name", said, StringComparison.Ordinal);
         });
-        Assert.Contains("and macOS accepts it under that name", after, StringComparison.Ordinal);
+        Assert.Contains("trusts it, for TLS for switchboard.localhost only, and macOS accepts it", after, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -287,10 +287,10 @@ public sealed class DashboardTrustTests : IDisposable
         var (_, shown, _) = await RunAsync("show", "--certificate", Path.Combine(_directory, "certificate.pem"));
 
         Assert.Equal(2, exitCode);
-        Assert.Contains("macOS does not accept the certificate all the same: the reason macOS gave", error, StringComparison.Ordinal);
-        Assert.Contains("'switchboard platform dashboard untrust' removes what was written", error, StringComparison.Ordinal);
+        Assert.Contains("macOS does not accept the certificate: the reason macOS gave", error, StringComparison.Ordinal);
+        Assert.Contains("'switchboard platform dashboard untrust' removes it", error, StringComparison.Ordinal);
         Assert.DoesNotContain("This account trusts", output, StringComparison.Ordinal);
-        Assert.Contains("macOS does not accept the certificate all the same: the reason macOS gave", shown, StringComparison.Ordinal);
+        Assert.Contains("macOS does not accept the certificate: the reason macOS gave", shown, StringComparison.Ordinal);
     }
 
     [Fact]

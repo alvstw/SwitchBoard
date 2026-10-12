@@ -122,7 +122,7 @@ public sealed class BoundedFileTests : IDisposable
 
         Assert.Equal(ReadFault.Refused, read.Error.Fault);
         Assert.Equal(NotReadReason.Refused, read.Error.Why);
-        Assert.Equal("macOS refused to open it for the account SwitchBoard runs as.", read.Error.Message);
+        Assert.Equal("macOS refused to open it for the account that read it.", read.Error.Message);
     }
 
     [Fact]

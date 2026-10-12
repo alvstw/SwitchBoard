@@ -56,6 +56,17 @@ using SwitchBoard.Transport;
 /// <summary>The verification of a release: every check, in order, on the zip it is given.</summary>
 static class Verification
 {
+    private static string RealPath(string path)
+    {
+        var real = "/";
+        foreach (var part in Path.GetFullPath(path).Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var next = new DirectoryInfo(Path.Combine(real, part));
+            real = next.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? next.FullName;
+        }
+        return real;
+    }
+
     /// <summary>Every variable that tells a program where a .NET runtime is, for this Mac's kind and the other.</summary>
     private static readonly string[] RuntimeLocations = ["DOTNET_ROOT", "DOTNET_ROOT_ARM64", "DOTNET_ROOT_X64"];
 
@@ -66,11 +77,11 @@ static class Verification
     private static readonly HashSet<string> FromEarlier = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Verifies the release in <paramref name="zip"/> against the engine in <paramref name="engineBinary"/>, the file
+    /// Verifies the release in <paramref name="candidate"/> against the engine in <paramref name="engineBinary"/>, the file
     /// itself and no link to it, and as an upgrade from each release in <paramref name="earlierZips"/>, in turn.
     /// Answers 0 when every check passed and 1 when one did not.
     /// </summary>
-    public static async Task<int> RunAsync(string zip, string engineBinary, IReadOnlyList<string> earlierZips)
+    public static async Task<int> RunAsync(ReleaseZip candidate, string engineBinary, IReadOnlyList<ReleaseZip> earlierZips)
     {
         const string InstalledPrefix = "/Library/Application Support/SwitchBoard";
         const string InstalledLogs = "/Library/Logs/SwitchBoard";
@@ -80,11 +91,11 @@ static class Verification
         const string Store = "switchboard-2.db";
         const string FormerStore = "switchboard.db";
 
-        var name = Path.GetFileNameWithoutExtension(zip);
+        var name = Path.GetFileNameWithoutExtension(candidate.File);
 
         // Short on purpose: the engine's socket lives beneath it, and a socket's path has to fit in about a hundred bytes.
         // And the real directory: on a Mac /tmp is a link to it, and the installer follows none.
-        var work = Path.Combine("/private/tmp", "sbv." + Path.GetRandomFileName()[..6]);
+        var work = RealPath(ReleaseFiles.Scratch("sbv."));
         var root = Path.Combine(work, "root");
         var home = Path.Combine(work, "home");
         Directory.CreateDirectory(home);
@@ -111,6 +122,8 @@ static class Verification
 
         try
         {
+            var zip = ReleaseFiles.CopyForVerification(candidate, Path.Combine(work, "candidate"));
+
             // ---- 1. What comes out of the zip ----------------------------------------------------------------------------
             Section("The release, unzipped as a person would unzip it");
             var unpacked = Path.Combine(work, "unzipped");
@@ -376,6 +389,48 @@ static class Verification
                 string.Join(", ", Directory.GetFiles(data).Select(Path.GetFileName)));
             var listing = Capture(cli, "--data-dir", data, "platform", "access", "token", "list");
             Check("it lists them without their secrets", listing.ExitCode == 0 && listing.Output.Contains("verification", StringComparison.Ordinal) && !listing.Output.Contains(all?[^20..] ?? "?", StringComparison.Ordinal));
+
+            // The command as the installed script starts it for whoever types a word that needs no administrator:
+            // in an environment the script makes, and with no store. It is tried here on the shipped program, which
+            // is one file with its runtime inside it. How the script decides which words go this way is tried by
+            // the installer's tests, on the script itself.
+            Section("The command, started for whoever types a word that needs no administrator");
+            var callersHome = Directory.CreateDirectory(Path.Combine(root, "a-callers-home")).FullName;
+            var bare = AsACaller(cli, callersHome, []);
+            var itsVersion = AsACaller(cli, callersHome, [], "--version");
+            Check("the bare command shows its words and ends with 0, and so does its version, and neither speaks of a directory for the store",
+                bare.ExitCode == 0 && bare.Output.Contains("platform", StringComparison.Ordinal) && bare.Output.Contains("machine", StringComparison.Ordinal)
+                && !bare.Output.Contains("--data-dir", StringComparison.Ordinal) && itsVersion.ExitCode == 0 && itsVersion.Output.Trim().Length > 0,
+                Last(bare.Output + itsVersion.Output));
+
+            var storeWord = AsACaller(cli, callersHome, [], "platform", "access", "token", "list");
+            Check("a word that needs the store is refused there in one line, and shows no token",
+                storeWord.ExitCode == 2 && storeWord.Output.Trim().Split('\n').Length == 1 && !storeWord.Output.Contains("verification", StringComparison.Ordinal), storeWord.Output);
+
+            // SECURITY INVARIANT: help never acts. An option that takes a value would take the help word as that
+            // value, and a token of that name would be issued: asked on the store itself, nothing is.
+            string[] helpAnOptionWouldTake = ["platform", "access", "token", "issue", "--name", "--help", "--permission", "Administer", "--"];
+            var helpAsACaller = AsACaller(cli, callersHome, [], helpAnOptionWouldTake);
+            var helpOnTheStore = Capture(cli, ["--data-dir", data, .. helpAnOptionWouldTake]);
+            var listedAfterwards = Capture(cli, "--data-dir", data, "platform", "access", "token", "list");
+            Check("help asked for where an option would take it as its value shows help, there and on the store, and no token is issued",
+                helpAsACaller.ExitCode == 0 && helpAsACaller.Output.Contains("Usage:", StringComparison.Ordinal)
+                && helpOnTheStore.ExitCode == 0 && helpOnTheStore.Output.Contains("Usage:", StringComparison.Ordinal)
+                && listedAfterwards.ExitCode == 0 && listedAfterwards.Output == listing.Output,
+                Last(helpOnTheStore.Output) + " | " + Last(listedAfterwards.Output));
+
+            var postureAsACaller = AsACaller(cli, callersHome, [], "machine", "posture", "show");
+            Check("it reads this Mac's posture as that account, with no store",
+                postureAsACaller.ExitCode == 0 && postureAsACaller.Output.Contains("Gatekeeper", StringComparison.Ordinal), Last(postureAsACaller.Output));
+
+            // SECURITY INVARIANT: no start-up hook named in the environment is loaded. A program that loads them
+            // stops when the one named is not there, which this one is not; the command answers as it does without.
+            var hooked = AsACaller(cli, callersHome, [("DOTNET_STARTUP_HOOKS", "/var/empty/no-such-hook.dll")], "--version");
+            Check("a start-up hook named in its environment is not loaded: it answers as it does without one",
+                hooked.ExitCode == 0 && hooked.Output == itsVersion.Output, Last(hooked.Output));
+
+            var madeInTheHome = Directory.EnumerateFileSystemEntries(callersHome, "*", SearchOption.AllDirectories).Select(made => Path.GetRelativePath(callersHome, made)).ToList();
+            Check("and none of that made a store, or anything else, in that account's home", madeInTheHome.Count == 0, string.Join(", ", madeInTheHome.Take(8)));
 
             Section("The API");
             Check("without a token it refuses", (await Send(HttpMethod.Get, $"{api}/v1/network/engine", null)).StatusCode == HttpStatusCode.Unauthorized);
@@ -800,15 +855,33 @@ static class Verification
             // this release's installer upgrades it, goes back to it, and upgrades it again. It has a sandbox, ports,
             // and an engine of its own; nothing is left of the installation above.
             var turn = 1;
-            foreach (var earlierZip in earlierZips)
+            foreach (var earlierInput in earlierZips)
             {
                 Section("Upgrading from an earlier release, installed by its own installer");
                 turn++;
+                var earlierZip = ReleaseFiles.CopyForVerification(earlierInput, Path.Combine(work, $"baseline{turn}"));
                 var earlierFolder = Path.Combine(work, $"earlier{turn}", Path.GetFileNameWithoutExtension(earlierZip));
                 var earlierUnzip = Capture("/usr/bin/unzip", "-q", Path.GetFullPath(earlierZip), "-d", Path.Combine(work, $"earlier{turn}"));
                 var earlierInstaller = Path.Combine(earlierFolder, "installer", "switchboard-install");
+                // SECURITY INVARIANT: an earlier installer is input too. Nothing of it is run until every file
+                // matches its own manifest and the manifest names the release the whole zip name says it is.
+                var expectedEarlier = System.Text.RegularExpressions.Regex.Match(Path.GetFileName(earlierZip), @"\Aswitchboard-(?<version>.+)-osx-(?:arm64|x64)\.zip\z");
+                var earlierSource = new DirectoryReleaseSource(new SwitchBoard.Installer.Hosting.MacSystem(), earlierFolder);
+                if (earlierUnzip.ExitCode != 0 || !expectedEarlier.Success || earlierSource.Verify().Count > 0
+                    || earlierSource.Manifest?.Version != expectedEarlier.Groups["version"].Value)
+                {
+                    Console.Error.WriteLine("The earlier release does not match its own manifest and the version its zip names. Nothing of it was run.");
+                    return 1;
+                }
+
                 FromEarlier.Add(earlierInstaller);
-                var earlier = File.Exists(earlierInstaller) ? Capture(earlierInstaller, "--version").Output.Trim() : string.Empty;
+                var named = Capture(earlierInstaller, "--version");
+                var earlier = named.ExitCode == 0 ? named.Output.Trim() : string.Empty;
+                if (earlier != earlierSource.Manifest!.Version || earlier == version)
+                {
+                    Console.Error.WriteLine("The earlier installer does not name its manifest's version, or names this release. No upgrade was tried.");
+                    return 1;
+                }
                 FromEarlier.Add(earlier);
                 Check("the earlier release unpacks, and its installer names another version than this one", earlierUnzip.ExitCode == 0 && earlier.Length > 0 && earlier != version, $"'{earlier}'");
 
@@ -1153,8 +1226,7 @@ static class Verification
             Capture("/bin/kill", "-TERM", process.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (!process.WaitForExit(10_000))
             {
-                process.Kill(entireProcessTree: true);
-                process.WaitForExit(5000);
+                ReleaseChildren.Stop(process);
             }
         }
 
@@ -1324,7 +1396,7 @@ static class Verification
 
             // A job that is started again adds to what it logged before.
             var log = new StreamWriter(Path.Combine(work, name + ".log"), append: true) { AutoFlush = true };
-            var process = Process.Start(start) ?? throw new InvalidOperationException($"{job.Arguments[0]} could not be started.");
+            var process = Process.Start(ReleaseChildren.Prepare(start)) ?? throw new InvalidOperationException($"{job.Arguments[0]} could not be started.");
             process.OutputDataReceived += (_, line) => { lock (log) { log.WriteLine(line.Data); } };
             process.ErrorDataReceived += (_, line) => { lock (log) { log.WriteLine(line.Data); } };
             process.BeginOutputReadLine();
@@ -1489,11 +1561,9 @@ static class Verification
                 }
             }
 
-            using var process = Process.Start(start) ?? throw new InvalidOperationException($"{program} could not be started.");
-            var output = process.StandardOutput.ReadToEndAsync();
-            var error = process.StandardError.ReadToEndAsync();
-            process.WaitForExit();
-            return (process.ExitCode, output.GetAwaiter().GetResult() + error.GetAwaiter().GetResult());
+            using var process = Process.Start(ReleaseChildren.Prepare(start)) ?? throw new InvalidOperationException($"{program} could not be started.");
+            var answer = ReleaseChildren.Capture(process);
+            return (answer.ExitCode, answer.Output + answer.Error);
         }
 
         // Whether a job's environment names a place to find a .NET runtime in.
@@ -1534,16 +1604,53 @@ static class Verification
                 start.WorkingDirectory = workingDirectory;
             }
 
-            using var process = Process.Start(start) ?? throw new InvalidOperationException($"{program} could not be started.");
-            var output = process.StandardOutput.ReadToEndAsync();
-            var error = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(20_000))
+            using var process = Process.Start(ReleaseChildren.Prepare(start)) ?? throw new InvalidOperationException($"{program} could not be started.");
+            try
             {
-                process.Kill(entireProcessTree: true);
+                var answer = ReleaseChildren.Capture(process, milliseconds: 20_000);
+                return (answer.ExitCode, answer.Output + answer.Error);
+            }
+            catch (TimeoutException)
+            {
                 return (-1, "It was still running after twenty seconds.");
             }
+        }
 
-            return (process.ExitCode, output.GetAwaiter().GetResult() + error.GetAwaiter().GetResult());
+        // Runs the command as the installed script starts it for whoever types a word that needs no administrator:
+        // with nothing in its environment but a home, the script's own fixed settings, and what is given here,
+        // and with nowhere to find a .NET runtime.
+        static (int ExitCode, string Output) AsACaller(string cli, string home, (string Name, string Value)[] alsoInItsEnvironment, params string[] words)
+        {
+            var start = new ProcessStartInfo(cli) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = "/" };
+            foreach (var word in words)
+            {
+                start.ArgumentList.Add(word);
+            }
+
+            start.Environment.Clear();
+            start.Environment["HOME"] = home;
+            start.Environment["SWITCHBOARD_CLI_STARTUP"] = "NoStore";
+            start.Environment["DOTNET_EnableDiagnostics"] = "0";
+            foreach (var variable in RuntimeLocations)
+            {
+                start.Environment[variable] = "/var/empty";
+            }
+
+            foreach (var (name, value) in alsoInItsEnvironment)
+            {
+                start.Environment[name] = value;
+            }
+
+            using var process = Process.Start(ReleaseChildren.Prepare(start)) ?? throw new InvalidOperationException($"{cli} could not be started.");
+            try
+            {
+                var answer = ReleaseChildren.Capture(process, milliseconds: 30_000);
+                return (answer.ExitCode, answer.Output + answer.Error);
+            }
+            catch (TimeoutException)
+            {
+                return (-1, "It was still running after thirty seconds.");
+            }
         }
 
         // Issues a token with the command of whichever release is installed. The words for it are this release's;

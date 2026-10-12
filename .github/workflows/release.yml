@@ -39,6 +39,8 @@ jobs:
     needs: test
     runs-on: macos-26
     timeout-minutes: 90
+    outputs:
+      sha256: ${{ steps.bundle.outputs.sha256 }}
     steps:
       # All of the history's tags come with it: the release tool places the version among them, and reads
       # what a tag says.
@@ -66,6 +68,7 @@ jobs:
       # SECURITY INVARIANT: what is published has been seen to work. The release tool keeps a release only after
       # unzipping it, installing it into a sandbox with its own installer, and using every program in it.
       - name: Build the version's release from its tag, and verify it
+        id: bundle
         if: github.ref_type == 'tag'
         run: dotnet run --file tools/release.cs -- bundle --keep --engine-binary ${{ runner.temp }}/engine/mihomo
 
@@ -82,8 +85,9 @@ jobs:
           compression-level: 0
           retention-days: 14
 
-  # Publishes what was built. This is the one job whose token can write, and that token reaches one step: the
-  # release tool's 'publish', after the tool has been built by a step that has no token.
+  # Publishes what was built. This is the one job whose token can write. Of what the repository itself runs,
+  # one step receives it: 'publish', after the tool was built without it. GitHub's pinned actions receive the
+  # job's token as they always do, including checkout and the artifact download.
   publish:
     name: Publish
     if: github.ref_type == 'tag'
@@ -112,11 +116,12 @@ jobs:
       - name: What the tree says
         run: dotnet run --file tools/release.cs -- status
 
-      # SECURITY INVARIANT: the token that can write is given to this step and to no other, and this step runs
-      # the release tool's 'publish' and nothing else. The tool publishes the zip only if it matches its own
-      # manifest and its tag names no release built elsewhere, and it never reads, prints, or stores the token:
-      # gh holds it.
+      # SECURITY INVARIANT: of what the repository itself runs, one step receives the token that can write.
+      # This step runs the built tool without building or restoring. The tool holds the zip to the hash its
+      # build job wrote after verification, its own manifest, and the tag here and on GitHub. It makes a draft,
+      # checks the uploaded assets, then makes it public. Only gh inherits the token; the tool never reads it.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: dotnet run --file tools/release.cs -- publish
+          SWITCHBOARD_RELEASE_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: dotnet run --no-build --file tools/release.cs -- publish

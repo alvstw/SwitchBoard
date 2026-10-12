@@ -149,7 +149,7 @@ public sealed class ReadingTests
     [Fact]
     public void What_was_not_read_and_what_is_not_judged_stand_as_they_did_whether_verified_or_not()
     {
-        var notRead = Reading.NotRead(Protection.Gatekeeper, NotReadReason.Refused, "made up", At, "macOS refused the account SwitchBoard runs as.");
+        var notRead = Reading.NotRead(Protection.Gatekeeper, NotReadReason.Refused, "made up", At, "macOS refused the account that read it.");
         var version = Reading.Versioned(Protection.MalwareDefinitions, Version("5300"), "made up", At, "The version its bundle states.");
         var members = Reading.OfMembers(Protection.Administrators, [Account("avery")], "made up", At, "1 account is in the group.");
 
@@ -248,7 +248,7 @@ public sealed class ReadingTests
     {
         Assert.All(Enum.GetValues<NotReadReason>(), why =>
         {
-            var reading = Reading.NotRead(protection, why, "made up", At, "macOS refused the account SwitchBoard runs as.");
+            var reading = Reading.NotRead(protection, why, "made up", At, "macOS refused the account that read it.");
 
             Assert.Equal(ReadingState.NotRead, reading.State);
             Assert.Equal(ReadingStanding.NotRead, reading.Standing);

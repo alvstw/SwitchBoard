@@ -188,8 +188,9 @@ public sealed class IdentityTests : IDisposable
         // The command the wrapper starts for those words, and the certificate it names, are these.
         var wrapper = _sandbox.ReadInstalled("/usr/local/bin/switchboard");
         Assert.Contains($"PREFIX=\"{Prefix}\"", wrapper, StringComparison.Ordinal);
-        Assert.Contains("export SWITCHBOARD_DASHBOARD_CERTIFICATE=\"$PREFIX/identity/dashboard.crt\"", wrapper, StringComparison.Ordinal);
-        Assert.Contains("exec \"$PREFIX/current/cli/switchboard\" \"$@\"", wrapper, StringComparison.Ordinal);
+        Assert.Contains("SWITCHBOARD_DASHBOARD_CERTIFICATE=\"$PREFIX/identity/dashboard.crt\"", wrapper, StringComparison.Ordinal);
+        Assert.Contains("set -- \"$PREFIX/current/cli/switchboard\" \"$@\"", wrapper, StringComparison.Ordinal);
+        Assert.Contains("exec /usr/bin/env -i", wrapper, StringComparison.Ordinal);
 
         // Nobody but root and one group gets as far as a key.
         Assert.All(

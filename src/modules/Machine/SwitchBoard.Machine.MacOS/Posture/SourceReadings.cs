@@ -46,7 +46,7 @@ internal static class SourceReadings
     /// <summary>What a call into macOS that failed comes to, by the number of its error.</summary>
     public static SourceReadError Unanswered(int error) => error switch
     {
-        MacSystem.NotPermitted or MacSystem.AccessDenied => new SourceReadError(ReadFault.Refused, "macOS refused the account SwitchBoard runs as."),
+        MacSystem.NotPermitted or MacSystem.AccessDenied => new SourceReadError(ReadFault.Refused, "macOS refused the account that read it."),
         MacSystem.NoSuchEntry => new SourceReadError(ReadFault.NotThere, "This version of macOS has nothing of that name to ask."),
         _ => new SourceReadError(ReadFault.CallFailed, $"The call failed (error {error})."),
     };

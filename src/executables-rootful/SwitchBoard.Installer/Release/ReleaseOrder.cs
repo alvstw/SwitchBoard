@@ -38,7 +38,9 @@ public static partial class ReleaseOrder
     // The names the order can place, each written the one way it is written: a version, MAJOR.MINOR.PATCH; a
     // version on its way, with -alpha.N or -beta.N, N from 1; and a dev build of either, with -dev. and its
     // time of building in UTC, to the second. No number has a zero before it, so no two names are one place.
-    [GeneratedRegex(@"^(?<major>0|[1-9][0-9]{0,8})\.(?<minor>0|[1-9][0-9]{0,8})\.(?<patch>0|[1-9][0-9]{0,8})(?:-(?<stage>alpha|beta)\.(?<number>[1-9][0-9]{0,8}))?(?:-dev\.(?<time>[0-9]{8}T[0-9]{6}Z))?$", RegexOptions.CultureInvariant)]
+    // The name is matched to its very end, and not to the end of its first line: a name with a line's end after
+    // it is another name, and is not placed.
+    [GeneratedRegex(@"^(?<major>0|[1-9][0-9]{0,8})\.(?<minor>0|[1-9][0-9]{0,8})\.(?<patch>0|[1-9][0-9]{0,8})(?:-(?<stage>alpha|beta)\.(?<number>[1-9][0-9]{0,8}))?(?:-dev\.(?<time>[0-9]{8}T[0-9]{6}Z))?\z", RegexOptions.CultureInvariant)]
     private static partial Regex Placed();
 
     /// <summary>
@@ -53,8 +55,15 @@ public static partial class ReleaseOrder
             return null;
         }
 
-        var number = new Version(Of("major"), Of("minor"), Of("patch"));
+        // A dev build's time is a moment that was, in UTC: read exactly, digit for digit, so that a thirteenth
+        // month or a sixty-first minute is no time, and its name is not in the order.
         var time = name.Groups["time"].Success ? name.Groups["time"].Value : null;
+        if (time is not null && !DateTime.TryParseExact(time, "yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out _))
+        {
+            return null;
+        }
+
+        var number = new Version(Of("major"), Of("minor"), Of("patch"));
         return name.Groups["stage"].Value switch
         {
             "alpha" => new ReleasePlace(number, ReleaseStage.Alpha, Of("number"), time),
@@ -82,6 +91,10 @@ public static partial class ReleaseOrder
     // is installed over what came after it. A dev build is placed just below what it leads to, and not where
     // semantic versioning would place a name that goes on after "beta.2", above beta.2: it has to go over the
     // release before it, and the release it leads to has to go over it, with nothing ever going backwards.
+    //
+    // A name stands in the order only as itself, whole, and a dev build only with a time that was. Were a name
+    // with a line's end after it taken for the name without, the two would be one place, and each installed
+    // over the other; and a time that never was would stand above every dev build that was really made.
     /// <summary>
     /// Why <paramref name="offered"/> is not installed over <paramref name="installed"/>, or null when it may
     /// be: it is the same release, or it does not stand lower in the order.

@@ -117,6 +117,10 @@ Read this when you need to know what a project, a tool, or a directory is for, o
   The release tool does not build from a pack that is missing there or differs, and `DependencyTreeTests`
   holds the list to what is fetched today. Add a hash only after comparing it with the one nuget.org
   publishes for that package.
+- `tools/release/children.cs`: the release tool's child environment, publication and recovery deadlines, and
+  incremental output capture with a bounded drain. Included by the tool and exercised by its process tests.
+- `tools/release/files.cs`: the release tool's zip identity, checked verification copies, temporary directories
+  and keeping. Included by the tool and exercised by a fixture-owned file-based probe, with no package or project reference.
 - `tools/release/verification.cs`: the release verification, a part of the release tool, which includes it;
   it is not run by itself. It proves a release works by using it: unzips it, starts a real engine by hand on
   test ports, and has the release's own installer adopt it into a sandbox, take over, check, upgrade, go back,

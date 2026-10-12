@@ -20,9 +20,9 @@ internal static class AuditCommands
     {
         var verify = new Command(
             "verify",
-            "Verify the audit trail's chain now, reading the store: every entry carries a link made from the entry before it and its own content. "
-            + $"Exits with {CliHost.Success} when the trail is intact, with {CliHost.DoesNotHold} when it is not, and with {CliHost.Refused} when it could not be read. "
-            + "An intact chain shows that nothing changed, removed, or moved an entry without making the links again; whoever can write the store can make them again.");
+            "Check the audit trail's chain. "
+            + $"Exits with {CliHost.Success} when it is intact, {CliHost.DoesNotHold} when it is not, and {CliHost.Refused} when it could not be read. "
+            + "Whoever can write the store can make the chain again.");
         verify.SetAction((parseResult, cancellationToken) => CliHost.RunAsync(
             parseResult,
             dataDirectory,
@@ -61,9 +61,9 @@ internal static class AuditCommands
         {
             AuditBreakKind.Altered => "What that entry says does not match the link it carries: it was changed after it was recorded.",
             AuditBreakKind.Removed => "That number is missing from the trail: an entry was taken out.",
-            AuditBreakKind.ReorderedOrReplaced => "That entry carries no link, or one that does not follow from the entry before it: it is not the entry that was recorded there.",
+            AuditBreakKind.ReorderedOrReplaced => "Its link does not follow from the entry before it: it is not the entry that was recorded there.",
             _ => "The kind of the break is not one this command knows.",
         });
-        output.Line("The entries before it follow from each other. What the trail holds from that entry on is not vouched for.");
+        output.Line("The entries before it are intact. What the trail holds from that entry on is not vouched for.");
     }
 }

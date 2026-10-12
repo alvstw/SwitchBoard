@@ -9,7 +9,7 @@ repository.
 | `local.switchboard.engine.plist` | `/Library/LaunchDaemons/<label prefix>.engine.plist` | Starts the proxy engine at boot, as root, with a fixed command line |
 | `local.switchboard.daemon.plist` | `/Library/LaunchDaemons/<label prefix>.daemon.plist` | Starts the SwitchBoard daemon at boot, as the service account, on sockets launchd holds, with the daemon's own key and certificate |
 | `local.switchboard.web.plist` | `/Library/LaunchDaemons/<label prefix>.web.plist` | Starts the web gateway at boot, as an account of its own, on sockets launchd holds, with its own key and certificate: it serves the dashboard and passes API calls to the daemon |
-| `switchboard` | `/usr/local/bin/switchboard` | Runs the operator CLI as the service account, through `sudo -k`, which asks for the password on every run. The three words `platform dashboard show`, `trust`, and `untrust` it runs as whoever typed them, without `sudo` |
+| `switchboard` | `/usr/local/bin/switchboard` | Runs basic words as whoever typed them, without a store, and words that need the installed store as the service account through `sudo -k`, with an explanation before the password is asked |
 
 | Word | Filled with | Default |
 | --- | --- | --- |
@@ -30,12 +30,22 @@ for `sudo` and for the command, and sees which words go which way.
 
 Rules that must survive any change to these files:
 
-- The wrapper calls `sudo` once, with `-k`: it neither uses nor renews the ticket sudo keeps after a password.
-- The wrapper starts the command in two ways and no third. `platform dashboard show`, `trust`, and `untrust`,
-  written exactly so, run as the person who typed them and never through `sudo`: they change that person's
-  own trust settings. They are told where the dashboard's certificate is and its port, and nothing of the
-  store or the engine. Every other word, and those three written any other way, goes through `sudo`. Both
-  ways come after `cd /`.
+- A word that needs the installed store calls `sudo` once, with `-k`: it neither uses nor renews the ticket sudo keeps after a password.
+- The wrapper starts the command in two ways and no third. Bare invocation, the sole `--version`, any exact
+  `--help`, `-h`, or `-?` before the first `--` (or with no `--`), the three `platform dashboard show`,
+  `trust`, and `untrust` words,
+  and the exact `machine posture show` run as whoever typed them, without a store. They are told where the
+  dashboard's certificate is and its port, and nothing of the store or engine. The script names `/bin/dash`
+  without options and starts the caller through `/usr/bin/env -i`, carrying only set `HOME`, `USER`, `LOGNAME`,
+  `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE`, `NO_COLOR`, `COLUMNS`, `LINES`, `TMPDIR`, and `__CF_USER_TEXT_ENCODING`,
+  plus its fixed startup, certificate, port, and diagnostics settings. No inherited runtime setting reaches
+  that program. Both `env` and `sudo` are called by full path; all other script commands are Dash built-ins.
+  Every other word goes through `sudo` after one line says why. Both ways come after `cd /` and
+  set `SWITCHBOARD_CLI_STARTUP` themselves, to `NoStore` or `InstalledStore`. The CLI checks again: caller
+  startup refuses store words. Both installed modes hide `--data-dir` and refuse it for actions; caller
+  help before that terminator acts on no supplied path, and installed-store startup refuses the option
+  even with help. A help word after the terminator is an argument. The command expands no `@` response file,
+  in any startup state, and disables runtime startup hooks even when started directly.
 - The daemon's and the web gateway's jobs each declare two stream sockets under `Sockets`, one on `127.0.0.1`
   and one on `::1`, at that program's port, and no other socket. The addresses are written in the template and
   no word fills them in. The key they are declared under, `Api` and `Dashboard`, is the name the program asks

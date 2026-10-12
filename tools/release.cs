@@ -3,6 +3,9 @@
 #:project ../src/foundation/SwitchBoard.Transport/SwitchBoard.Transport.csproj
 #:property RestorePackagesWithLockFile=false
 #:include release/verification.cs
+#:include release/files.cs
+#:include release/children.cs
+#:property AllowUnsafeBlocks=true
 
 // The release tool: a version's whole life, from the name it is given to the tag that closes it.
 //
@@ -48,7 +51,7 @@
 //   - A version is released in one of two ways, never both. Here: 'release' builds its commit, verifies it,
 //     keeps the zip, and tags it, and the tag names the zip and its SHA-256. Or elsewhere: the tag names no
 //     release, and 'bundle --keep' builds the release from the tag, on its own commit with no change in the tree.
-//     A tag that names a release is never built from again: the release is the zip with that SHA-256.
+//     A tag that names a release is never built from again as a kept release: the release is the zip with that SHA-256.
 //   - A version names one build for good. Nothing here overwrites a kept release, and no option does.
 //   - A release that does not pass verification is not kept, and no option leaves verification out for one that is.
 //   - An upgrade is proven from an earlier release itself, from its own zip as it was kept, and from two: the
@@ -82,6 +85,19 @@ using SwitchBoard.Installer;
 using SwitchBoard.Installer.Hosting;
 using SwitchBoard.Installer.Release;
 
+// The short real directory keeps the verification engine's socket within macOS's path limit. The
+// test override is accepted only after its real path and ancestry meet the private-directory rule.
+try
+{
+    Environment.SetEnvironmentVariable("TMPDIR", Environment.GetEnvironmentVariable("SWITCHBOARD_RELEASE_TEMP") is { } temporary
+        ? ReleaseFiles.TemporaryRoot(temporary) : "/private/tmp");
+}
+catch (Exception refused) when (refused is InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException)
+{
+    Console.Error.WriteLine($"SWITCHBOARD_RELEASE_TEMP was refused: {refused.Message}");
+    return 1;
+}
+
 const string Usage = """
     Usage: dotnet run --file tools/release.cs -- <word> [options]
 
@@ -111,17 +127,17 @@ const string Usage = """
 
     A version is released in one of two ways, and never both:
 
-      release [--from <zip>] [--engine-binary <file>]
+      release [--engine-binary <file>]
           Here, in one word. The tree is the commit; the version is neither tagged nor kept; its notes begin
           with it. The commit, copied out of Git, is built as a release once and verified, each upgrade
           proven. Then the zip is kept in local/releases as the version's release, and the tag is made,
           which names that zip and its SHA-256. Nothing of it goes to GitHub: a zip built here is never
           uploaded.
-      release --elsewhere [--from <zip>] [--engine-binary <file>]
+      release --elsewhere [--engine-binary <file>]
           The other way: the commit is proven here in the same way, upgrades and all, and tagged, and nothing
           is kept. The tag names no release, and says in a line for each that the upgrade was proven here.
           The version's release is then built from the tag, with:
-      bundle --keep [--from <zip>] [--engine-binary <file>] [--runtime osx-arm64|osx-x64]
+      bundle --keep [--engine-binary <file>] [--runtime osx-arm64|osx-x64]
           Builds the version's release from its tag and keeps it in local/releases: on the tag's own commit,
           with no change in the tree. Refused for a tag that names a release. An upgrade is proven where the
           earlier release's zip is kept; where it is not, the tag has to say it was proven where it was
@@ -129,7 +145,8 @@ const string Usage = """
       publish
           On GitHub's runner only, in the Release workflow: publishes the zip that bundle --keep built there
           as the GitHub release of its tag, with its SHA-256 and its notes. Refused anywhere else, and for a
-          version that was released here.
+          version that was released here. SWITCHBOARD_RELEASE_SHA256 must hold this run's build-job hash:
+          sixty-four lower-case hexadecimal digits, in the publishing step's own environment.
 
     What is proven where. Here, before a tag is made: the commit builds, passes verification, and upgrades
     from the oldest release that can be upgraded in place and from the newest below this version, each from
@@ -140,9 +157,9 @@ const string Usage = """
           Fetches the engine a release is verified against, where none is installed, as <directory>/mihomo,
           held to the SHA-256 written in this tool. Prints the file's path and nothing else.
 
-    None of these pushes anything. --from names the zip of an earlier release, to upgrade from, and then that
-    one alone is proven from. Without it, bundle, adhoc, and release prove an upgrade from the kept zip of the
-    oldest release that can be upgraded in place, and from the kept zip of the newest release below this one.
+    None of these pushes anything. --from names one earlier zip for bundle as a check, adhoc, or verify.
+    release, release --elsewhere, and bundle --keep find both kept zips themselves: the oldest release that
+    can be upgraded in place, and the newest release below this one. They refuse --from.
     --engine-binary names the engine a release is verified against; without it, the mihomo on the path.
     """;
 
@@ -173,6 +190,10 @@ const string EngineVersion = "v1.19.31";
 const string EngineAddress = "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.31/mihomo-darwin-arm64-v1.19.31.gz";
 const string EngineSha256 = "d131f44b3deb2a8356f7ac75048ad67a10d53243323951c4f3cda7b672922963";
 
+// The one release whose tag predates release hashes. It is a released build, never permission to rebuild.
+const string HistoricalRelease = "0.3.0-beta.1";
+const string HistoricalReleaseSha256 = "ddf4752dbd7f2b554977e6d41c5f10c028bf183584abb1c08847d276c2f33e5d";
+
 // The most that is read of it, and the most it may unpack to: several times what it is, and no more.
 const int EngineMostFetched = 64 * 1024 * 1024;
 const int EngineMostUnpacked = 256 * 1024 * 1024;
@@ -198,20 +219,27 @@ if (args[0] is "--help" or "-h" or "help")
     return 0;
 }
 
-return args[0] switch
+try
 {
-    "status" => Taking(null, [], []) is { } ? Status() : 2,
-    "set" => Taking("the version", [], []) is { } asked ? Set(asked.Thing!) : 2,
-    "bump" => Taking("what to bump: alpha, beta, release, patch, minor, or major", ["--alpha", "--beta"], []) is { } asked ? Bump(asked) : 2,
-    "build" => Taking(null, [], ["--output"]) is { } asked ? Build(asked.Value("--output")) : 2,
-    "bundle" => Taking(null, ["--keep", "--no-verify"], ["--from", "--engine-binary", "--runtime"]) is { } asked ? await Bundle(asked) : 2,
-    "adhoc" => Taking(null, [], ["--from", "--engine-binary"]) is { } asked ? await Adhoc(asked) : 2,
-    "verify" => Taking("the release zip to verify", [], ["--from", "--engine-binary"]) is { } asked ? await Verify(asked) : 2,
-    "release" => Taking(null, ["--elsewhere"], ["--from", "--engine-binary"]) is { } asked ? await Release(asked) : 2,
-    "engine" => Taking(null, [], ["--into"]) is { } asked ? await FetchEngine(asked.Value("--into")) : 2,
-    "publish" => Taking(null, [], []) is { } ? Publish() : 2,
-    _ => Misuse($"'{args[0]}' is not a word this tool has."),
-};
+    return args[0] switch
+    {
+        "status" => Taking(null, [], []) is { } ? Status() : 2,
+        "set" => Taking("the version", [], []) is { } asked ? Set(asked.Thing!) : 2,
+        "bump" => Taking("what to bump: alpha, beta, release, patch, minor, or major", ["--alpha", "--beta"], []) is { } asked ? Bump(asked) : 2,
+        "build" => Taking(null, [], ["--output"]) is { } asked ? Build(asked.Value("--output")) : 2,
+        "bundle" => Taking(null, ["--keep", "--no-verify"], ["--from", "--engine-binary", "--runtime"]) is { } asked ? await Bundle(asked) : 2,
+        "adhoc" => Taking(null, [], ["--from", "--engine-binary"]) is { } asked ? await Adhoc(asked) : 2,
+        "verify" => Taking("the release zip to verify", [], ["--from", "--engine-binary"]) is { } asked ? await Verify(asked) : 2,
+        "release" => Taking(null, ["--elsewhere"], ["--from", "--engine-binary"]) is { } asked ? await Release(asked) : 2,
+        "engine" => Taking(null, [], ["--into"]) is { } asked ? await FetchEngine(asked.Value("--into")) : 2,
+        "publish" => Taking(null, [], []) is { } ? Publish() : 2,
+        _ => Misuse($"'{args[0]}' is not a word this tool has."),
+    };
+}
+catch (Exception failed) when (failed is GitQuestionFailed or TimeoutException)
+{
+    return Refuse(failed.Message);
+}
 
 // ---- status ---------------------------------------------------------------------------------------------------
 
@@ -246,9 +274,9 @@ int Status()
     if (version is not null)
     {
         var ofIt = releases.Where(release => release.Version == version).ToList();
-        var here = tags is null ? null : Git("rev-parse", "--verify", "-q", "HEAD").Output.Trim();
-        var onCommit = tags is not null && tags.Contains("v" + version) ? Git("rev-parse", "--verify", "-q", $"refs/tags/v{version}^{{commit}}").Output.Trim() : null;
-        var named = onCommit is null ? null : ShaNamedBy("v" + version);
+        var here = tags is null ? null : GitRead("rev-parse", "--verify", "-q", "HEAD").Trim();
+        var onCommit = tags is not null && tags.Contains("v" + version) ? GitRead("rev-parse", "--verify", "-q", $"refs/tags/v{version}^{{commit}}").Trim() : null;
+        var named = onCommit is null ? null : AnnotationOf("v" + version).Sha256;
         Say("This version", string.Join('\n',
             tags is null ? "tags cannot be told: not a Git repository"
                 : onCommit is null ? "not tagged. 'release' builds, verifies, keeps, and tags it here; 'release --elsewhere' proves and tags it, to be built elsewhere"
@@ -273,10 +301,10 @@ int Status()
     {
         var branch = Git("symbolic-ref", "--short", "-q", "HEAD");
         var commit = Git("rev-parse", "--verify", "-q", "HEAD");
-        var changes = Git("status", "--porcelain").Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var changes = GitRead("status", "--porcelain").Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Say("Git", string.Join('\n',
-            $"branch {(branch.ExitCode == 0 ? branch.Output.Trim() : "none: HEAD is not on one")}",
-            $"commit {(commit.ExitCode == 0 ? commit.Output.Trim() : "none yet")}",
+            $"branch {(branch.ExitCode == 0 ? branch.Output.Trim() : "could not be read: HEAD may not be on one")}",
+            $"commit {(commit.ExitCode == 0 ? commit.Output.Trim() : "could not be read")}",
             changes.Length == 0 ? "no uncommitted changes" : $"uncommitted changes, in {changes.Length} path(s)"));
     }
 
@@ -533,6 +561,10 @@ int Build(string? output)
 async Task<int> Bundle(Asked asked)
 {
     var (keep, verify) = (asked.Has("--keep"), !asked.Has("--no-verify"));
+    if (keep && asked.Value("--from") is not null)
+    {
+        return Misuse("'bundle --keep' finds both earlier releases' kept zips itself: the oldest that can be upgraded in place and the newest below this version. --from is for 'bundle' as a check, 'adhoc', and 'verify'.");
+    }
     if (keep && !verify)
     {
         return Misuse("A release that is kept has passed verification. --no-verify is for a check, and does not go with --keep.");
@@ -570,7 +602,7 @@ async Task<int> Bundle(Asked asked)
         var (head, tagged) = (Git("rev-parse", "--verify", "-q", "HEAD"), Git("rev-parse", "--verify", "-q", $"refs/tags/v{version}^{{commit}}"));
         if (head.ExitCode != 0 || tagged.ExitCode != 0)
         {
-            return Refuse($"There is no tag v{version}, and 'bundle --keep' builds a version's release from its tag and from nothing else. {otherwise}");
+            return Refuse($"Git could not read HEAD or the commit of tag v{version}, so the commit to build is not known. 'bundle --keep' builds from its tag and nothing else. {otherwise}");
         }
 
         // SECURITY INVARIANT: a version is built once. Whether it has been is read from its tag, so a tag whose
@@ -583,9 +615,9 @@ async Task<int> Bundle(Asked asked)
 
         // A tag that names a release was made by 'release', which kept that release as it made the tag. The
         // version has its one build, and it is that zip, wherever it is now.
-        if (ShaNamedBy("v" + version) is { } released)
+        if (AnnotationOf("v" + version).Sha256 is { } released)
         {
-            return Refuse($"The tag v{version} names its release: SHA-256 {released}. Version {version} was released where it was tagged, and nothing builds it again: a version names one build for good. The zip to hold is the one with that SHA-256.");
+            return Refuse($"The tag v{version} names its release: SHA-256 {released}. Version {version} was released where it was tagged, and nothing builds it again as a kept release: a version names one build for good. The zip to hold is the one with that SHA-256.");
         }
 
         if (tagged.Output.Trim() != head.Output.Trim())
@@ -593,7 +625,7 @@ async Task<int> Bundle(Asked asked)
             return Refuse($"The tag v{version} is on commit {tagged.Output.Trim()}, and what is checked out is commit {head.Output.Trim()}. A version's release is built from its tag's commit and no other.");
         }
 
-        var changes = Git("status", "--porcelain").Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var changes = GitRead("status", "--porcelain").Split('\n', StringSplitOptions.RemoveEmptyEntries);
         if (changes.Length > 0)
         {
             return Refuse($"The tree has changes, in {changes.Length} path(s), so it is not what the tag v{version} names:\n  "
@@ -631,11 +663,6 @@ async Task<int> Bundle(Asked asked)
         // release's own zip, where that is kept. Where it is not, as on a build runner, the tag has to say that
         // the upgrade was proven where the tag was made, in the line 'release --elsewhere' writes when it has
         // proven it: then this builds and verifies without that upgrade, and says where it was proven.
-        if (keep && asked.Value("--from") is not null && UpgradesNotProven(version, asked.Value("--from"), upgrades) is { } unproven)
-        {
-            return Refuse(unproven);
-        }
-
         for (var index = 0; keep && index < upgrades.Count; index++)
         {
             if (upgrades[index].Zip is not null)
@@ -643,7 +670,7 @@ async Task<int> Bundle(Asked asked)
                 continue;
             }
 
-            if (UpgradeProvenAtTheTag("v" + version, upgrades[index].From) is not { } line)
+            if (UpgradeProvenAtTheTag("v" + version, upgrades[index].From, runtime) is not { } line)
             {
                 return Refuse($"The upgrade: {upgrades[index].Said}. And the tag v{version} does not say that it was proven where the tag was made, as a tag made by 'release --elsewhere' does. A version's release is not kept without that upgrade proven, here or there.");
             }
@@ -659,7 +686,23 @@ async Task<int> Bundle(Asked asked)
     var work = Scratch();
     try
     {
-        if ((built = BuildRelease(repository, version, runtime, work)) is null)
+        var source = keep ? CopyCommit(taggedCommit!, work) : repository;
+        if (source is null)
+        {
+            return 1;
+        }
+
+        if (verify)
+        {
+            if (SnapshotUpgrades(upgrades, work) is not { } snapshots)
+            {
+                return 1;
+            }
+
+            upgrades = snapshots;
+        }
+
+        if ((built = BuildRelease(source, version, runtime, Directory.CreateDirectory(Path.Combine(work, "built")).FullName)) is null)
         {
             return 1;
         }
@@ -671,7 +714,7 @@ async Task<int> Bundle(Asked asked)
         else
         {
             Console.WriteLine("Verifying the release...");
-            if (await Verification.RunAsync(built.Zip, engine!, ZipsOf(upgrades)) != 0)
+            if (await Verification.RunAsync(new ReleaseZip(built.Zip, built.Sha256), engine!, ZipsOf(upgrades)) != 0)
             {
                 return Refuse(keep ? "The release did not pass verification and was not kept." : "The release did not pass verification.");
             }
@@ -679,7 +722,7 @@ async Task<int> Bundle(Asked asked)
 
         // SECURITY INVARIANT: a release is kept only if it has been seen to work: unzipped, installed into a sandbox
         // by its own installer, every program in it started and exercised against a real engine on test ports.
-        if (keep && (release = Keep(built.Zip, kept)) is null)
+        if (keep && (release = Keep(built.Zip, kept, built.Sha256)) is null)
         {
             return 1;
         }
@@ -699,8 +742,12 @@ async Task<int> Bundle(Asked asked)
     {
         Say("Zip", release);
         Say("Size", $"{new FileInfo(release).Length / 1024.0 / 1024.0:F1} MB");
-        Say("SHA-256", Sha256Of(release));
+        Say("SHA-256", built.Sha256);
         Console.WriteLine($"Kept. This is version {version}'s release, built from its tag v{version}, on commit {taggedCommit}.");
+        if (Environment.GetEnvironmentVariable("GITHUB_OUTPUT") is { Length: > 0 } output)
+        {
+            File.AppendAllText(output, $"sha256={built.Sha256}\n");
+        }
     }
     else if (Directory.Exists(work))
     {
@@ -789,6 +836,12 @@ async Task<int> Adhoc(Asked asked)
     var work = Scratch();
     try
     {
+        if (SnapshotUpgrades(upgrades, work) is not { } snapshots)
+        {
+            return 1;
+        }
+
+        upgrades = snapshots;
         if ((built = BuildRelease(repository, dev, thisMac, work)) is null)
         {
             return 1;
@@ -797,12 +850,12 @@ async Task<int> Adhoc(Asked asked)
         // SECURITY INVARIANT: a release is kept only if it has been seen to work: unzipped, installed into a sandbox
         // by its own installer, every program in it started and exercised against a real engine on test ports.
         Console.WriteLine("Verifying the release...");
-        if (await Verification.RunAsync(built.Zip, engine, ZipsOf(upgrades)) != 0)
+        if (await Verification.RunAsync(new ReleaseZip(built.Zip, built.Sha256), engine, ZipsOf(upgrades)) != 0)
         {
             return Refuse("The dev build did not pass verification and was not kept.");
         }
 
-        if ((release = Keep(built.Zip, keptDev)) is null)
+        if ((release = Keep(built.Zip, keptDev, built.Sha256)) is null)
         {
             return 1;
         }
@@ -817,7 +870,7 @@ async Task<int> Adhoc(Asked asked)
     if (isGit)
     {
         var commit = Git("rev-parse", "--verify", "-q", "HEAD");
-        Say("Built of", $"the tree as it was, {(commit.ExitCode == 0 ? "at commit " + commit.Output.Trim() : "with no commit yet")}{(Git("status", "--porcelain").Output.Trim().Length > 0 ? ", with uncommitted changes" : string.Empty)}");
+        Say("Built of", $"the tree as it was, {(commit.ExitCode == 0 ? "at commit " + commit.Output.Trim() : "with no commit that could be read")}{(GitRead("status", "--porcelain").Trim().Length > 0 ? ", with uncommitted changes" : string.Empty)}");
     }
 
     Say("For", thisMac);
@@ -826,7 +879,7 @@ async Task<int> Adhoc(Asked asked)
     Say("Upgrade", SaidOf(upgrades));
     Say("Zip", release);
     Say("Size", $"{new FileInfo(release).Length / 1024.0 / 1024.0:F1} MB");
-    Say("SHA-256", Sha256Of(release));
+    Say("SHA-256", built.Sha256);
     Console.WriteLine();
     Console.WriteLine("To install it on a Mac that has no SwitchBoard, from a directory only your account can write. 'plan' changes");
     Console.WriteLine("nothing; INSTALL.md in the folder has the steps that follow it:");
@@ -858,7 +911,17 @@ async Task<int> Verify(Asked asked)
         return Misuse("--from names the zip of an earlier release, to upgrade from.");
     }
 
-    return await Verification.RunAsync(Path.GetFullPath(zip), engine, earlier is null ? [] : [Path.GetFullPath(earlier)]);
+    var work = Scratch();
+    try
+    {
+        List<Upgrade> upgrades = earlier is null ? [] : [new Upgrade(VersionIn(earlier) ?? string.Empty, Path.GetFullPath(earlier), "named with --from")];
+        return SnapshotUpgrades(upgrades, work) is { } snapshots
+            ? await Verification.RunAsync(new ReleaseZip(Path.GetFullPath(zip), Sha256Of(zip)), engine, ZipsOf(snapshots)) : 1;
+    }
+    finally
+    {
+        Directory.Delete(work, recursive: true);
+    }
 }
 
 // ---- release --------------------------------------------------------------------------------------------------
@@ -875,6 +938,10 @@ async Task<int> Verify(Asked asked)
 async Task<int> Release(Asked asked)
 {
     var elsewhere = asked.Has("--elsewhere");
+    if (asked.Value("--from") is not null)
+    {
+        return Misuse("'release', with or without --elsewhere, finds both earlier releases' kept zips itself: the oldest that can be upgraded in place and the newest below this version. --from is for 'bundle' as a check, 'adhoc', and 'verify'.");
+    }
     if (Recorded() is not { Version: { } version })
     {
         return Refuse($"There is no version to release: {Recorded().Problem}");
@@ -894,11 +961,11 @@ async Task<int> Release(Asked asked)
     var head = Git("rev-parse", "--verify", "-q", "HEAD");
     if (head.ExitCode != 0)
     {
-        return Refuse("There is no commit yet, so there is nothing to release.");
+        return Refuse("Git could not read HEAD, so no commit is known to release. Nothing was tagged or kept.");
     }
 
     var commit = head.Output.Trim();
-    var changes = Git("status", "--porcelain").Output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+    var changes = GitRead("status", "--porcelain").Split('\n', StringSplitOptions.RemoveEmptyEntries);
     if (changes.Length > 0)
     {
         return Refuse($"The tree has uncommitted changes, in {changes.Length} path(s), so it is not the commit that would be released:\n  "
@@ -932,7 +999,7 @@ async Task<int> Release(Asked asked)
     // What is released has had each of its upgrades proven, here, from the earlier release's own zip. That holds
     // for a version that is only tagged here as well: where it is built, the earlier releases are not at hand,
     // so the tag is what says that their upgrades were proven, and it says so only when they were.
-    if (UpgradesNotProven(version, asked.Value("--from"), upgrades) is { } unproven)
+    if (UpgradesNotProven(upgrades) is { } unproven)
     {
         return Refuse($"{unproven} Nothing was tagged or kept.");
     }
@@ -947,29 +1014,26 @@ async Task<int> Release(Asked asked)
     var work = Scratch();
     try
     {
-        // The copy is the commit and only the commit: what Git has for it, with nothing of the working tree's
-        // that Git ignores, and in another directory than this one.
-        var source = Directory.CreateDirectory(Path.Combine(work, "commit")).FullName;
-        var archive = Path.Combine(work, "commit.tar");
-        if (Git("archive", "--format=tar", "-o", archive, commit).ExitCode != 0 || Run(work, "/usr/bin/tar", "-xf", archive, "-C", source) != 0)
+        if (SnapshotUpgrades(upgrades, work) is not { } snapshots || CopyCommit(commit, work) is not { } source)
         {
-            return Refuse("The commit could not be copied out of Git. Nothing was tagged or kept.");
+            return Refuse("The commit or an earlier release could not be copied and checked. Nothing was tagged or kept.");
         }
 
+        upgrades = snapshots;
         if ((built = BuildRelease(source, version, thisMac, Directory.CreateDirectory(Path.Combine(work, "built")).FullName)) is null)
         {
             return Refuse("The commit did not build as a release. Nothing was tagged or kept.");
         }
 
         Console.WriteLine("Verifying the release...");
-        if (await Verification.RunAsync(built.Zip, engine, ZipsOf(upgrades)) != 0)
+        if (await Verification.RunAsync(new ReleaseZip(built.Zip, built.Sha256), engine, ZipsOf(upgrades)) != 0)
         {
             return Refuse("The release built from the commit did not pass verification. Nothing was tagged or kept.");
         }
 
         // SECURITY INVARIANT: a release is kept only if it has been seen to work: unzipped, installed into a sandbox
         // by its own installer, every program in it started and exercised against a real engine on test ports.
-        if (!elsewhere && (release = Keep(built.Zip, kept)) is null)
+        if (!elsewhere && (release = Keep(built.Zip, kept, built.Sha256)) is null)
         {
             return 1;
         }
@@ -983,9 +1047,9 @@ async Task<int> Release(Asked asked)
     // SHA-256, in the words the tags of the releases before it have. One to be built elsewhere names none.
     // A version that is built elsewhere has no earlier release at hand where it is built, so its tag says, in a
     // line for each, that the upgrade was proven here, and from which zip: 'bundle --keep' reads those lines.
-    var sha256 = release is null ? null : Sha256Of(release);
+    var sha256 = release is null ? null : built.Sha256;
     var proven = string.Join('\n', upgrades.Where(upgrade => upgrade.Zip is not null)
-        .Select(upgrade => $"Upgrade proven from release {upgrade.From}, {Path.GetFileName(upgrade.Zip)}, SHA-256 {Sha256Of(upgrade.Zip!)}, where this was tagged."));
+        .Select(upgrade => $"Upgrade proven from release {upgrade.From}, {Path.GetFileName(upgrade.Zip)}, SHA-256 {upgrade.Sha256}, where this was tagged."));
     string[] says = release is not null ? [$"SwitchBoard {version}", $"Release file  {Path.GetFileName(release)}\nSHA-256       {sha256}"]
         :
         [
@@ -995,13 +1059,13 @@ async Task<int> Release(Asked asked)
         ];
     if (MakeTag(tag, commit, says) is { } failure)
     {
-        // The zip was kept by this run, and it is the version's release only with the tag that names it.
-        if (release is not null)
+        if (release is not null && failure.CertainlyAbsent)
         {
             File.Delete(release);
+            return Refuse($"{failure.Why} The tag is certainly absent. The zip kept by this run was removed: {release}. Nothing is tagged or kept.");
         }
 
-        return Refuse($"{failure}\n{(release is null ? "Nothing was tagged." : $"What this had kept, {release}, is removed again: nothing is tagged and nothing is kept.")}");
+        return Refuse($"{failure.Why} The tag may have been made. {(release is null ? "No zip was kept." : $"The zip is kept at {release}.")} Inspect the tag before doing anything else; do not rebuild this version while it may be tagged.");
     }
 
     Console.WriteLine();
@@ -1019,7 +1083,14 @@ async Task<int> Release(Asked asked)
     }
 
     Say("Tagged", $"{tag}, annotated, on commit {commit}");
-    Console.WriteLine(Git("tag", "-l", "--format=%(contents)", tag).Output.TrimEnd());
+    try
+    {
+        Console.WriteLine(AnnotationOf(tag).Text.TrimEnd());
+    }
+    catch (Exception failed) when (failed is GitQuestionFailed or TimeoutException)
+    {
+        return Refuse($"{failed.Message} The tag may have been made. {(release is null ? "No zip was kept." : $"The zip is kept at {release}.")} Inspect the tag before doing anything else; do not rebuild this version while it may be tagged.");
+    }
     Console.WriteLine();
     Console.WriteLine(release is not null
         ? $"Released. This is version {version}'s release, kept here and named by its tag. Nothing was pushed, and this zip is never uploaded to GitHub: the files of a GitHub release are built there."
@@ -1057,7 +1128,7 @@ async Task<int> FetchEngine(string? into)
         // SECURITY INVARIANT: the engine is fetched over HTTPS and nothing less, with TLS 1.2 or later, from the
         // address written above, and wherever that address sends on to is held to the same. It is fetched
         // directly and never through a proxy: on a Mac that runs an engine, the proxy is that engine. No more is
-        // read than the bound, however much is sent.
+        // read than the bound, however much is sent. One deadline holds over every redirect and the whole body.
         using var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -1068,9 +1139,10 @@ async Task<int> FetchEngine(string? into)
         };
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
         Console.Error.WriteLine($"Fetching mihomo {EngineVersion} for Apple silicon from {EngineAddress} ...");
-        fetched = await FetchAsync(client, new Uri(EngineAddress), EngineMostFetched);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        fetched = await FetchAsync(client, new Uri(EngineAddress), EngineMostFetched, deadline.Token);
     }
-    catch (Exception failed) when (failed is HttpRequestException or TaskCanceledException or IOException or InvalidDataException)
+    catch (Exception failed) when (failed is HttpRequestException or OperationCanceledException or IOException or InvalidDataException)
     {
         return Refuse($"The engine could not be fetched: {failed.Message} Nothing was written.");
     }
@@ -1135,13 +1207,37 @@ async Task<int> FetchEngine(string? into)
 // its zip is never uploaded. The tag has to be on GitHub already: nothing here pushes one.
 int Publish()
 {
+    // SECURITY INVARIANT: a job's output is data, never command text. The workflow's publishing shell has no
+    // expression, and this value is checked before any child is started or any Git state is relied on.
+    var expectedSha256 = Environment.GetEnvironmentVariable("SWITCHBOARD_RELEASE_SHA256");
+    if (expectedSha256 is null || !Regex.IsMatch(expectedSha256, @"\A[0-9a-f]{64}\z"))
+    {
+        return Refuse("'publish' needs SWITCHBOARD_RELEASE_SHA256 in its own environment: sixty-four lower-case hexadecimal digits from this run's build job. Without that evidence nothing is published.");
+    }
+
     // This keeps an accident out: a zip built on a Mac going up because someone ran the word there. It is no
     // defence against someone who sets these on purpose; what GitHub's runner sets, anyone can set.
     var (run, where, server) = (Environment.GetEnvironmentVariable("GITHUB_RUN_ID"), Environment.GetEnvironmentVariable("GITHUB_REPOSITORY"), Environment.GetEnvironmentVariable("GITHUB_SERVER_URL"));
-    if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" || string.IsNullOrEmpty(run) || string.IsNullOrEmpty(where) || string.IsNullOrEmpty(server))
+    if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true")
     {
         return Refuse("'publish' runs in the Release workflow on GitHub's runner, and nowhere else: the files of a GitHub release are built there, and a zip built on a Mac is never uploaded. A version released here is released by its tag and its kept zip.");
     }
+
+    // SECURITY INVARIANT: runner metadata is input, checked before it becomes an API path or advice to run.
+    if (where is null || !Regex.IsMatch(where, @"\A[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9_.-]+\z")
+        || where.Split('/').Any(part => part is "." or ".."))
+    {
+        return Refuse("GITHUB_REPOSITORY is not an owner and a repository name of GitHub's letters. Nothing was published.");
+    }
+    if (server != "https://github.com")
+    {
+        return Refuse("GITHUB_SERVER_URL is not https://github.com, the server publication supports. Nothing was published.");
+    }
+    if (run is null || !Regex.IsMatch(run, @"\A[0-9]+\z"))
+    {
+        return Refuse("GITHUB_RUN_ID is not digits. Nothing was published.");
+    }
+    ReleaseChildren.BeginPublication();
 
     if (Recorded() is not { Version: { } version })
     {
@@ -1154,27 +1250,21 @@ int Publish()
     }
 
     var (tag, name) = ("v" + version, $"switchboard-{version}-{thisMac}.zip");
-    var (head, tagged) = (Git("rev-parse", "--verify", "-q", "HEAD"), Git("rev-parse", "--verify", "-q", $"refs/tags/{tag}^{{commit}}"));
-    if (head.ExitCode != 0 || tagged.ExitCode != 0)
-    {
-        return Refuse($"There is no tag {tag} here. What is published is the release of a version's tag.");
-    }
-
-    if (!IsAnnotated(tag))
-    {
-        return Refuse($"The tag {tag} here is not an annotated tag, so what it says cannot be read, and whether version {version} was released where it was tagged cannot be told. If this checkout fetched the tag as a bare name, fetch the tag itself. Nothing was published.");
-    }
+    // Pin the object once, before deriving either the commit or the annotation. Later local ref movement
+    // cannot change the release identity that this invocation compares with GitHub.
+    var localObject = TagObject(tag);
+    var annotation = AnnotationAt(localObject, tag);
+    var commit = GitRead("rev-parse", "--verify", "-q", localObject + "^{commit}").Trim();
+    var head = GitRead("rev-parse", "--verify", "-q", "HEAD").Trim();
 
     // SECURITY INVARIANT: the files of a GitHub release are built on GitHub's runner and nowhere else. A tag that
     // names a release was made by 'release' on a Mac, which kept that release there: its zip is never uploaded.
-    if (ShaNamedBy(tag) is { } released)
+    if (annotation.Sha256 is { } released)
     {
         return Refuse($"The tag {tag} names its release: SHA-256 {released}. Version {version} was released where it was tagged, on a Mac, and a zip built on a Mac is never uploaded to a GitHub release. Nothing was published.");
     }
 
-    // The notes and the version are read from the tree, so the tree has to be what the tag names.
-    var commit = tagged.Output.Trim();
-    if (commit != head.Output.Trim() || Git("status", "--porcelain").Output.Trim().Length > 0)
+    if (commit != head || GitRead("status", "--porcelain").Trim().Length > 0)
     {
         return Refuse($"The tag {tag} is on commit {commit}, and what is checked out is not that commit, unchanged. The notes that are published are read from the tree, so check the tag out first.");
     }
@@ -1191,9 +1281,23 @@ int Publish()
     }
 
     var work = Scratch();
+    string? gh = null;
+    long? releaseId = null;
+    var creationMayHaveHappened = false;
+    var checkedDraft = false;
     try
     {
-        // What is published is exactly what its manifest says, and is the version it is published as.
+        // SECURITY INVARIANT: what is published is the kept zip whose hash the build job wrote after
+        // verification in this workflow run. The snapshot checked here is also the file handed to gh.
+        var snapshot = Path.Combine(work, name);
+        File.Copy(zip, snapshot);
+        zip = snapshot;
+        var sha256 = Sha256Of(zip);
+        if (sha256 != expectedSha256)
+        {
+            return Refuse($"The zip is not what this run built and verified: SHA-256 {sha256}, expected {expectedSha256}. Nothing was published.");
+        }
+
         var folder = Path.Combine(work, "unzipped", Path.GetFileNameWithoutExtension(zip));
         if (Run(work, "/usr/bin/unzip", "-q", zip, "-d", Path.Combine(work, "unzipped")) != 0
             || new DirectoryReleaseSource(new MacSystem(), folder) is var source && (source.Verify().Count > 0 || source.Manifest?.Version != version))
@@ -1201,29 +1305,38 @@ int Publish()
             return Refuse($"{zip} is not a release of version {version} that matches its own manifest, so it is not published.");
         }
 
-        if (FindOnPath("gh") is not { } gh)
+        if ((gh = FindOnPath("gh")) is null)
         {
             return Refuse("gh, GitHub's command, is not installed, and it is what publishes: it holds the credentials, which this tool never reads. Nothing was published.");
         }
 
-        var onGitHub = Capture(repository, gh, ["api", $"repos/{where}/git/ref/tags/{tag}"]);
+        var onGitHub = Capture(repository, gh, ["api", "--hostname", "github.com", $"repos/{where}/git/ref/tags/{tag}"]);
         if (onGitHub.ExitCode != 0)
         {
             return Refuse($"The tag {tag} is not on GitHub, or gh could not ask: {FirstLine(onGitHub.Error)}\nPushing the tag is the owner's to do, and nothing here does it. Nothing was published.");
         }
 
-        if (Capture(repository, gh, ["release", "view", tag, "--repo", where, "--json", "tagName"]).ExitCode == 0)
+        if (!SameTag(onGitHub.Output, localObject))
         {
-            return Refuse($"The release {tag} is on GitHub already. A version names one build for good, and nothing is published over one: a fix is a new version. Nothing was published.");
+            return Refuse($"The tag {tag} on GitHub is not the annotated tag here, or its object could not be read. Nothing was published. Check the two tags; this tool moves neither.");
+        }
+
+        var existing = Capture(repository, gh, ["api", "--hostname", "github.com", "--paginate", "--slurp", $"repos/{where}/releases"]);
+        if (existing.ExitCode != 0 || ListedRelease(existing.Output, tag) is not { } listed)
+        {
+            return Refuse("GitHub's releases could not be read, so whether this tag already has a release is unknown. Nothing was published.");
+        }
+        if (listed.Id is { } already)
+        {
+            return PublicationFailed(gh, where, tag, already, false, "The release is on GitHub already. A version names one build for good, and nothing is published over one.");
         }
 
         // The SHA-256 beside the zip, as shasum writes and checks it; and the notes: the version's own section,
         // then the file and its SHA-256, the run that built and verified it, and where its upgrades were proven,
         // which is not that run: the tag says where, in the lines 'release --elsewhere' wrote.
-        var sha256 = Sha256Of(zip);
         var beside = Path.Combine(work, name + ".sha256");
         File.WriteAllText(beside, $"{sha256}  {name}\n");
-        var upgrades = UpgradeLinesOf(tag);
+        var upgrades = annotation.Upgrades;
         var text = Path.Combine(work, "notes.md");
         File.WriteAllText(text, $"{notes}\n\n---\n\n`{name}`: SHA-256 `{sha256}`\n\n"
             + $"Built from tag `{tag}`, commit `{commit}`, on GitHub's macOS runner, and verified there, without an upgrade from an earlier release: {server}/{where}/actions/runs/{run}\n"
@@ -1231,21 +1344,67 @@ int Publish()
 
         // A version with a dash in its name, such as 0.3.0-beta.1, comes before the version itself: a prerelease.
         var before = version.Contains('-', StringComparison.Ordinal);
-        string[] publishing =
-        [
-            "release", "create", tag, "--repo", where, "--verify-tag", "--title", $"SwitchBoard {version}", "--notes-file", text,
-            .. before ? new[] { "--prerelease" } : [], zip, beside,
-        ];
-        if (Run(repository, gh, publishing) != 0)
+        // SECURITY INVARIANT: a release becomes public only after its draft holds exactly the two assets
+        // sent, with their sizes and SHA-256 digests. A failure leaves the draft private, with a recovery action.
+        var creation = Path.Combine(work, "create.json");
+        using (var createdFile = File.Create(creation))
+        using (var writer = new Utf8JsonWriter(createdFile))
         {
-            return Refuse($"gh did not publish the release {tag}. What it said is above.");
+            writer.WriteStartObject();
+            writer.WriteString("tag_name", tag);
+            writer.WriteString("name", $"SwitchBoard {version}");
+            writer.WriteString("body", File.ReadAllText(text));
+            writer.WriteBoolean("draft", true);
+            writer.WriteBoolean("prerelease", before);
+            writer.WriteEndObject();
+        }
+        // Once this child is attempted, even an exception or a lost response can mean a draft was created.
+        creationMayHaveHappened = true;
+        var created = Capture(repository, gh, ["api", "--hostname", "github.com", "--method", "POST", $"repos/{where}/releases", "--input", creation]);
+        releaseId = IdOf(created.Output);
+        if (created.ExitCode != 0 || releaseId is null)
+        {
+            return PublicationFailed(gh, where, tag, releaseId, checkedDraft, "The draft could not be created and identified as asked.");
         }
 
-        // Read back from GitHub: the release is there, with both files, and is a prerelease or not as meant.
-        var published = Capture(repository, gh, ["release", "view", tag, "--repo", where, "--json", "assets,isPrerelease"]);
-        if (published.ExitCode != 0 || !HasBoth(published.Output, name, before))
+        // Upload and inspect the ID returned by our creation, never a draft looked up by its tag.
+        foreach (var asset in new[] { zip, beside })
         {
-            return Refuse($"The release {tag} does not read back from GitHub as it was published: {FirstLine(published.ExitCode != 0 ? published.Error : published.Output)}");
+            var uploaded = CaptureUpload(repository, gh,
+                ["api", "--hostname", "github.com", "--method", "POST", $"https://uploads.github.com/repos/{where}/releases/{releaseId}/assets?name={Uri.EscapeDataString(Path.GetFileName(asset))}",
+                 "--header", "Content-Type: application/octet-stream", "--input", asset]);
+            if (uploaded.ExitCode != 0)
+            {
+                return PublicationFailed(gh, where, tag, releaseId, checkedDraft, "The assets could not all be uploaded.");
+            }
+        }
+
+        var drafted = Capture(repository, gh, ["api", "--hostname", "github.com", $"repos/{where}/releases/{releaseId}"]);
+        if (drafted.ExitCode != 0 || !HasBoth(drafted.Output, releaseId.Value, tag, name, before, true, sha256, new FileInfo(zip).Length, Sha256Of(beside), new FileInfo(beside).Length))
+        {
+            return PublicationFailed(gh, where, tag, releaseId, checkedDraft, $"The draft's identity, state and assets do not read back as sent. {ReadbackOf(drafted.Output)}");
+        }
+        checkedDraft = true;
+
+        // SECURITY INVARIANT: the checked draft is opened only while GitHub still names the pinned local tag
+        // object. An owner-configured tag ruleset preventing updates and deletions closes the remaining race.
+        var stillTagged = Capture(repository, gh, ["api", "--hostname", "github.com", $"repos/{where}/git/ref/tags/{tag}"]);
+        if (stillTagged.ExitCode != 0 || !SameTag(stillTagged.Output, localObject))
+        {
+            return PublicationFailed(gh, where, tag, releaseId, checkedDraft, "The tag changed on GitHub, or its binding could not be read again. The checked draft was not made public.");
+        }
+
+        var opening = Path.Combine(work, "open.json");
+        File.WriteAllText(opening, "{\"draft\":false}");
+        if (Capture(repository, gh, ["api", "--hostname", "github.com", "--method", "PATCH", $"repos/{where}/releases/{releaseId}", "--input", opening]).ExitCode != 0)
+        {
+            return PublicationFailed(gh, where, tag, releaseId, checkedDraft, "The fully checked draft could not be made public as asked.");
+        }
+
+        var published = Capture(repository, gh, ["api", "--hostname", "github.com", $"repos/{where}/releases/{releaseId}"]);
+        if (published.ExitCode != 0 || !HasBoth(published.Output, releaseId.Value, tag, name, before, false, sha256, new FileInfo(zip).Length, Sha256Of(beside), new FileInfo(beside).Length))
+        {
+            return PublicationFailed(gh, where, tag, releaseId, checkedDraft, $"The public release does not read back as asked. {ReadbackOf(published.Output)}");
         }
 
         Console.WriteLine();
@@ -1255,24 +1414,147 @@ int Publish()
         Say("Commit", commit);
         return 0;
     }
-    finally
+    catch (Exception failed)
     {
-        Directory.Delete(work, recursive: true);
+        return creationMayHaveHappened && gh is not null
+            ? PublicationFailed(gh, where, tag, releaseId, checkedDraft, $"Publication stopped after a child or file operation failed ({failed.GetType().Name}).")
+            : Refuse($"Publication stopped before creation ({failed.GetType().Name}). Nothing was published.");
     }
-
-    static bool HasBoth(string answer, string name, bool before)
+    finally
     {
         try
         {
-            using var release = JsonDocument.Parse(answer);
-            var files = release.RootElement.GetProperty("assets").EnumerateArray().Select(file => file.GetProperty("name").GetString()).ToList();
-            return files.Contains(name) && files.Contains(name + ".sha256") && release.RootElement.GetProperty("isPrerelease").GetBoolean() == before;
+            Directory.Delete(work, recursive: true);
         }
-        catch (Exception unreadable) when (unreadable is JsonException or KeyNotFoundException or InvalidOperationException)
+        catch (Exception failed)
         {
-            return false;
+            Console.Error.WriteLine($"Scratch cleanup failed separately ({failed.GetType().Name}): {work}. Remove this directory by hand. The publication result above still holds.");
         }
     }
+}
+
+static bool SameTag(string answer, string localObject)
+{
+    try
+    {
+        using var tag = JsonDocument.Parse(answer);
+        var pointed = tag.RootElement.GetProperty("object");
+        return pointed.GetProperty("type").GetString() == "tag" && pointed.GetProperty("sha").GetString() == localObject;
+    }
+    catch (Exception unreadable) when (unreadable is JsonException or KeyNotFoundException or InvalidOperationException)
+    {
+        return false;
+    }
+}
+
+// Only the metadata checked above is reported, never a release body or any credential.
+static string ReadbackOf(string answer)
+{
+    try
+    {
+        using var json = JsonDocument.Parse(answer);
+        var release = json.RootElement;
+        return $"Read back: ID {release.GetProperty("id").GetInt64()}, tag {release.GetProperty("tag_name").GetString()}, draft {release.GetProperty("draft").GetBoolean()}, prerelease {release.GetProperty("prerelease").GetBoolean()}; assets: "
+            + string.Join(", ", release.GetProperty("assets").EnumerateArray().Select(asset => $"{asset.GetProperty("name").GetString()}, {asset.GetProperty("size").GetInt64()} bytes, {asset.GetProperty("digest").GetString()}")) + ".";
+    }
+    catch (Exception unreadable) when (unreadable is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+    {
+        return "The release metadata could not be read.";
+    }
+}
+
+static bool HasBoth(string answer, long id, string tag, string name, bool before, bool draft, string sha256, long size, string besideSha256, long besideSize)
+{
+    try
+    {
+        using var release = JsonDocument.Parse(answer);
+        var files = release.RootElement.GetProperty("assets").EnumerateArray().ToList();
+        return release.RootElement.GetProperty("id").GetInt64() == id
+            && release.RootElement.GetProperty("tag_name").GetString() == tag
+            && files.Count == 2 && files.Any(file => Matches(file, name, sha256, size))
+            && files.Any(file => Matches(file, name + ".sha256", besideSha256, besideSize))
+            && release.RootElement.GetProperty("prerelease").GetBoolean() == before
+            && release.RootElement.GetProperty("draft").GetBoolean() == draft;
+    }
+    catch (Exception unreadable) when (unreadable is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+    {
+        return false;
+    }
+
+    static bool Matches(JsonElement file, string name, string hash, long size) =>
+        file.GetProperty("name").GetString() == name && file.GetProperty("size").GetInt64() == size
+            && file.GetProperty("digest").GetString() == "sha256:" + hash;
+}
+
+// IDs come only from a creation response or a successful recovery listing, never from a by-tag draft lookup.
+static long? IdOf(string answer)
+{
+    try
+    {
+        using var json = JsonDocument.Parse(answer);
+        return json.RootElement.GetProperty("id").GetInt64() is > 0 and var id ? id : null;
+    }
+    catch (Exception unreadable) when (unreadable is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+    {
+        return null;
+    }
+}
+
+static (long? Id, bool? Draft)? ListedRelease(string answer, string tag)
+{
+    try
+    {
+        using var json = JsonDocument.Parse(answer);
+        // --paginate --slurp gives one array per page. Accept a single page too, for an API stand-in.
+        var pages = json.RootElement.EnumerateArray().ToList();
+        var releases = pages.SelectMany(page => page.ValueKind == JsonValueKind.Array ? page.EnumerateArray().ToArray() : new[] { page });
+        var matching = releases.Where(release => release.GetProperty("tag_name").GetString() == tag).ToList();
+        return matching.Count == 0 ? (null, null)
+            : matching.Count == 1 && matching[0].GetProperty("id").GetInt64() is > 0 and var id
+                ? (id, matching[0].GetProperty("draft").GetBoolean()) : null;
+    }
+    catch (Exception unreadable) when (unreadable is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+    {
+        return null;
+    }
+}
+
+int PublicationFailed(string gh, string where, string tag, long? id, bool checkedDraft, string why)
+{
+    ReleaseChildren.BeginRecovery();
+    var state = "its state could not be read; a public release may be there";
+    try
+    {
+        var now = Capture(repository, gh, id is { } known
+            ? ["api", "--hostname", "github.com", $"repos/{where}/releases/{known}"]
+            : ["api", "--hostname", "github.com", "--paginate", "--slurp", $"repos/{where}/releases"]);
+        if (now.ExitCode == 0)
+        {
+            if (id is null && ListedRelease(now.Output, tag) is { } listed)
+            {
+                id = listed.Id;
+                state = listed.Draft is null ? "no release is there" : listed.Draft.Value ? "a draft is there" : "a public release is there";
+            }
+            else if (id is not null)
+            {
+                using var release = JsonDocument.Parse(now.Output);
+                if (release.RootElement.GetProperty("id").GetInt64() == id)
+                {
+                    state = (release.RootElement.GetProperty("draft").GetBoolean() ? "a draft is there" : "a public release is there")
+                        + (release.RootElement.GetProperty("tag_name").GetString() == tag ? string.Empty : ", with an unexpected tag");
+                }
+            }
+        }
+    }
+    catch (Exception)
+    {
+        // A failed recovery child is itself unknown state; it must never replace the recovery report.
+    }
+    var inspect = id is { } observed ? $"gh api --hostname github.com {Quoted($"repos/{where}/releases/{observed}", always: true)}" : $"gh api --hostname github.com --paginate {Quoted($"repos/{where}/releases", always: true)}";
+    var draftAdvice = checkedDraft
+        ? "If it remains a draft, it was a fully checked draft before publication was attempted; inspect the tag binding and assets before deciding whether to publish it by ID or remove it and retry with this same verified zip."
+        : "If it is a draft, inspect and remove that unverified draft before retrying with this same verified zip.";
+    return Refuse($"{why} GitHub now: {state}, for {tag}{(id is { } found ? $", release ID {found}" : string.Empty)}. Inspect it with:\n  {inspect}\n{draftAdvice} If it is public, check its assets before doing anything else. Do not rebuild the version. This tool has removed nothing on GitHub.");
 }
 
 // ---- what a word is given, and what the tree says -------------------------------------------------------------
@@ -1387,34 +1669,8 @@ static List<Kept> KeptIn(string directory) =>
 // Keeps a zip under its own name in a directory, and never in place of another: it is copied in beside the
 // name it will have and then given that name, which fails when the name is taken. Says the path it is kept
 // at, or nothing after saying why it was not kept.
-static string? Keep(string zipped, string directory)
-{
-    Directory.CreateDirectory(directory);
-    var target = Path.Combine(directory, Path.GetFileName(zipped));
-    var arriving = Path.Combine(directory, $".{Path.GetFileName(zipped)}.{Path.GetRandomFileName()[..6]}");
-    try
-    {
-        File.Copy(zipped, arriving);
-        File.Move(arriving, target, overwrite: false);
-    }
-    catch (IOException) when (File.Exists(target))
-    {
-        Console.Error.WriteLine($"{target} was kept while this one was being built, and nothing is kept in place of a kept release. This one was not kept.");
-        return null;
-    }
-    finally
-    {
-        File.Delete(arriving);
-    }
-
-    if (Sha256Of(target) != Sha256Of(zipped))
-    {
-        Console.Error.WriteLine($"{target} is not the zip that was verified. Delete it; nothing was kept.");
-        return null;
-    }
-
-    return target;
-}
+static string? Keep(string zipped, string directory, string expectedSha256) =>
+    ReleaseFiles.Keep(zipped, directory, expectedSha256);
 
 // The engine a release is verified against: the one that was named, or the mihomo on the path. The installer
 // follows no link, so it is given the file itself: a program found on the path is often a link to where a
@@ -1506,53 +1762,109 @@ List<Upgrade>? UpgradesFrom(string? named, string version, string runtime)
     ];
 }
 
-// The SHA-256 that a version's tag names for its release, in the tag's own words, or nothing: when there is no
-// such tag here, when it is no annotated tag, and when it names none, as the tag of a version that is built
-// elsewhere than it was tagged.
-string? ShaNamedBy(string tag) =>
-    IsAnnotated(tag)
-        && Regex.Match(Git("tag", "--list", "--format=%(contents)", tag).Output, @"^SHA-256[ \t]+(?<sha>[0-9a-f]{64})[ \t]*$", RegexOptions.Multiline) is { Success: true } named
-        ? named.Groups["sha"].Value
-        : null;
+// An annotation is always read from the pinned object, through the same strict reader. A malformed
+// declaration is never absence, including when the tag belongs to an earlier upgrade baseline.
+TagAnnotation AnnotationOf(string tag) => AnnotationAt(TagObject(tag), tag);
+
+string TagObject(string tag)
+{
+    var pinned = GitRead("rev-parse", "--verify", $"refs/tags/{tag}").Trim();
+    if (GitRead("cat-file", "-t", pinned).Trim() != "tag")
+    {
+        throw new GitQuestionFailed($"The tag {tag} here is not an annotated tag, so what it says cannot be read.");
+    }
+    return pinned;
+}
+
+TagAnnotation AnnotationAt(string pinned, string tag)
+{
+    var objectText = GitRead("cat-file", "tag", pinned);
+    var begins = objectText.IndexOf("\n\n", StringComparison.Ordinal);
+    var annotation = ReadAnnotation(begins < 0 ? string.Empty : objectText[(begins + 2)..], tag[1..]);
+    return annotation.Kind != TagKind.Unreadable ? annotation
+        : throw new GitQuestionFailed($"The annotation of tag {tag} cannot be read as either a release built where it was tagged or a release to be built elsewhere. Nothing is built or published from an unreadable tag.");
+}
+
+// SECURITY INVARIANT: unknown is never permission to build a version again. Except for the one fixed historical
+// release above, a tag has exactly one declaration: a release file and its hash, or the whole statement that
+// its release is built elsewhere. Anything else, including a damaged hash or both declarations together, is
+// unreadable and is refused.
+//
+// A tag that names its release may say more after its two lines, as the tags of 0.2.0 and 0.2.1 do, which
+// were written by hand before this tool wrote tags: what was checked, and what the release was for. Those
+// are words, and nothing is read from them. They may not hold what could be taken for a declaration said
+// again or said otherwise: a hash or its name in any spelling, a zip's name, or anything of an upgrade or of
+// a release built elsewhere. A tag that holds one is unreadable, so that no two readers can take two things
+// from it. What this tool writes into such a tag is the two lines and nothing after them.
+static bool AreOnlyWords(string line) =>
+    !Regex.IsMatch(line, @"(?i)sha-?\s*256|release\s+file|[0-9a-f]{64}|switchboard-\S*\.zip|upgrade\s+proven|built\s+from\s+this\s+tag|release\s+workflow");
+
+static TagAnnotation ReadAnnotation(string text, string version)
+{
+    // Normalize once; classification and upgrade evidence consume these same lines.
+    var normalized = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+    var lines = normalized.Split('\n');
+    var files = lines.Where(line => line.StartsWith("Release file", StringComparison.Ordinal)).ToArray();
+    var hashes = lines.Where(line => line.StartsWith("SHA-256", StringComparison.Ordinal)).ToArray();
+    const string elsewhere = "The release of this version is built from this tag by the Release workflow on GitHub. Its SHA-256 is on the release that workflow publishes.";
+    var declarations = lines.Count(line => line == elsewhere);
+    var heading = $"SwitchBoard {version}";
+    if (lines.FirstOrDefault() != heading || lines.Count(line => line == heading) != 1)
+    {
+        return new(TagKind.Unreadable, null, []);
+    }
+
+    // This exact historical version has an independently pinned zip identity. Its annotation predates this
+    // schema; no text in it can authorize rebuilding or substitute another hash, and no other tag gets this.
+    if (version == HistoricalRelease)
+    {
+        return new(TagKind.Here, HistoricalReleaseSha256, [], normalized);
+    }
+
+    if (files.Length == 1 && hashes.Length == 1 && declarations == 0
+        && lines.All(line => string.IsNullOrWhiteSpace(line) || line == heading || line == files[0] || line == hashes[0] || AreOnlyWords(line))
+        && Regex.IsMatch(files[0], $@"\ARelease file[ \t]+switchboard-{Regex.Escape(version)}-osx-(?:arm64|x64)\.zip[ \t]*\z")
+        && Regex.Match(hashes[0], @"\ASHA-256[ \t]+(?<sha>[0-9a-fA-F]{64})[ \t]*\z") is { Success: true } hash)
+    {
+        return new(TagKind.Here, hash.Groups["sha"].Value.ToLowerInvariant(), [], normalized);
+    }
+
+    return declarations == 1 && files.Length == 0 && hashes.Length == 0
+        && lines.All(line => string.IsNullOrWhiteSpace(line) || line == heading || line == elsewhere
+            || Regex.IsMatch(line, @"\AUpgrade proven from release \S+, switchboard-\S+-osx-(?:arm64|x64)\.zip, SHA-256 [0-9a-f]{64}, where this was tagged\.\z"))
+        ? new(TagKind.Elsewhere, null, [.. lines.Where(line => line.StartsWith("Upgrade proven from release ", StringComparison.Ordinal))], normalized)
+        : new(TagKind.Unreadable, null, []);
+}
 
 // Whether a tag is here and has words of its own: an annotated tag, and not a bare name for a commit.
 bool IsAnnotated(string tag) =>
-    isGit && Git("cat-file", "-t", $"refs/tags/{tag}").Output.Trim() == "tag";
+    isGit && GitRead("cat-file", "-t", $"refs/tags/{tag}").Trim() == "tag";
 
 // Makes an annotated tag on a commit, which says each of the paragraphs it is given, and reads it back. Nothing
-// when the tag stands as asked, and otherwise why it does not.
-string? MakeTag(string tag, string commit, string[] says)
+// when the tag stands as asked, and otherwise why it does not, and whether it is certainly absent.
+TagFailure? MakeTag(string tag, string commit, string[] says)
 {
     var made = Git(["tag", "-a", tag, .. says.SelectMany(paragraph => new[] { "-m", paragraph }), commit]);
     var points = Git("rev-parse", "--verify", "-q", $"refs/tags/{tag}^{{commit}}");
     var kind = Git("cat-file", "-t", $"refs/tags/{tag}");
-    return made.ExitCode == 0 && points.Output.Trim() == commit && kind.Output.Trim() == "tag"
-        ? null
-        : $"The tag {tag} was not made as asked: {(made.Error.Trim() is { Length: > 0 } said ? said : "it does not read back as an annotated tag on the commit")}";
-}
-
-// Why a version is not released for want of an upgrade that is proven, or nothing when each is. What is released
-// has had its upgrade proven from each earlier release an installation may be upgraded from, from that release's
-// own zip: the oldest that can be upgraded in place, and the newest below this version. Where one zip was named
-// outright, it has to be the oldest release's own.
-static string? UpgradesNotProven(string version, string? named, List<Upgrade> upgrades)
-{
-    if (ReleaseOrder.Numbered(version) == ReleaseOrder.Numbered(Layout.OldestUpgradable))
+    if (made.ExitCode == 0 && points.ExitCode == 0 && kind.ExitCode == 0 && points.Output.Trim() == commit && kind.Output.Trim() == "tag")
     {
         return null;
     }
 
-    if (named is not null)
-    {
-        return upgrades[0].From == Layout.OldestUpgradable
-            ? null
-            : $"{upgrades[0].Zip} is {(upgrades[0].From.Length == 0 ? "not a release that can be read" : "release " + upgrades[0].From)}. Where one zip is named, a version's release has its upgrade proven from release {Layout.OldestUpgradable}, the oldest that can be upgraded in place, and from no other.";
-    }
+    // A failed read-back does not undo a tag. Only an answered list with no such ref proves it absent.
+    var listed = Git("for-each-ref", "--format=%(refname)", $"refs/tags/{tag}");
+    return new TagFailure($"The tag {tag} was not made as asked: {(made.Error.Trim() is { Length: > 0 } said ? said : "it does not read back as an annotated tag on the commit")}", made.ExitCode != 0 && listed.ExitCode == 0 && listed.Output.Trim().Length == 0);
+}
 
-    return upgrades.FirstOrDefault(upgrade => upgrade.Zip is null) is { } missing
+// Why a version is not released for want of an upgrade that is proven, or nothing when each is. What is released
+// has had its upgrade proven from each earlier release an installation may be upgraded from, from that release's
+// own zip: the oldest that can be upgraded in place, and the newest below this version. These words find both
+// zips themselves, and no named zip takes the place of either.
+static string? UpgradesNotProven(List<Upgrade> upgrades) =>
+    upgrades.FirstOrDefault(upgrade => upgrade.Zip is null) is { } missing
         ? $"The upgrade: {missing.Said}. A version is not released without it. Put that zip there."
         : null;
-}
 
 // Says, before anything is built, what each upgrade will be proven from, or that it will not be.
 static void Announce(List<Upgrade> upgrades)
@@ -1573,19 +1885,16 @@ static string SaidOf(List<Upgrade> upgrades) =>
         ? $"none to prove: this is release {Layout.OldestUpgradable}'s own number, the oldest that can be upgraded in place"
         : string.Join('\n', upgrades.Select(upgrade => upgrade.Said));
 
-static List<string> ZipsOf(List<Upgrade> upgrades) =>
-    [.. upgrades.Where(upgrade => upgrade.Zip is not null).Select(upgrade => upgrade.Zip!)];
+static List<ReleaseZip> ZipsOf(List<Upgrade> upgrades) =>
+    [.. upgrades.Where(upgrade => upgrade.Zip is not null).Select(upgrade => new ReleaseZip(upgrade.Zip!, upgrade.Sha256!))];
 
 // The lines of a tag that say an upgrade was proven where the tag was made: what 'release --elsewhere' writes
 // for each upgrade it has proven, and nothing else writes.
-List<string> UpgradeLinesOf(string tag) =>
-    !IsAnnotated(tag)
-        ? []
-        : [.. Regex.Matches(Git("tag", "--list", "--format=%(contents)", tag).Output, @"^Upgrade proven from release \S+, switchboard-\S+\.zip, SHA-256 [0-9a-f]{64}, where this was tagged\.$", RegexOptions.Multiline).Select(line => line.Value)];
+List<string> UpgradeLinesOf(string tag) => [.. AnnotationOf(tag).Upgrades];
 
 // The line of a tag that says the upgrade from one earlier release was proven where the tag was made, or nothing.
-string? UpgradeProvenAtTheTag(string tag, string from) =>
-    UpgradeLinesOf(tag).FirstOrDefault(line => line.StartsWith($"Upgrade proven from release {from}, switchboard-{from}-", StringComparison.Ordinal));
+string? UpgradeProvenAtTheTag(string tag, string from, string runtime) =>
+    UpgradeLinesOf(tag).FirstOrDefault(line => line.StartsWith($"Upgrade proven from release {from}, switchboard-{from}-{runtime}.zip, SHA-256 ", StringComparison.Ordinal));
 
 // This version's section of the release notes, as a release has it: filled in, from the line after the heading
 // that is the version's to the next heading of a release. Nothing, and why, when there is no such section.
@@ -1612,7 +1921,7 @@ static string FirstLine(string text) =>
 
 // Fetches what is at an address over HTTPS, following where it is sent on to only while that is HTTPS too, and
 // reading no more than a bound.
-static async Task<byte[]> FetchAsync(HttpClient client, Uri address, int most)
+static async Task<byte[]> FetchAsync(HttpClient client, Uri address, int most, CancellationToken deadline)
 {
     for (var sentOn = 0; sentOn <= 5; sentOn++)
     {
@@ -1621,7 +1930,7 @@ static async Task<byte[]> FetchAsync(HttpClient client, Uri address, int most)
             throw new InvalidDataException($"It was sent on to {address.Scheme}://{address.Host}, which is not HTTPS.");
         }
 
-        using var answer = await client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead);
+        using var answer = await client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, deadline);
         if ((int)answer.StatusCode is 301 or 302 or 303 or 307 or 308 && answer.Headers.Location is { } next)
         {
             address = next.IsAbsoluteUri ? next : new Uri(address, next);
@@ -1638,10 +1947,10 @@ static async Task<byte[]> FetchAsync(HttpClient client, Uri address, int most)
             throw new InvalidDataException($"It is {answer.Content.Headers.ContentLength} bytes, and no more than {most} are read.");
         }
 
-        await using var body = await answer.Content.ReadAsStreamAsync();
+        await using var body = await answer.Content.ReadAsStreamAsync(deadline);
         using var kept = new MemoryStream();
         var buffer = new byte[81920];
-        while (await body.ReadAsync(buffer) is var read and > 0)
+        while (await body.ReadAsync(buffer, deadline) is var read and > 0)
         {
             if (kept.Length + read > most)
             {
@@ -1710,12 +2019,84 @@ static string? VersionIn(string zip)
 
 // The tags that name a version, in the order Git lists them, or nothing where this is not a Git repository.
 List<string>? Tags() =>
-    isGit ? [.. Git("tag", "--list", "v*").Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(tag => tag.Trim())] : null;
+    isGit ? [.. GitRead("tag", "--list", "v*").Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(tag => tag.Trim())] : null;
 
 // Git, asked about this repository and no other, and told to take no lock it could do without, so that asking
 // writes nothing.
 (int ExitCode, string Output, string Error) Git(params string[] arguments) =>
     Capture(repository, "git", ["--no-optional-locks", .. arguments]);
+
+// A question a word relies on has to have been answered. A failed status is not a clean tree, and a failed
+// list is not the absence of a tag. Missing refs are handled by the callers that explicitly ask about absence.
+string GitRead(params string[] arguments)
+{
+    var answer = Git(arguments);
+    return answer.ExitCode == 0 ? answer.Output
+        : throw new GitQuestionFailed($"Git could not answer 'git {string.Join(' ', arguments)}' (exit {answer.ExitCode}): {FirstLine(answer.Error)}. Its state is not known, so this word stops.");
+}
+
+string? CopyCommit(string commit, string work)
+{
+    var source = Directory.CreateDirectory(Path.Combine(work, "commit")).FullName;
+    var archive = Path.Combine(work, "commit.tar");
+    if (Git("archive", "--format=tar", "-o", archive, commit).ExitCode != 0 || Run(work, "/usr/bin/tar", "-xf", archive, "-C", source) != 0)
+    {
+        Refuse("The commit could not be copied out of Git. Nothing was built from it.");
+        return null;
+    }
+
+    Console.WriteLine($"Building from commit {commit}, copied out of Git into {source}.");
+    return source;
+}
+
+// SECURITY INVARIANT: nothing of an earlier release is run before its snapshot has been held to its own
+// manifest, its expected version, and its release hash (the historical hash is pinned in this tool). What is run and what a tag names is this
+// copy alone: replacing the original during a build cannot change the evidence.
+List<Upgrade>? SnapshotUpgrades(List<Upgrade> upgrades, string work)
+{
+    var snapshots = new List<Upgrade>();
+    foreach (var upgrade in upgrades)
+    {
+        if (upgrade.Zip is null)
+        {
+            snapshots.Add(upgrade);
+            continue;
+        }
+
+        var directory = Directory.CreateDirectory(Path.Combine(work, "baselines", snapshots.Count.ToString(CultureInfo.InvariantCulture))).FullName;
+        var zip = Path.Combine(directory, Path.GetFileName(upgrade.Zip));
+        File.Copy(upgrade.Zip, zip);
+        var sha256 = Sha256Of(zip);
+        var tag = "v" + upgrade.From;
+        var named = Tags()?.Contains(tag) == true ? AnnotationOf(tag).Sha256
+            : upgrade.From == HistoricalRelease ? HistoricalReleaseSha256 : null;
+        if (named is null)
+        {
+            Refuse($"The earlier release {upgrade.From} has no release hash that can be read from tag {tag}. Nothing of it was run.");
+            return null;
+        }
+        if (named != sha256)
+        {
+            Refuse($"The earlier release {upgrade.From} is not the zip its tag {tag} names: SHA-256 {sha256}, expected {named}. Nothing of it was run.");
+            return null;
+        }
+        Console.WriteLine($"The earlier zip matches tag {tag}: SHA-256 {sha256}.");
+
+        var unpacked = Path.Combine(directory, "unzipped");
+        var folder = Path.Combine(unpacked, Path.GetFileNameWithoutExtension(zip));
+        if (Run(work, "/usr/bin/unzip", "-q", zip, "-d", unpacked) != 0
+            || new DirectoryReleaseSource(new MacSystem(), folder) is var source
+                && (source.Verify().Count > 0 || source.Manifest?.Version != upgrade.From || ReleaseOrder.Place(upgrade.From) is null))
+        {
+            Refuse($"The earlier zip {Path.GetFileName(zip)} is not release {upgrade.From} matching its own manifest. Nothing of it was run.");
+            return null;
+        }
+
+        snapshots.Add(upgrade with { Zip = zip, Sha256 = sha256 });
+    }
+
+    return snapshots;
+}
 
 // ---- building -------------------------------------------------------------------------------------------------
 
@@ -1768,7 +2149,7 @@ Built? BuildRelease(string source, string version, string runtime, string work)
         return null;
     }
 
-    return new Built(name, folder, zipped, manifest);
+    return new Built(name, folder, zipped, manifest, Sha256Of(zipped));
 }
 
 // Where the documents a release carries are, in the source in a directory.
@@ -1986,13 +2367,7 @@ static bool IsExecutable(string path) =>
 
 // A directory of this tool's own to build in, which no other account can enter, under /private/tmp: the real
 // directory, because on a Mac /tmp is a link to it. Whoever asks for it deletes it.
-static string Scratch()
-{
-    var made = Capture("/private/tmp", "/usr/bin/mktemp", "-d", "/private/tmp/sbr.XXXXXX");
-    return made.ExitCode == 0 && Directory.Exists(made.Output.Trim())
-        ? made.Output.Trim()
-        : throw new InvalidOperationException($"No directory could be made under /private/tmp: {made.Error.Trim()}");
-}
+static string Scratch() => WithNoLinkOnTheWay(ReleaseFiles.Scratch("sbr."));
 
 static string Sha256Of(string file)
 {
@@ -2001,8 +2376,8 @@ static string Sha256Of(string file)
 }
 
 // A word of a command as a shell takes it: as it stands when nothing in it means anything to a shell.
-static string Quoted(string word) =>
-    word.Length > 0 && word.All(character => char.IsAsciiLetterOrDigit(character) || character is '/' or '.' or '-' or '_' or ':' or '+' or '=' or ',')
+static string Quoted(string word, bool always = false) =>
+    !always && word.Length > 0 && word.All(character => char.IsAsciiLetterOrDigit(character) || character is '/' or '.' or '-' or '_' or ':' or '+' or '=' or ',')
         ? word
         : "'" + word.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
 
@@ -2024,11 +2399,8 @@ static void CopyDirectory(string from, string to)
 // A release is the same recipe wherever it is built. A build runner sets CI, and the repository's build takes
 // that for a continuous-integration build, which maps paths and restores in its own way: so nothing this tool
 // starts is told of it. What a release needs of that, the locked restore and the path map, it asks for itself.
-static ProcessStartInfo WithoutTheRunnersWord(ProcessStartInfo start)
-{
-    start.Environment.Remove("CI");
-    return start;
-}
+static ProcessStartInfo WithoutTheRunnersWord(ProcessStartInfo start) =>
+    ReleaseChildren.Prepare(start, forGitHub: Path.GetFileName(start.FileName) == "gh");
 
 // Runs a program and lets it write where this writes.
 static int Run(string workingDirectory, string program, params string[] arguments)
@@ -2040,7 +2412,7 @@ static int Run(string workingDirectory, string program, params string[] argument
     }
 
     using var process = Process.Start(start) ?? throw new InvalidOperationException($"{program} could not be started.");
-    process.WaitForExit();
+    ReleaseChildren.Wait(process);
     return process.ExitCode;
 }
 
@@ -2054,10 +2426,16 @@ static (int ExitCode, string Output, string Error) Capture(string workingDirecto
     }
 
     using var process = Process.Start(start) ?? throw new InvalidOperationException($"{program} could not be started.");
-    var output = process.StandardOutput.ReadToEndAsync();
-    var error = process.StandardError.ReadToEndAsync();
-    process.WaitForExit();
-    return (process.ExitCode, output.GetAwaiter().GetResult(), error.GetAwaiter().GetResult());
+    return ReleaseChildren.Capture(process);
+}
+
+// Asset bytes get twelve minutes, still within the publication's twenty-minute budget.
+static (int ExitCode, string Output, string Error) CaptureUpload(string workingDirectory, string program, params string[] arguments)
+{
+    var start = WithoutTheRunnersWord(new ProcessStartInfo(program) { WorkingDirectory = workingDirectory, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true });
+    foreach (var argument in arguments) start.ArgumentList.Add(argument);
+    using var process = Process.Start(start) ?? throw new InvalidOperationException($"{program} could not be started.");
+    return ReleaseChildren.Capture(process, upload: true);
 }
 
 /// <summary>What a word was given: the one thing that is no option, where it takes one, and each option under its name.</summary>
@@ -2075,7 +2453,18 @@ sealed record Kept(string File, string Version, string Runtime);
 /// An upgrade to prove: the earlier release it is from, by its version, that release's zip where it is at hand,
 /// and what to say of it.
 /// </summary>
-sealed record Upgrade(string From, string? Zip, string Said);
+sealed record Upgrade(string From, string? Zip, string Said, string? Sha256 = null);
 
 /// <summary>A release as it was built: its name, its folder, its zip, and its manifest.</summary>
-sealed record Built(string Name, string Folder, string Zip, ReleaseManifest Manifest);
+sealed record Built(string Name, string Folder, string Zip, ReleaseManifest Manifest, string Sha256);
+
+/// <summary>The three things an annotation can say about a version's release.</summary>
+enum TagKind
+{
+    Unreadable,
+    Here,
+    Elsewhere,
+}
+sealed record TagAnnotation(TagKind Kind, string? Sha256, IReadOnlyList<string> Upgrades, string Text = "");
+sealed record TagFailure(string Why, bool CertainlyAbsent);
+sealed class GitQuestionFailed(string why) : Exception(why);

@@ -1,6 +1,6 @@
 # Verified Commands
 
-Read this when you are about to build, test, run a tool, or start a program. Each of these is known to work as written.
+Read this when you are about to build, test, run a tool, or start a program. The local commands have been tried as written. `publish` and the two workflows have not yet run on GitHub.
 
 - `dotnet run --file tools/check.cs`: the one command for "before saying it is done". The locked restore, the
   build, the tests, the formatting, and the dashboard's install and check, in that order; it stops at the first
@@ -14,7 +14,9 @@ Read this when you are about to build, test, run a tool, or start a program. Eac
 - `dotnet run --project src/executables/SwitchBoard.Daemon`
 - `dotnet run --project src/executables/SwitchBoard.Cli -- network recovery mode show`
 - `dotnet run --project src/executables/SwitchBoard.Cli -- --data-dir <directory> machine posture show`: reads this Mac's
-  posture there and then, as the account that runs it, and stores nothing. Name a data directory of your own.
+  posture there and then, as the account that runs it, and stores no posture. This source invocation brings
+  its database up to date; name a data directory of your own. The installed `switchboard machine posture show`
+  runs as the caller, without opening or making a store.
 - `dotnet ef migrations add <Name> --project src/platform/SwitchBoard.Platform.Persistence --startup-project src/platform/SwitchBoard.Platform.Persistence --output-dir Migrations`
 - `dotnet ef migrations add <Name> --project src/modules/Network/SwitchBoard.Network.Persistence --startup-project src/modules/Network/SwitchBoard.Network.Persistence --output-dir Migrations`
 - `dotnet run --file tools/release.cs -- status`: what the tree says of the version being worked on. Changes nothing.
@@ -37,8 +39,9 @@ Read this when you are about to build, test, run a tool, or start a program. Eac
   change in the tree, and for a tag that names a release. It is what the Release workflow runs.
 - `dotnet run --file tools/release.cs -- engine --into <directory>`: fetches the engine a release is verified
   against, where none is installed, held to the SHA-256 written in the tool. Prints the file's path alone.
-- `dotnet run --file tools/release.cs -- publish`: in the Release workflow on GitHub's runner only. Publishes what
-  `bundle --keep` built there as the GitHub release of its tag, with `gh`. Refused anywhere else.
+- `dotnet run --no-build --file tools/release.cs -- publish`: in the Release workflow on GitHub's runner only. Publishes what
+  `bundle --keep` built there as the GitHub release of its tag, with `gh`. Its step must supply the build hash
+  as `SWITCHBOARD_RELEASE_SHA256`. Refused anywhere else.
 - `dotnet run --file tools/release.cs -- verify <release zip> [--from <earlier release zip>]`: with `--from`, it also
   installs that earlier release with its own installer and has this one upgrade it, go back, and upgrade again.
 - `dotnet run --file tools/watch-check.cs`

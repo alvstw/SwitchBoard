@@ -39,6 +39,7 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using SwitchBoard.Transport;
 
 // Where the repository is: two directories above this file, which .NET names to a file-based program it starts.
@@ -212,7 +213,9 @@ try
     Check("the command refuses a mode there is not", refusedByTheCommand.ExitCode != 0, refusedByTheCommand.Output);
     var switched = Stopwatch.StartNew();
     var set = Capture(repository, settings, "dotnet", command, "network", "recovery", "mode", "set", "Watch");
-    Check("the command sets it", set.ExitCode == 0 && set.Output.Contains("The recovery mode is Watch.", StringComparison.Ordinal), set.Output);
+    Check("the command sets it", set.ExitCode == 0 && Regex.IsMatch(set.Output, @"Recovery mode\s+Watch")
+        && Regex.IsMatch(set.Output, @"Changed\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}Z")
+        && !set.Output.Contains("The recovery mode is", StringComparison.Ordinal), set.Output);
     var watching = await Until(said => said.Mode == "Watch");
     Check("the daemon finds it by reading the store, within the five seconds it reads it by and a turn of this tool's own",
         watching.Mode == "Watch" && switched.Elapsed < TimeSpan.FromSeconds(9), $"{watching.Mode} after {switched.Elapsed.TotalSeconds:0.0} s");

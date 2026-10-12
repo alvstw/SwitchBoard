@@ -11,15 +11,176 @@ namespace SwitchBoard.Integration.Tests;
 /// </summary>
 public sealed partial class WorkflowTests
 {
+    private const string Publishing = "dotnet run --no-build --file tools/release.cs -- publish";
+
     private const string Tool = "dotnet run --file tools/release.cs -- ";
 
     private static readonly string Root = GeneratedPipeline.FindRepositoryRoot(AppContext.BaseDirectory);
 
-    private static readonly IReadOnlyDictionary<string, string> Workflows = Directory
-        .GetFiles(Path.Combine(Root, ".github", "workflows"), "*.yml")
-        .ToDictionary(file => Path.GetFileName(file), File.ReadAllText, StringComparer.Ordinal);
+    private readonly IReadOnlyDictionary<string, string> Workflows = ReadWorkflows(Path.Combine(Root, ".github"));
 
-    private static readonly string ReleaseTool = File.ReadAllText(Path.Combine(Root, "tools", "release.cs"));
+    private static IReadOnlyDictionary<string, string> ReadWorkflows(string directory)
+    {
+        var files = Directory.GetFiles(directory, "*", SearchOption.AllDirectories);
+        Assert.Equal(["workflows/ci.yml", "workflows/release.yml"], files.Select(file => Path.GetRelativePath(directory, file)).Order(StringComparer.Ordinal));
+        return files.ToDictionary(file => Path.GetFileName(file), file => WorkflowReader.Read(Path.GetFileName(file), File.ReadAllText(file)), StringComparer.Ordinal);
+    }
+
+    private static readonly string ReleaseTool = File.ReadAllText(Path.Combine(Root, "tools", "release.cs"))
+        + File.ReadAllText(Path.Combine(Root, "tools", "release", "verification.cs"))
+        + File.ReadAllText(Path.Combine(Root, "tools", "release", "children.cs"));
+
+    public WorkflowTests() { }
+
+    private WorkflowTests(string name, string text)
+    {
+        Workflows = new Dictionary<string, string>(Workflows, StringComparer.Ordinal) { [name] = WorkflowReader.Read(name, text) };
+    }
+
+    private static void CheckCopy(string release, string name = "release.yml")
+    {
+        var tests = new WorkflowTests(name, release);
+        tests.A_workflow_starts_only_when_a_person_starts_it();
+        tests.Whatever_a_workflow_runs_is_one_line_that_runs_one_of_the_repositorys_scripts();
+        tests.Every_action_a_workflow_uses_is_named_by_its_commit_with_its_version_beside_it();
+        tests.A_workflows_token_only_reads_except_in_the_one_job_that_publishes();
+        tests.A_token_is_handed_to_one_step_which_runs_only_the_release_tools_publish();
+        tests.The_files_of_a_GitHub_release_are_built_on_the_runner_and_nothing_fetches_one_from_GitHub();
+        tests.A_ref_is_checked_then_built_and_verified_by_the_release_tool_and_only_a_tag_is_published();
+        tests.Started_a_workflow_is_strict_and_nothing_in_it_fails_quietly();
+    }
+
+    [Theory]
+    [InlineData("missing-action-version")]
+    [InlineData("flow-run")]
+    [InlineData("flow-uses")]
+    [InlineData("bracket-token")]
+    [InlineData("secret-token")]
+    [InlineData("decoy-id")]
+    [InlineData("other-output")]
+    [InlineData("publish-expression")]
+    [InlineData("quoted-key")]
+    [InlineData("block-run")]
+    [InlineData("anchor")]
+    [InlineData("tag")]
+    public void A_changed_workflow_is_refused_as_written(string change)
+    {
+        var release = File.ReadAllText(Path.Combine(Root, ".github", "workflows", "release.yml"));
+        var altered = change switch
+        {
+            "missing-action-version" => release.Replace("# v7.0.1", string.Empty, StringComparison.Ordinal),
+            "flow-run" => release + "\n      - { \"run\": \"dotnet run --file tools/check.cs; echo injected\" }\n",
+            "flow-uses" => release + "\n      - { uses: actions/checkout@main }\n",
+            "bracket-token" => release + "\n      - name: Extra\n        env:\n          EXTRA: ${{ github['token'] }}\n        run: dotnet run --file tools/release.cs -- status\n",
+            "secret-token" => release + "\n      - name: Extra\n        env:\n          EXTRA: ${{ secrets.GITHUB_TOKEN }}\n        run: dotnet run --file tools/release.cs -- status\n",
+            "decoy-id" => release.Replace("        id: bundle\n", "#        id: bundle\n", StringComparison.Ordinal).Replace("      - name: What the tree says\n", "      - name: What the tree says\n        id: bundle\n", StringComparison.Ordinal),
+            "other-output" => release.Replace("steps.bundle.outputs.sha256", "steps.other.outputs.sha256", StringComparison.Ordinal),
+            "publish-expression" => release.Replace("-- publish", "-- publish ${{ github.ref_name }}", StringComparison.Ordinal),
+            "quoted-key" => release + "\n      - \"uses\": actions/checkout@main\n",
+            "block-run" => release + "\n      - run: |\n          echo injected\n",
+            "anchor" => release.Replace("name: Release", "name: &release Release", StringComparison.Ordinal),
+            _ => release.Replace("name: Release", "name: !!str Release", StringComparison.Ordinal),
+        };
+        Assert.ThrowsAny<Exception>(() => CheckCopy(altered));
+    }
+
+    [Theory]
+    [InlineData("ci.yml", "check-condition")]
+    [InlineData("ci.yml", "job-condition")]
+    [InlineData("ci.yml", "action-condition")]
+    [InlineData("ci.yml", "action-exchanged")]
+    [InlineData("ci.yml", "trigger")]
+    [InlineData("ci.yml", "workflow-permission")]
+    [InlineData("ci.yml", "job-permission")]
+    [InlineData("release.yml", "build-needs")]
+    [InlineData("release.yml", "publish-needs")]
+    [InlineData("release.yml", "action-condition")]
+    [InlineData("release.yml", "condition-exchanged")]
+    [InlineData("release.yml", "trigger")]
+    [InlineData("release.yml", "workflow-permission")]
+    [InlineData("release.yml", "job-permission")]
+    public void Each_workflow_thing_is_held_where_it_stands(string name, string change)
+    {
+        var text = File.ReadAllText(Path.Combine(Root, ".github", "workflows", name));
+        var altered = change switch
+        {
+            "check-condition" => text.Replace("        run: dotnet run --file tools/check.cs", "        if: github.ref_type != 'tag'\n        run: dotnet run --file tools/check.cs", StringComparison.Ordinal),
+            "job-condition" => text.Replace("    name: Check", "    if: github.ref_type != 'tag'\n    name: Check", StringComparison.Ordinal),
+            "action-condition" => text.Replace("        with:\n", "        if: github.ref_type != 'tag'\n        with:\n", StringComparison.Ordinal),
+            "action-exchanged" => text.Replace("actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0", "actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0", StringComparison.Ordinal),
+            "build-needs" => text.Replace("    needs: test\n", string.Empty, StringComparison.Ordinal),
+            "publish-needs" => text.Replace("    needs: build\n", string.Empty, StringComparison.Ordinal),
+            "condition-exchanged" => text.Replace("if: github.ref_type == 'tag'", "if: github.ref_type != 'tag'", StringComparison.Ordinal),
+            "trigger" => text.Replace("  workflow_dispatch:", "  push:\n  workflow_dispatch:", StringComparison.Ordinal),
+            "workflow-permission" => text.Replace("  contents: read", "  contents: write", StringComparison.Ordinal),
+            _ => text.Replace(name == "ci.yml" ? "  check:\n" : "  build:\n",
+                (name == "ci.yml" ? "  check:\n" : "  build:\n") + "    permissions:\n      contents: write\n", StringComparison.Ordinal),
+        };
+        Assert.NotEqual(text, altered);
+        if (change == "job-permission")
+        {
+            Assert.Equal(1, altered.Split("    permissions:\n", StringSplitOptions.None).Length - text.Split("    permissions:\n", StringSplitOptions.None).Length);
+        }
+        var rejected = Assert.ThrowsAny<Exception>(() => CheckCopy(altered, name));
+        if (change == "job-permission")
+        {
+            Assert.Contains("Collections differ", rejected.Message, StringComparison.Ordinal);
+            Assert.Contains(name == "ci.yml" ? "jobs/check/permissions" : "jobs/build/permissions", rejected.Message, StringComparison.Ordinal);
+            Assert.Contains("permissions", rejected.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void Release_guides_state_the_deadlines_temporary_trust_and_SDK_write_limits()
+    {
+        var releases = File.ReadAllText(Path.Combine(Root, "guides", "releases.md"));
+        Assert.Contains("twelve minutes", releases, StringComparison.Ordinal);
+        Assert.Contains("twenty minutes", releases, StringComparison.Ordinal);
+        Assert.Contains("thirty seconds", releases, StringComparison.Ordinal);
+        Assert.Contains("sticky", releases, StringComparison.Ordinal);
+        Assert.Contains("SWITCHBOARD_RELEASE_TEMP", releases, StringComparison.Ordinal);
+        var notes = File.ReadAllText(Path.Combine(Root, "release", "RELEASE-NOTES-PRIVATE.md"));
+        Assert.Contains("twelve minutes", notes, StringComparison.Ordinal);
+        Assert.Contains("twenty minutes", notes, StringComparison.Ordinal);
+        Assert.Contains("thirty seconds", notes, StringComparison.Ordinal);
+        var testing = File.ReadAllText(Path.Combine(Root, "guides", "testing.md"));
+        Assert.Contains("Library/Application Support/dotnet/runfile", testing, StringComparison.Ordinal);
+        Assert.Contains("account's package cache", testing, StringComparison.Ordinal);
+        Assert.Contains("this invocation", testing, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("workflows/extra.yaml")]
+    [InlineData("workflows/extra.yml")]
+    [InlineData("workflows/beneath/extra.yml")]
+    [InlineData("other.txt")]
+    public void Every_file_under_github_is_known(string extra)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "workflow-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(directory, "workflows"));
+            foreach (var name in new[] { "ci.yml", "release.yml" })
+            {
+                File.Copy(Path.Combine(Root, ".github", "workflows", name), Path.Combine(directory, "workflows", name));
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(directory, extra))!);
+            File.WriteAllText(Path.Combine(directory, extra), "name: Extra\non:\n  push:\npermissions:\n  contents: write\n");
+            Assert.ThrowsAny<Exception>(() => ReadWorkflows(directory));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Comments_cannot_supply_or_deny_workflow_authority()
+    {
+        var release = File.ReadAllText(Path.Combine(Root, ".github", "workflows", "release.yml"));
+        CheckCopy(release + "\n# GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}; run: echo ignored\n# uses: actions/checkout@main\n");
+        CheckCopy(release.Replace("Build the version's release from its tag, and verify it", "Build the version's release from its tag, and verify it # id: bundle ${{ github.token }}", StringComparison.Ordinal));
+    }
 
     [GeneratedRegex(@"^\s*(?:- )?uses: (?<what>\S+)(?<rest>.*)$", RegexOptions.Multiline)]
     private static partial Regex Uses();
@@ -36,17 +197,17 @@ public sealed partial class WorkflowTests
     [GeneratedRegex(@"^\s*(?:- )?run:(?<what>.*)$", RegexOptions.Multiline)]
     private static partial Regex Runs();
 
-    [GeneratedRegex(@"^ dotnet run --file tools/(?<script>[a-z-]+\.cs)(?: -- (?<words>\S.*))?$")]
+    [GeneratedRegex(@"^ dotnet run(?<built> --no-build)? --file tools/(?<script>[a-z-]+\.cs)(?: -- (?<words>\S.*))?$")]
     private static partial Regex OneScriptAndItsWords();
 
-    [GeneratedRegex(@"\$\{\{ (?:runner\.temp|github\.ref_name) \}\}")]
+    [GeneratedRegex(@"\$\{\{ (?:runner\.temp|github\.ref_name|needs\.build\.outputs\.sha256) \}\}")]
     private static partial Regex GitHubsOwnPathOrRef();
 
     [GeneratedRegex(@"^\s*if: (?<when>.*)$", RegexOptions.Multiline)]
     private static partial Regex Conditions();
 
     /// <summary>One job of a workflow: from its name, two spaces in, to the next job or the end.</summary>
-    private static string Job(string workflow, string name)
+    private string Job(string workflow, string name)
     {
         var text = Workflows[workflow];
         var start = text.IndexOf($"\n  {name}:\n", StringComparison.Ordinal);
@@ -66,7 +227,7 @@ public sealed partial class WorkflowTests
         [.. Runs().Matches(piece).Select(match => match.Groups["what"].Value.Trim())];
 
     /// <summary>What a workflow is started by: the lines under its "on:".</summary>
-    private static string StartedBy(string workflow)
+    private string StartedBy(string workflow)
     {
         var text = Workflows[workflow];
         var start = text.IndexOf("\non:\n", StringComparison.Ordinal);
@@ -98,7 +259,7 @@ public sealed partial class WorkflowTests
     // The owner's ruling: the release process is controlled by C# file-based scripts, entirely. So a workflow
     // decides nothing and holds no logic: whatever it runs is one line that runs one of the repository's own
     // scripts with a word and its options. There is no shell in it to go wrong unseen: no second line, no
-    // pipe, no condition, and no variable but GitHub's own expression for a path or a ref.
+    // pipe, no condition, and no variable but GitHub's own expression for a path, ref, or build output.
     [Fact]
     public void Whatever_a_workflow_runs_is_one_line_that_runs_one_of_the_repositorys_scripts()
     {
@@ -109,6 +270,12 @@ public sealed partial class WorkflowTests
         {
             var line = OneScriptAndItsWords().Match(run.What);
             Assert.True(line.Success, $"{run.Workflow} runs '{run.What.Trim()}', which is not one line of 'dotnet run --file tools/<script>.cs' and its words.");
+            if (line.Groups["built"].Success)
+            {
+                Assert.Equal("release.yml", run.Workflow);
+                Assert.Equal(" " + Publishing, run.What);
+            }
+
             Assert.True(File.Exists(Path.Combine(Root, "tools", line.Groups["script"].Value)), $"{run.Workflow} runs tools/{line.Groups["script"].Value}, which does not exist.");
 
             // With GitHub's own expressions taken out, nothing is left that a shell would act on.
@@ -140,7 +307,7 @@ public sealed partial class WorkflowTests
             }
 
             Assert.True(NamedByItsCommit().IsMatch(use.What), $"{use.Workflow} uses '{use.What}', which is not named by a commit.");
-            Assert.True(ItsVersionBeside().IsMatch(use.After), $"{use.Workflow} uses '{use.What}' without its version beside it.");
+            // WorkflowReader has checked the version comment on this parsed action before removing comments.
         });
 
         // And they are the few a job is made of: what checks the repository out, what sets a toolchain up, and
@@ -165,9 +332,10 @@ public sealed partial class WorkflowTests
         Assert.Empty(MayWrite().Matches(Job("release.yml", "test")));
     }
 
-    // SECURITY INVARIANT: the token that can write reaches one step, which runs the release tool's 'publish' and
-    // nothing else, after the tool was built by a step that had no token. A token is handed to a step by name
-    // and to nothing wider, a job or a workflow, and no other step in either workflow is handed one.
+    // SECURITY INVARIANT: of what the repository itself runs, one step receives the token that can write:
+    // 'publish', without building or restoring, after the tool was built without it. GitHub's pinned actions
+    // receive the job's token as they always do, including checkout and the artifact download. GH_TOKEN is
+    // given in the publish step's environment, never a job's or a workflow's.
     [Fact]
     public void A_token_is_handed_to_one_step_which_runs_only_the_release_tools_publish()
     {
@@ -185,21 +353,22 @@ public sealed partial class WorkflowTests
         Assert.Single(Regex.Matches(Workflows["release.yml"], "GH_TOKEN", RegexOptions.None, TimeSpan.FromSeconds(5)));
         Assert.Single(Regex.Matches(Workflows["release.yml"], @"github\.token", RegexOptions.None, TimeSpan.FromSeconds(5)));
         Assert.Single(handed);
-        Assert.Contains("        env:\n          GH_TOKEN: ${{ github.token }}\n        run: ", handed[0], StringComparison.Ordinal);
-        Assert.Equal([Tool + "publish"], Ran(handed[0]));
+        Assert.Contains("        env:\n          GH_TOKEN: ${{ github.token }}\n          SWITCHBOARD_RELEASE_SHA256: ${{ needs.build.outputs.sha256 }}\n        run: ", handed[0], StringComparison.Ordinal);
+        Assert.Equal([Publishing], Ran(handed[0]));
         Assert.DoesNotContain(build, step => step.Contains("GH_TOKEN", StringComparison.Ordinal));
 
         // The job that can write runs the release tool twice and nothing else: first with no token, which
         // builds the tool, and then 'publish'. It builds no release, and it comes after the job that did.
-        Assert.Equal([Tool + "status", Tool + "publish"], Ran(Job("release.yml", "publish")));
+        Assert.Equal([Tool + "status", Publishing], Ran(Job("release.yml", "publish")));
         Assert.DoesNotContain("GH_TOKEN", publish.Single(step => step.Contains(Tool + "status", StringComparison.Ordinal)), StringComparison.Ordinal);
         Assert.Contains("needs: build", Job("release.yml", "publish"), StringComparison.Ordinal);
         Assert.Contains("    if: github.ref_type == 'tag'\n", Job("release.yml", "publish"), StringComparison.Ordinal);
 
         // The tool speaks to GitHub through gh, which holds the token: it never reads it for itself.
-        Assert.DoesNotContain("GH_TOKEN", ReleaseTool, StringComparison.Ordinal);
-        Assert.DoesNotContain("GITHUB_TOKEN", ReleaseTool, StringComparison.Ordinal);
-        Assert.Contains("\"--verify-tag\"", ReleaseTool, StringComparison.Ordinal);
+        Assert.DoesNotContain("GetEnvironmentVariable(\"GH_TOKEN\")", ReleaseTool, StringComparison.Ordinal);
+        Assert.Contains("start.Environment.Remove(\"GH_TOKEN\")", ReleaseTool, StringComparison.Ordinal);
+        Assert.DoesNotContain("GetEnvironmentVariable(\"GITHUB_TOKEN\")", ReleaseTool, StringComparison.Ordinal);
+        Assert.Contains("SameTag(stillTagged.Output, localObject)", ReleaseTool, StringComparison.Ordinal);
     }
 
     // The owner's ruling: the files of a GitHub release are built on GitHub's runner and nowhere else. So
@@ -211,19 +380,19 @@ public sealed partial class WorkflowTests
     {
         Assert.DoesNotContain(Ran(Job("release.yml", "build")), ran => ran.Contains("publish", StringComparison.Ordinal));
         Assert.DoesNotContain(Ran(Workflows["ci.yml"]), ran => ran.Contains("publish", StringComparison.Ordinal));
-        Assert.Single(Ran(Workflows["release.yml"]), ran => ran == Tool + "publish");
+        Assert.Single(Ran(Workflows["release.yml"]), ran => ran == Publishing);
 
         Assert.Contains("Environment.GetEnvironmentVariable(\"GITHUB_ACTIONS\") != \"true\"", ReleaseTool, StringComparison.Ordinal);
-        Assert.Contains("if (ShaNamedBy(tag) is { } released)", ReleaseTool, StringComparison.Ordinal);
+        Assert.Contains("if (annotation.Sha256 is { } released)", ReleaseTool, StringComparison.Ordinal);
         Assert.True(
-            ReleaseTool.IndexOf("Environment.GetEnvironmentVariable(\"GITHUB_ACTIONS\") != \"true\"", StringComparison.Ordinal) < ReleaseTool.IndexOf("\"release\", \"create\"", StringComparison.Ordinal),
+            ReleaseTool.IndexOf("Environment.GetEnvironmentVariable(\"GITHUB_ACTIONS\") != \"true\"", StringComparison.Ordinal) < ReleaseTool.IndexOf("\"--method\", \"POST\"", StringComparison.Ordinal),
             "The release tool publishes before it has seen that it is on a runner.");
 
         // A version is built once, and whether it has been is read from its tag: so a tag whose words cannot be
         // read is not built from, and a tag that names a release is neither built from nor published for.
         Assert.Contains("if (!IsAnnotated(\"v\" + version))", ReleaseTool, StringComparison.Ordinal);
-        Assert.Contains("if (!IsAnnotated(tag))", ReleaseTool, StringComparison.Ordinal);
-        Assert.Contains("if (ShaNamedBy(\"v\" + version) is { } released)", ReleaseTool, StringComparison.Ordinal);
+        Assert.Contains("GitRead(\"cat-file\", \"-t\", pinned).Trim() != \"tag\"", ReleaseTool, StringComparison.Ordinal);
+        Assert.Contains("if (AnnotationOf(\"v\" + version).Sha256 is { } released)", ReleaseTool, StringComparison.Ordinal);
 
         // No word of the tool, and no step of a workflow, downloads a file of a release.
         Assert.DoesNotContain("\"download\"", ReleaseTool, StringComparison.Ordinal);
@@ -284,6 +453,9 @@ public sealed partial class WorkflowTests
         // What was kept crosses to the job that publishes as it was kept, and is put where the tool looks for it.
         Assert.Contains("          name: release\n          path: local/releases\n          if-no-files-found: error\n", build, StringComparison.Ordinal);
         Assert.Contains("          name: release\n          path: local/releases\n", Job("release.yml", "publish"), StringComparison.Ordinal);
+        Assert.Contains("    outputs:\n      sha256: ${{ steps.bundle.outputs.sha256 }}\n", build, StringComparison.Ordinal);
+        Assert.Contains("        id: bundle\n", steps.Single(step => step.Contains("bundle --keep", StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.Contains("Environment.GetEnvironmentVariable(\"GITHUB_OUTPUT\")", ReleaseTool, StringComparison.Ordinal);
     }
 
     // The owner's ruling: optional, but strict. Started, a workflow holds to everything it held to: no step may

@@ -160,7 +160,12 @@ internal sealed class Sandbox : IDisposable
             System.WriteFile(definition, Encoding.UTF8.GetBytes(before[definition]), Layout.Root, Layout.Wheel, 644);
         }
 
-        before[layout.Wrapper] = Without(ReadInstalled(layout.Wrapper), @"# SECURITY INVARIANT: the three words.*?\nfi\n\n");
+        // That release had only the service-account launch. Keep the fixed prefix and sudo line, without
+        // today's caller dispatch, certificate environment, or startup variable.
+        var wrapper = ReadInstalled(layout.Wrapper);
+        before[layout.Wrapper] = wrapper[..wrapper.IndexOf("as_caller=false\n", StringComparison.Ordinal)]
+            + wrapper[wrapper.IndexOf("exec /usr/bin/sudo ", StringComparison.Ordinal)..]
+                .Replace("  SWITCHBOARD_CLI_STARTUP=InstalledStore \\\n", string.Empty, StringComparison.Ordinal);
         System.WriteFile(layout.Wrapper, Encoding.UTF8.GetBytes(before[layout.Wrapper]), Layout.Root, Layout.Wheel, 755);
 
         if (before.Values.Any(text => text.Contains("identity", StringComparison.Ordinal) || text.Contains("Sockets", StringComparison.Ordinal) || text.Contains("scratch", StringComparison.Ordinal)))

@@ -181,8 +181,8 @@ Every line should say `ok`.
 
 ## 5. First use
 
-Issue yourself an access token. The `switchboard` command asks for your password, every time it is run,
-because only an administrator may issue tokens:
+Issue yourself an access token. A word that reads or changes what SwitchBoard keeps asks for your
+administrator's password every time, because it runs as SwitchBoard's own account:
 
 ```sh
 switchboard platform access token issue --name my-dashboard --permission Observe --permission Control

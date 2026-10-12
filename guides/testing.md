@@ -55,3 +55,24 @@ Read this when you write or change a test, a fixture, a stand-in, or a rehearsal
 - What a check must never say is tried by taking away what it needs: a rule over values that were not told
   has a test in which nothing was told, and it ends in "cannot be told" and never in "in order".
 - The dashboard's tests run on Node's own test runner; `npm run check` is its build gate.
+
+- The release tool's process tests are in `ReleaseToolTests`, in the Integration test project, and run in one
+  non-parallel collection. They compile the tool from copied source with an empty package feed, use a temporary
+  Git repository and made-up zip files, and put gh and failed Git answers behind stand-ins. No native build,
+  installed engine or root operation is needed. gh checks the method, host, path and payload, derives asset
+  metadata from uploaded bytes and returns pages, and every request requires an explicit hostname.
+  Every invocation checks the environment-leak marker and looks outside its fixture only for scratch named
+  for this invocation's unique temporary root; another release process cannot fail that check. Timed-out
+  processes are killed with their descendants and waited for within a bound. Both the tool and the runner
+  collect output as it arrives, bound the final drain and close unfinished pipes. Tests stop and observe
+  their pipe-holding descendants as well.
+  The fixture keeps its repositories, made-up zips, tool scratch, CLI home, HTTP cache, NuGet configuration
+  and explicit build artifacts inside its area. It compiles with an empty package feed and auditing disabled.
+  The SDK also writes its file-based-program cache under the account's
+  `Library/Application Support/dotnet/runfile`; the fixture's artifact path does not move that state.
+  SDK packages come from the account's package cache and must already have been restored. That shared
+  cache remains an SDK write destination, though the recorded warm-cache run changed no package files.
+  Neither account cache is removed by the fixture. These settings constrain SDK restore; they are no
+  network sandbox or observation of all outbound traffic. Test environment settings only shorten the
+  publication's ordinary-child, upload, total, recovery and output-drain limits, and the same real code is
+  exercised. Native verification and a release that reaches tagging still belong to the release rehearsal.

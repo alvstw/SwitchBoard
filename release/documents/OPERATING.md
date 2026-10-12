@@ -16,9 +16,13 @@ Commands that start with `sudo ./installer/switchboard-install` are run inside t
 
 ## Access tokens
 
-Tokens are issued from an **administrator account** with the `switchboard` command. It asks for your password
-every time, also when you gave `sudo` your password a moment ago. If Touch ID is switched on for `sudo` on this
-Mac, that is a touch each time.
+Tokens are issued from an **administrator account** with the `switchboard` command. A word that reads or
+changes what SwitchBoard keeps says why, then asks for your administrator's password every time, also when
+you gave `sudo` your password a moment ago. If Touch ID is switched on for `sudo` on this Mac, that is a touch
+each time. Bare invocation, `--version` as the sole word, an exact `--help`, `-h`, or `-?` before the first `--`
+(or with no `--`), the dashboard's certificate words, and `machine posture show` run as your own account
+without asking for an administrator or opening a store. A help word after that terminator is an argument.
+The command does not expand `@` response files.
 
 ```sh
 # Issue. The token is printed once and cannot be shown again.
@@ -517,7 +521,9 @@ over: once the new release is up the installer deletes it and says so, and token
 
 Every upgrade makes the daemon's key and certificate again. Nothing has to be done about that: the web gateway
 and the installer read the new certificate, and so does a script that names the certificate's file. The
-dashboard's certificate is kept across upgrades, so an account that trusts it goes on trusting it.
+dashboard's certificate is kept while it still holds and has more than thirty days left. With thirty days or less
+left, the installer makes a new one, and each account trusts that new one: [Looking after it](#looking-after-it) above says how
+to trust it and take the old trust away.
 
 To go back by hand later: `rollback`, from either folder. It goes back one release, to the one that was
 installed before, and to nothing older. The job definitions and the `switchboard` command that release was
@@ -536,7 +542,9 @@ and an alpha older than a beta: `0.3.0-beta.1`, then `0.3.0-beta.2`, then `0.3.0
 `-dev.` and a time is on the way to the version before that ending: it goes over the release before that
 version, and that version goes over it.
 
-Upgrading in place is supported from release 0.2.1 onwards. For an installation older than that, `upgrade` says
+Upgrading in place is supported from release 0.2.1 onwards. A build named in the former
+`<version>-adhoc.<time>` form cannot be placed in the order of releases, so `upgrade` refuses it.
+For an installation older than that, `upgrade` says
 so and changes nothing: remove it with its own installer's `uninstall`, which keeps your configuration, start
 your engine by hand as you used to, and then run `stage` and `cutover` from this folder. This release keeps a
 store of its own, so tokens are issued again; the takeover deletes the store the older release left.
@@ -602,8 +610,9 @@ stops. End them and run it again.
   What it has seen is kept in memory only, and is gone when the daemon restarts or the monitor is switched off.
 - **Posture is read as the daemon's own account**, a service account that launchd starts. macOS may refuse it
   what your own account is given, and that has not been tried on an installed Mac yet: a line that says
-  "not read: macOS refused" is the honest answer there, and `switchboard machine posture show` reads the same
-  as the account you run it as. FileVault, the firewall, and the boot policy are not read at all.
+  "not read: macOS refused" is the honest answer there. `switchboard machine posture show` reads as your own
+  account, without asking for an administrator or opening a store, and shows what that account may read.
+  FileVault, the firewall, and the boot policy are not read at all.
 - **The watch on this Mac's routes advises and does nothing else.** A network is known by its gateway's
   address and its range, which many networks share, so a gateway that changed between two such networks reads
   as a change. A route that is tied to one link is not counted, because a program that asks for a link by

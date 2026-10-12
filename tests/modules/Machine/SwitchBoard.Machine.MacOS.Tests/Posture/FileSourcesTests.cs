@@ -205,7 +205,7 @@ public sealed class FileSourcesTests : IDisposable
 
         Assert.Equal(UpdateSwitches, missing.Select(reading => reading.Protection));
         Assert.All(missing, reading => IsNotRead(reading, NotReadReason.NotThere, "It is not there."));
-        Assert.All(refused, reading => IsNotRead(reading, NotReadReason.Refused, "macOS refused to open it for the account SwitchBoard runs as."));
+        Assert.All(refused, reading => IsNotRead(reading, NotReadReason.Refused, "macOS refused to open it for the account that read it."));
         Assert.All(notADictionary, reading => IsNotRead(reading, NotReadReason.NotUnderstood, "It is a property list, and not the dictionary it was when this was verified."));
         Assert.All(cut, reading => IsNotRead(reading, NotReadReason.NotUnderstood));
         Assert.Equal(5, refused.Count);

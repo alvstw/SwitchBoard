@@ -144,7 +144,10 @@ public sealed partial class CliTests
         var (_, shown, _) = await RunAsync(store, "network", "recovery", "mode", "show");
 
         Assert.Equal(0, setExit);
-        Assert.Contains("The recovery mode is Watch.", setOutput, StringComparison.Ordinal);
+        Assert.Matches(@"Recovery mode\s+Watch", setOutput);
+        Assert.Matches(@"Changed\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}Z", setOutput);
+        Assert.DoesNotContain("The recovery mode is", setOutput, StringComparison.Ordinal);
+        Assert.Equal(shown, setOutput);
         Assert.Matches(@"Recovery mode\s+Watch", shown);
         Assert.Matches(@"Changed\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}Z", shown);
         Assert.Equal(RecoveryMode.Watch, (await store.RequestAsync(new GetRecoveryMode())).Value.Mode);
@@ -156,7 +159,9 @@ public sealed partial class CliTests
 
         var (offExit, offOutput, _) = await RunAsync(store, "network", "recovery", "mode", "set", "Off");
         Assert.Equal(0, offExit);
-        Assert.Contains("The recovery mode is Off.", offOutput, StringComparison.Ordinal);
+        Assert.Matches(@"Recovery mode\s+Off", offOutput);
+        Assert.Matches(@"Changed\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}Z", offOutput);
+        Assert.DoesNotContain("The recovery mode is", offOutput, StringComparison.Ordinal);
         Assert.Equal(RecoveryMode.Off, (await store.RequestAsync(new GetRecoveryMode())).Value.Mode);
     }
 
@@ -336,7 +341,7 @@ public sealed partial class CliTests
             Row(Protection.SystemIntegrityProtection, ReadingState.On, "Every part of it is enforced."),
             Row(Protection.Gatekeeper, ReadingState.Off, "A program is run without being checked first."),
             Row(Protection.MalwareDefinitions, ReadingState.Version, "The version its bundle states.", version: "5300"),
-            Row(Protection.AutomaticUpdateCheck, ReadingState.NotRead, "macOS refused to open it for the account SwitchBoard runs as.", NotReadReason.Refused),
+            Row(Protection.AutomaticUpdateCheck, ReadingState.NotRead, "macOS refused to open it for the account that read it.", NotReadReason.Refused),
             Row(Protection.RemoteLogin, ReadingState.On, "launchd is told to run it."),
             Row(Protection.ScreenSharing, ReadingState.Off, "launchd is told not to run it."),
             Row(Protection.Administrators, ReadingState.Members, "3 accounts are in the group.", members: 3, names: ["avery", "blake", "root"]),
@@ -358,7 +363,7 @@ public sealed partial class CliTests
                 "| System integrity protection | On | protected | made-up:SystemIntegrityProtection | Every part of it is enforced. |",
                 "| Gatekeeper | Off | exposed | made-up:Gatekeeper | A program is run without being checked first. |",
                 "| Malware definitions | 5300 | - | made-up:MalwareDefinitions | The version its bundle states. |",
-                "| Automatic check for updates | Not read | not read | made-up:AutomaticUpdateCheck | macOS refused to open it for the account SwitchBoard runs as. |",
+                "| Automatic check for updates | Not read | not read | made-up:AutomaticUpdateCheck | macOS refused to open it for the account that read it. |",
                 "| Remote Login | On | exposed | made-up:RemoteLogin | launchd is told to run it. |",
                 "| Screen Sharing | Off | protected | made-up:ScreenSharing | launchd is told not to run it. |",
                 "| Administrators | 3 | - | made-up:Administrators | 3 accounts are in the group: avery, blake, root. |",

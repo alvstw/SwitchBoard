@@ -41,7 +41,7 @@ const States: Readonly<Record<string, string>> = {
 
 const Reasons: Readonly<Record<string, string>> = {
   OutsideVerifiedBuilds: 'No longer given. A source is asked on every version of macOS, and what it reads on one it was not verified on stands Unverified.',
-  Refused: 'macOS refused the account SwitchBoard runs as.',
+  Refused: 'macOS refused the account that read it.',
   NotThere: 'What it is read from is not there: a file, a key in it, a group.',
   NotUnderstood: 'What was read is not what the source held when it was verified. It is refused, not guessed at.',
   NoAnswerInTime: 'The source did not answer within its deadline, or its last reading has still not come back.',

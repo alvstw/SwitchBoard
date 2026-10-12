@@ -35,7 +35,10 @@ All of these only read. Nothing on your Mac, and nothing in the engine, is chang
 - **Addresses and command words say whose they are.** `/v1/engine` is now `/v1/network/engine`,
   `/v1/admin/control-audit` is `/v1/platform/audit`, and `switchboard token …` is
   `switchboard platform access token …`. The old ones are gone. `OPERATING.md` has the full list.
-- **`switchboard` asks for your password every time**, and no longer rides on one `sudo` was given earlier.
+- **`switchboard` asks for a password only where one is needed.** Help, the version,
+  `switchboard machine posture show`, and the three words about the dashboard's certificate run as your own
+  account. Every other word reads or changes what SwitchBoard keeps: it says so, then asks for an
+  administrator's password, every time, and no longer rides on one `sudo` was given earlier.
 - **mihomo's own web interface can change less through SwitchBoard**: the routing mode, and nothing else.
 - **The installer is stricter.** It follows no symbolic link, runs the engine only as its own copy, keeps the
   current release and the one before, and never installs an older release over a newer one; `rollback` is the

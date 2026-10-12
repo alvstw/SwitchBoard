@@ -81,7 +81,7 @@ public sealed class KernelSourcesTests
         var refused = Assert.Single(new SystemIntegritySource(() => new SystemAnswer<uint>(0, 1)).Read(At));
         var failed = Assert.Single(new SystemIntegritySource(() => new SystemAnswer<uint>(0, 78)).Read(At));
 
-        Assert.Equal("macOS refused the account SwitchBoard runs as.", refused.Detail);
+        Assert.Equal("macOS refused the account that read it.", refused.Detail);
         Assert.Equal("The call failed (error 78).", failed.Detail);
     }
 

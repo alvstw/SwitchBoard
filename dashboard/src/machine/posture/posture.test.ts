@@ -220,7 +220,7 @@ await test('a reading that was not read says why in words, and a reason the dash
 
   assert.equal(new Set(reasons.map(meaningOfReason)).size, reasons.length)
   assert.ok(reasons.every((reason) => !/does not know this name/.test(meaningOfReason(reason))))
-  assert.equal(rowsOf(posture(reading('GuestAccount', 'NotRead', { notReadBecause: 'Refused' })))[0]?.why, 'macOS refused the account SwitchBoard runs as.')
+  assert.equal(rowsOf(posture(reading('GuestAccount', 'NotRead', { notReadBecause: 'Refused' })))[0]?.why, 'macOS refused the account that read it.')
   assert.match(whyNotRead({ state: 'NotRead', standing: 'NotRead', notReadBecause: 'MovedByApple' }) ?? '', /does not know this name/)
 
   // A reading that was not read and gives no reason says that, and a reading that was read says nothing.

@@ -20,9 +20,17 @@ Read this when you touch a program that runs as root, the installer, `release/`,
   machine it is run on.
 - The installer does not read a file around a lock that the engine holds. What the running engine keeps
   locked, its `cache.db`, is left at staging and taken at the takeover, after that engine has stopped.
-- The `switchboard` command asks for the administrator's password on every run. Its wrapper,
-  `release/macos/switchboard`, runs `sudo -k`, which neither uses nor renews the ticket sudo keeps after a
-  password. Do not take the `-k` away, and do not add a second call to sudo.
+- The installed `switchboard` command runs bare invocation, the sole `--version`, exact
+  `--help`, `-h`, or `-?` before the first `--` (or with no `--`), the three dashboard certificate words,
+  and `machine posture show` as whoever typed them, without a store.
+  Every other word first says why it needs an administrator, then runs through `sudo -k` as the service
+  account. That neither uses nor renews the ticket sudo keeps after a password. Do not take the `-k` away,
+  and do not add a second call to sudo. The wrapper, `release/macos/switchboard`, fixes
+  `SWITCHBOARD_CLI_STARTUP` to `NoStore` or `InstalledStore`; absence means source startup. The CLI checks
+  the caller allowlist again. Both installed modes hide `--data-dir`; installed-store startup refuses it
+  even with help, and caller startup refuses it for actions. The wrapper names `/bin/dash` without options,
+  and starts the caller through `/usr/bin/env -i` with only its fixed settings and set terminal/account
+  values. It calls both `env` and `sudo` by their full paths; all its other commands are shell built-ins.
 - The adopted configuration is changed as text by `ControllerLockdown` and by nothing else: a whole setting is
   switched off with a marker, and every other byte is kept. A layout it cannot classify is refused, and counts
   as open. Never parse the file and write it out again.

@@ -34,6 +34,42 @@ public sealed partial class ReleaseDocumentTests : IDisposable
         return directory;
     }
 
+    [Fact]
+    public void The_upgrade_document_says_when_the_dashboard_certificate_changes_and_where_to_trust_it()
+    {
+        var text = Read("OPERATING.md");
+        var upgrade = text[text.IndexOf("Every upgrade makes the daemon's key", StringComparison.Ordinal)..];
+        Assert.Contains("thirty days or less", upgrade, StringComparison.Ordinal);
+        Assert.Contains("Looking after it", upgrade, StringComparison.Ordinal);
+        Assert.DoesNotContain("dashboard's certificate is kept across upgrades, so", upgrade, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_release_guides_say_what_has_not_run_and_what_a_hash_cannot_protect()
+    {
+        var guides = Path.Combine(RepositoryRoot(), "guides");
+        var releases = File.ReadAllText(Path.Combine(guides, "releases.md"));
+        var commands = File.ReadAllText(Path.Combine(guides, "commands.md"));
+        Assert.Contains("have not yet run on GitHub", commands, StringComparison.Ordinal);
+        Assert.Contains("as a kept release", releases, StringComparison.Ordinal);
+        Assert.Contains("same account", releases, StringComparison.Ordinal);
+        Assert.Contains("before any hash is taken", releases, StringComparison.Ordinal);
+        Assert.Contains("cancelled or killed", releases, StringComparison.Ordinal);
+        Assert.Contains("Adding a step", releases, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("release/documents/OPERATING.md")]
+    [InlineData("release/macos/README.md")]
+    [InlineData("guides/rootful.md")]
+    [InlineData("guides/security.md")]
+    public void The_help_promise_names_each_exact_alias_and_the_first_terminator(string path)
+    {
+        var text = File.ReadAllText(Path.Combine(RepositoryRoot(), path));
+        Assert.Contains("before the first `--`", text, StringComparison.Ordinal);
+        Assert.All(new[] { "--help", "-h", "-?" }, alias => Assert.Contains($"`{alias}`", text, StringComparison.Ordinal));
+    }
+
     [GeneratedRegex(@"(?<![\w-])--[a-z][a-z-]+")]
     private static partial Regex LongOption();
 
@@ -145,10 +181,10 @@ public sealed partial class ReleaseDocumentTests : IDisposable
     public void Every_option_they_mention_exists_and_every_option_of_the_installer_is_mentioned()
     {
         var installer = InstallerCli.Create();
-        var ofTheInstaller = installer.Options.Concat(installer.Subcommands.SelectMany(command => command.Options))
+        var allInstallerOptions = installer.Options.Concat(installer.Subcommands.SelectMany(command => command.Options))
             .Select(option => option.Name)
-            .Where(name => name is not ("--help" or "--version"))
             .ToHashSet(StringComparer.Ordinal);
+        var ofTheInstaller = allInstallerOptions.Except(["--help", "--version"]).ToHashSet(StringComparer.Ordinal);
 
         // Options of the other programs the documents show: the operator command, the bundle, and curl, which a
         // script names the daemon's certificate to.
@@ -160,7 +196,7 @@ public sealed partial class ReleaseDocumentTests : IDisposable
 
         var mentioned = LongOption().Matches(Everything).Select(match => match.Value).ToHashSet(StringComparer.Ordinal);
 
-        Assert.Empty(mentioned.Except(ofTheInstaller).Except(ofOtherPrograms).Except(gone));
+        Assert.Empty(mentioned.Except(allInstallerOptions).Except(ofOtherPrograms).Except(gone));
         Assert.Empty(gone.Intersect(ofTheInstaller));
         Assert.All(gone, option => Assert.All(Names.Where(name => name != "RELEASE-NOTES.md"), name => Assert.DoesNotContain(option, Read(name), StringComparison.Ordinal)));
         Assert.Empty(ofTheInstaller.Except(LongOption().Matches(Read("INSTALL.md")).Select(match => match.Value)).Except(["--bundle"]));

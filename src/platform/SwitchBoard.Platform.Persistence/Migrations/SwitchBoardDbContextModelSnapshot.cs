@@ -84,6 +84,11 @@ namespace SwitchBoard.Platform.Persistence.Migrations
                         .HasColumnType("TEXT")
                         .HasColumnName("actor_token_id");
 
+                    b.Property<int>("EncodingVersion")
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(1)
+                        .HasColumnName("encoding_version");
+
                     b.Property<byte[]>("Link")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -93,6 +98,10 @@ namespace SwitchBoard.Platform.Persistence.Migrations
                     b.Property<long>("OccurredAt")
                         .HasColumnType("INTEGER")
                         .HasColumnName("occurred_at");
+
+                    b.Property<Guid?>("OperationId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("operation_id");
 
                     b.Property<int>("Outcome")
                         .HasColumnType("INTEGER")
@@ -107,6 +116,10 @@ namespace SwitchBoard.Platform.Persistence.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("TEXT")
                         .HasColumnName("reason");
+
+                    b.Property<Guid?>("RequestId")
+                        .HasColumnType("TEXT")
+                        .HasColumnName("request_id");
 
                     b.Property<string>("RequestedValue")
                         .HasMaxLength(256)

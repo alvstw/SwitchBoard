@@ -13,4 +13,6 @@ public sealed record RecordControlAction(
     string? PreviousValue,
     string? RequestedValue,
     ControlOutcome Outcome,
-    string? Reason);
+    string? Reason,
+    Guid? RequestId = null,
+    Guid? OperationId = null);

@@ -36,7 +36,7 @@ function group(name: string, selected: string | null, acceptsManualSelection = t
 }
 
 function entry(outcome: ControlAuditEntry['outcome'], occurredAt: string): ControlAuditEntry {
-  return { id: occurredAt, occurredAt, actor: { kind: 'LocalOperator', tokenId: null, name: 'operator' }, action: 'SetRecoveryMode', target: 'recovery mode', previousValue: 'Off', requestedValue: 'Watch', outcome, reason: null }
+  return { id: occurredAt, occurredAt, actor: { kind: 'LocalOperator', tokenId: null, name: 'operator' }, action: 'SetRecoveryMode', target: 'recovery mode', previousValue: 'Off', requestedValue: 'Watch', outcome, reason: null, requestId: null, operationId: null, encodingVersion: 1 }
 }
 
 const Closed: EngineUi = { state: 'Closed', address: null, url: null, expiresAt: null }

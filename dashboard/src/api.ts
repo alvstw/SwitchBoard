@@ -7,8 +7,8 @@ export type ControllerTransport = 'Unknown' | 'UnixSocket' | 'LoopbackTcp'
 export type ControllerExposure = 'Unknown' | 'Closed' | 'SecretProtected' | 'Open'
 export type EngineUiState = 'Closed' | 'Open'
 export type ActorKind = 'AccessToken' | 'LocalOperator'
-export type ControlActionKind = 'SelectProxy' | 'IssueAccessToken' | 'RevokeAccessToken' | 'OpenEngineUi' | 'CloseEngineUi' | 'SetRecoveryMode'
-export type ControlOutcome = 'Succeeded' | 'Rejected' | 'Failed'
+export type ControlActionKind = 'SelectProxy' | 'IssueAccessToken' | 'RevokeAccessToken' | 'OpenEngineUi' | 'CloseEngineUi' | 'SetRecoveryMode' | 'ApproveMachineBaseline' | 'RestartEngine' | 'ReserveEngineRestart'
+export type ControlOutcome = 'Succeeded' | 'Rejected' | 'Failed' | 'Accepted' | 'Uncertain'
 export type Permission = 'Observe' | 'Control' | 'Administer'
 export type RecoveryMode = 'Off' | 'Watch'
 export type ProbeKind =
@@ -70,6 +70,9 @@ export interface ControlAuditEntry {
   requestedValue: string | null
   outcome: ControlOutcome
   reason: string | null
+  requestId: string | null
+  operationId: string | null
+  encodingVersion: number
 }
 
 /** The audit trail as the daemon keeps it: its newest entries, and what it says of the ones it no longer has. */
@@ -488,6 +491,17 @@ function hasLists(...names: string[]): (answer: unknown) => boolean {
   return (answer) => isRecord(answer) && names.every((name) => Array.isArray(answer[name]))
 }
 
+/** Audit rows include explicit nullable correlation and their integer encoding version. */
+function isControlAudit(answer: unknown): boolean {
+  return isRecord(answer) && Array.isArray(answer['entries']) && answer['entries'].every((entry: unknown) =>
+    hasTexts(entry, 'id', 'occurredAt', 'action', 'target', 'outcome') &&
+    hasTexts(entry['actor'], 'kind', 'name') &&
+    [entry['actor']['tokenId'], entry['previousValue'], entry['requestedValue'], entry['reason'], entry['requestId'], entry['operationId']]
+      .every((value) => value === null || isText(value)) &&
+    typeof entry['encodingVersion'] === 'number' && Number.isInteger(entry['encodingVersion']),
+  )
+}
+
 /** An answer that has an object under each of these names. */
 function hasParts(...names: string[]): (answer: unknown) => boolean {
   return (answer) => isRecord(answer) && names.every((name) => isRecord(answer[name]))
@@ -701,7 +715,7 @@ export class SwitchBoardApi {
       route: Routes.audit,
       path,
       signal,
-      shape: hasLists('entries'),
+      shape: isControlAudit,
     })
 
     // A daemon from before the trail had a window says nothing of it: nothing was dropped then.

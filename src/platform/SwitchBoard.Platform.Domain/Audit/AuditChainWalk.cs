@@ -47,6 +47,13 @@ public sealed class AuditChainWalk
             return false;
         }
 
+        // SECURITY INVARIANT: unknown encodings and malformed correlation are unreadable evidence,
+        // never reinterpreted as a legacy entry or allowed to throw out of a chain verification.
+        if (content is { } encoded && !encoded.HasReadableEncoding())
+        {
+            content = null;
+        }
+
         if (_unmatched is { } doubted)
         {
             // The entry before did not match. If this one follows from the link that one carries, that link is

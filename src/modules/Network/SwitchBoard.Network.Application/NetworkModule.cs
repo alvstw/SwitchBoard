@@ -23,6 +23,13 @@ public static class NetworkModule
         // Hosts that can listen for browsers register the real gateway; everywhere else the engine UI stays shut.
         services.TryAddSingleton<IEngineUiGateway, UnavailableEngineUiGateway>();
 
+        // Privileged lifecycle is not connected; ordinary engine facts cannot stand in for its evidence.
+        services.TryAddSingleton<IEngineLifecycleSource, UnavailableEngineLifecycleSource>();
+
+        // SECURITY INVARIANT: production cannot accept Restart before a qualified broker and automatic
+        // terminal audit delivery exist. No controller or rootful fallback is registered here.
+        services.TryAddSingleton<IRestartOperationGateway, UnavailableRestartOperationGateway>();
+
         // The monitor. It is registered everywhere and runs only where a program hosts it, and then asks
         // something only when the recovery mode says so: a command that runs and ends never watches anything.
         services.AddOptions<MonitorOptions>().BindConfiguration(MonitorOptions.SectionName).ValidateOnStart();
@@ -84,6 +91,8 @@ public static class NetworkModule
         options.CodeGeneration.AlwaysUseServiceLocationFor<IProxyGroupRepository>();
         options.CodeGeneration.AlwaysUseServiceLocationFor<IEngineGateway>();
         options.CodeGeneration.AlwaysUseServiceLocationFor<IEngineUiGateway>();
+        options.CodeGeneration.AlwaysUseServiceLocationFor<IEngineLifecycleSource>();
+        options.CodeGeneration.AlwaysUseServiceLocationFor<IRestartOperationGateway>();
         options.CodeGeneration.AlwaysUseServiceLocationFor<IMachineAddresses>();
         options.CodeGeneration.AlwaysUseServiceLocationFor<ILeakAuditor>();
         options.CodeGeneration.AlwaysUseServiceLocationFor<INetworkWatchRecord>();

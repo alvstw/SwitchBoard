@@ -11,4 +11,10 @@ public enum ControlOutcome
 
     /// <summary>The request was valid but could not be carried out.</summary>
     Failed = 3,
+
+    /// <summary>The operation was accepted; completion has not been observed.</summary>
+    Accepted = 4,
+
+    /// <summary>The operation's disposition could not be confirmed.</summary>
+    Uncertain = 5,
 }

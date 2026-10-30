@@ -67,9 +67,8 @@ public sealed class AuditTrailRetentionTests : IDisposable
         return (await scope.ServiceProvider.GetRequiredService<IMessageBus>().RequestAsync(new ListAccessTokens())).Value;
     }
 
-    // The dashboard reads `entries`, so an entry is exactly what it was: the same names, in the same shape. What
-    // the trail says of itself stands beside it: how far back it reaches, and after those, what the last
-    // verification of its chain found.
+    // The dashboard reads `entries`, including explicit nullable operation correlation and chain encoding.
+    // The trail also says how far back it reaches and what the last verification of its chain found.
     [Fact]
     public async Task The_trail_answers_with_its_entries_as_before_and_says_how_far_back_it_reaches()
     {
@@ -85,9 +84,12 @@ public sealed class AuditTrailRetentionTests : IDisposable
         Assert.Equal(["entries", "dropped", "oldestKeptAt", "integrity"], answer.RootElement.EnumerateObject().Select(property => property.Name));
         var newest = answer.RootElement.GetProperty("entries")[0];
         Assert.Equal(
-            ["id", "occurredAt", "actor", "action", "target", "previousValue", "requestedValue", "outcome", "reason"],
+            ["id", "occurredAt", "actor", "action", "target", "previousValue", "requestedValue", "outcome", "reason", "requestId", "operationId", "encodingVersion"],
             newest.EnumerateObject().Select(property => property.Name));
         Assert.Equal(["kind", "tokenId", "name"], newest.GetProperty("actor").EnumerateObject().Select(property => property.Name));
+        Assert.Equal(JsonValueKind.Null, newest.GetProperty("requestId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, newest.GetProperty("operationId").ValueKind);
+        Assert.Equal(2, newest.GetProperty("encodingVersion").GetInt32());
         Assert.Equal(
             ("SelectProxy", "Exit", "tokyo", "seattle", "Succeeded", JsonValueKind.Null, "AccessToken", issued.Token.Id),
             (

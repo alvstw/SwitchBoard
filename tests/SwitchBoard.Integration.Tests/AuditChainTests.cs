@@ -46,7 +46,7 @@ public sealed class AuditChainTests(ITestOutputHelper output)
     private static readonly AuditRetention Kept = AuditRetention.Create(ControlAuditConsts.LowestRetentionDays, ControlAuditConsts.LowestCap).Value;
 
     /// <summary>Everything of an entry but its number, as the store names it.</summary>
-    private const string Columns = "occurred_at, actor_kind, actor_token_id, actor_name, action, target, previous_value, requested_value, outcome, reason, id, link";
+    private const string Columns = "occurred_at, actor_kind, actor_token_id, actor_name, action, target, previous_value, requested_value, outcome, reason, id, link, request_id, operation_id, encoding_version";
 
     private const string Links = "SELECT group_concat(sequence || ':' || CASE WHEN typeof(link) = 'blob' THEN lower(hex(link)) ELSE typeof(link) END, ' ') FROM (SELECT sequence, link FROM control_audit_entries ORDER BY sequence)";
 
@@ -562,7 +562,7 @@ public sealed class AuditChainTests(ITestOutputHelper output)
     [Fact]
     public async Task What_two_entries_say_exchanged_shows_as_reordered_for_neighbours_and_as_altered_otherwise()
     {
-        const string Said = "occurred_at, actor_kind, actor_token_id, actor_name, action, target, previous_value, requested_value, outcome, reason";
+        const string Said = "occurred_at, actor_kind, actor_token_id, actor_name, action, target, previous_value, requested_value, outcome, reason, request_id, operation_id, encoding_version";
         static string Exchange(int first, int second) =>
             $"""
             BEGIN IMMEDIATE;
@@ -963,9 +963,10 @@ public sealed class AuditChainTests(ITestOutputHelper output)
 
         var applied = await store.MigrateAsync();
 
-        Assert.Equal(3, applied.Count);
+        Assert.Equal(4, applied.Count);
         Assert.EndsWith("_CreateAccessTokensAndAuditTrail", applied[0], StringComparison.Ordinal);
-        Assert.EndsWith("_CreateAccessTokensAndAuditTrail", Assert.Single(await ByHandAsync(store, "SELECT MigrationId FROM __EFMigrationsHistory")), StringComparison.Ordinal);
+        Assert.EndsWith("_AddOperationAuditCorrelation", applied[1], StringComparison.Ordinal);
+        Assert.Equal(applied.Take(2), await ByHandAsync(store, "SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId"));
         var table = (await ByHandAsync(store, "SELECT sql FROM sqlite_master WHERE name = 'control_audit_entries'")).Single();
         Assert.Contains("\"link\" BLOB NOT NULL,", table, StringComparison.Ordinal);
         Assert.Contains("CONSTRAINT \"CK_control_audit_entries_link_is_a_link\" CHECK (typeof(link) = 'blob' AND length(link) = 32)", table, StringComparison.Ordinal);
@@ -1372,8 +1373,8 @@ public sealed class AuditChainTests(ITestOutputHelper output)
             await using var step = connection.BeginTransaction();
             await using var insert = connection.CreateCommand();
             insert.Transaction = step;
-            insert.CommandText = $"INSERT INTO control_audit_entries (sequence, {Columns}) VALUES (@sequence, @occurredAt, @actorKind, @actorTokenId, @actorName, @action, @target, @previousValue, @requestedValue, @outcome, @reason, @id, @link)";
-            var values = new[] { "@sequence", "@occurredAt", "@actorKind", "@actorTokenId", "@actorName", "@action", "@target", "@previousValue", "@requestedValue", "@outcome", "@reason", "@id", "@link" }
+            insert.CommandText = $"INSERT INTO control_audit_entries (sequence, {Columns}) VALUES (@sequence, @occurredAt, @actorKind, @actorTokenId, @actorName, @action, @target, @previousValue, @requestedValue, @outcome, @reason, @id, @link, @requestId, @operationId, @encodingVersion)";
+            var values = new[] { "@sequence", "@occurredAt", "@actorKind", "@actorTokenId", "@actorName", "@action", "@target", "@previousValue", "@requestedValue", "@outcome", "@reason", "@id", "@link", "@requestId", "@operationId", "@encodingVersion" }
                 .ToDictionary(name => name, name => insert.Parameters.Add(new SqliteParameter { ParameterName = name }));
 
             var before = AuditLink.Origin;
@@ -1394,6 +1395,9 @@ public sealed class AuditChainTests(ITestOutputHelper output)
                 values["@reason"].Value = (object?)entry.Reason ?? DBNull.Value;
                 values["@id"].Value = entry.Id.Value.ToString().ToUpperInvariant();
                 values["@link"].Value = before.ToArray();
+                values["@requestId"].Value = (object?)entry.RequestId?.ToString().ToUpperInvariant() ?? DBNull.Value;
+                values["@operationId"].Value = (object?)entry.OperationId?.ToString().ToUpperInvariant() ?? DBNull.Value;
+                values["@encodingVersion"].Value = entry.EncodingVersion;
                 await insert.ExecuteNonQueryAsync();
             }
 

@@ -5,7 +5,7 @@ import { usePageKeys } from '../../frame/context.ts'
 import { useSession } from '../../frame/session.ts'
 import { nameOfCall } from '../../lib/calls.ts'
 import { chosenAmong } from '../../lib/chosen.ts'
-import { countOf, passes } from '../../lib/filter.ts'
+import { countOf } from '../../lib/filter.ts'
 import { sameToken } from '../../lib/permissions.ts'
 import { choose } from '../../lib/stores.ts'
 import { parseInstant, utcInstant } from '../../lib/time.ts'
@@ -20,10 +20,9 @@ import { Segmented } from '../../ui/segmented.tsx'
 import { EmptyRow, Row, RowName, Table, Td, Th } from '../../ui/table.tsx'
 import { staleSince } from '../../useResource.ts'
 import type { AuditLimit } from './audit.ts'
-import { AuditLimits, countOutcomes, describeChange, meaningOfBreak, meaningOfOutcome, statusOfOutcome } from './audit.ts'
+import { AuditLimits, Outcomes, countOutcomes, describeChange, matchesAudit, meaningOfBreak, meaningOfOutcome, statusOfOutcome } from './audit.ts'
 
 const AuditCall = nameOfCall('GET', Routes.audit)
-const Outcomes: readonly ControlOutcome[] = ['Succeeded', 'Rejected', 'Failed']
 
 const ActorMeanings: Record<string, string> = {
   AccessToken: 'Authenticated over HTTP with an access token.',
@@ -68,6 +67,19 @@ function EntryDetail({ entry, mine, stale }: { entry: ControlAuditEntry; mine: b
         <KvRow name="actor.tokenId" exact meaning={mine ? 'This session’s own token.' : undefined}>
           <Given value={entry.actor.tokenId} />
         </KvRow>
+        {entry.requestId !== null && (
+          <KvRow name="requestId" exact>
+            <Given value={entry.requestId} />
+          </KvRow>
+        )}
+        {entry.operationId !== null && (
+          <KvRow name="operationId" exact>
+            <Given value={entry.operationId} />
+          </KvRow>
+        )}
+        <KvRow name="encodingVersion" exact>
+          {String(entry.encodingVersion)}
+        </KvRow>
         <KvRow name="id" exact>
           <span className="wrap-anywhere text-ink-2">{entry.id}</span>
         </KvRow>
@@ -93,11 +105,7 @@ export function AuditPage({ rest }: { rest: readonly string[] }) {
   const walkedAt = parseInstant(integrity?.asOf)
   const begins = parseInstant(audit.data?.oldestKeptAt)
   const counts = countOutcomes(all)
-  const listed = all.filter(
-    (entry) =>
-      (only === null || entry.outcome === only) &&
-      passes(filter, { actor: entry.actor.name, kind: entry.actor.kind, action: entry.action, target: entry.target, outcome: entry.outcome, value: describeChange(entry), reason: entry.reason }),
-  )
+  const listed = all.filter((entry) => matchesAudit(entry, filter, only))
   const ids = listed.map((entry) => entry.id)
   const chosen = chosenAmong(ids, rest.length === 1 ? (rest[0] ?? null) : null, null)
   const entry = listed.find((candidate) => candidate.id === chosen) ?? null
@@ -120,7 +128,7 @@ export function AuditPage({ rest }: { rest: readonly string[] }) {
   return (
     <div className="grid gap-3.5">
       <TopRow>
-        <Filter field={field} value={filter} onChange={setFilter} label="Filter the audit trail" hint="filter: an actor, an action, a target, outcome:Rejected …" />
+        <Filter field={field} value={filter} onChange={setFilter} label="Filter the audit trail" hint="filter: an actor, an action, outcome:Accepted, requestId:… …" />
         <Chip
           count={countOf(only === null ? listed.length : all.length, all.length)}
           on={only === null}
@@ -130,7 +138,7 @@ export function AuditPage({ rest }: { rest: readonly string[] }) {
         >
           entries
         </Chip>
-        {Outcomes.filter((outcome) => outcome !== 'Succeeded').map((outcome) => (
+        {Outcomes.filter(({ outcome }) => outcome !== 'Succeeded').map(({ outcome }) => (
           <Chip
             key={outcome}
             count={counts[outcome]}
@@ -168,6 +176,10 @@ export function AuditPage({ rest }: { rest: readonly string[] }) {
               </span>
             }
           >
+            <p className="border-b border-line px-3.5 py-2 text-xs text-muted">
+              Entries are control attempts and observations, not a count of physical restarts. Repeated observations can share requestId and operationId.
+              ReserveEngineRestart makes a reservation only; Accepted is pending and Uncertain is unconfirmed.
+            </p>
             {audit.data === null && audit.error !== null ? (
               <Refusal error={audit.error} needs="Administer" call={AuditCall} className="m-3" />
             ) : (
@@ -183,7 +195,7 @@ export function AuditPage({ rest }: { rest: readonly string[] }) {
                 </thead>
                 <tbody>
                   {audit.data === null && <EmptyRow colSpan={5}>Asking the daemon.</EmptyRow>}
-                  {audit.data !== null && all.length === 0 && <EmptyRow colSpan={5}>Nothing has been changed through SwitchBoard yet.</EmptyRow>}
+                  {audit.data !== null && all.length === 0 && <EmptyRow colSpan={5}>No control attempts have been recorded through SwitchBoard yet.</EmptyRow>}
                   {all.length > 0 && listed.length === 0 && <EmptyRow colSpan={5}>No entry passes the filter. Escape empties it.</EmptyRow>}
                   {listed.map((item) => (
                     <Row key={item.id} chosen={item.id === chosen} onChoose={() => { pick(item.id) }}>

@@ -120,6 +120,9 @@ curl -s --cacert "$CERT" -H "Authorization: Bearer $TOKEN" https://127.0.0.1:778
 | --- | --- |
 | `GET /health` | nothing |
 | `GET /v1/network/engine` | `Observe` |
+| `GET /v1/network/engine/lifecycle` | `Observe` |
+| `POST /v1/network/engine/restart-reservations` | `Administer` |
+| `PUT /v1/network/engine/restart-operations/{requestId}` | `Administer` |
 | `GET /v1/network/leaks` | `Observe` |
 | `GET /v1/network/routes` | `Observe` |
 | `GET /v1/network/routing/proxy-groups` | `Observe` |
@@ -138,16 +141,48 @@ curl -s --cacert "$CERT" -H "Authorization: Bearer $TOKEN" https://127.0.0.1:778
 | 401 | No token, or one that is unknown, expired, or revoked |
 | 403 | The token is valid but lacks the permission |
 | 404 | No such group |
-| 409 | The group does not take a manual selection, or the proxy is not one of its members |
-| 503 | The engine did not answer |
+| 400 | The request has an invalid shape or value |
+| 409 | The request conflicts with the operation or group state |
+| 503 | The engine or the requested lifecycle authority is unavailable |
 
 URL-encode group names that contain spaces or symbols.
+
+`GET /v1/network/engine/lifecycle` reports lifecycle evidence separately from the engine's controller status.
+Until privileged lifecycle control is connected, it returns HTTP 200 with `proof` set to `Unavailable`,
+`receipt` set to `null`, and `unavailableReason` explaining why. This does not mean the network is stopped.
+`Unknown` also carries no current receipt. A `Current` receipt contains the reported state, generation,
+fencing epoch and UTC observation time. This route only reads; it starts or stops nothing.
+
+The two Restart routes currently return 503 for a valid request because no lifecycle authority is
+connected. They perform no engine action. The reservation request body contains `intent`, with
+`expectedState` set to `Running` or `Sealed`, and positive `expectedGeneration` and `expectedFencingEpoch`.
+These are caller preconditions, not evidence that the network has that state.
+
+A connected reservation authority must acknowledge `requestId`, `operationId`, the exact intent,
+`reservedAt` and `expiresAt` before submission. Retain that answer before sending the PUT. Its route uses
+the acknowledged `requestId`; its body contains `operationId` and the unchanged `intent`. Every replay
+requires a currently authorized `Administer` token. Any current administrator can replay that exact request.
+Submission must refuse unknown or retired identifiers rather than allocate another operation.
+
+An operation observation contains both identifiers, the intent, `state`, `observedAt` and an optional
+`reason`. `Accepted` returns 202 and means completion has not been observed. `Completed`, `Uncertain` and
+`Failed` return 200. `Uncertain` does not establish failure or absence of effects. `Failed` reports a
+conclusive failure, which does not establish rollback. Retry with the retained identifiers and exact
+intent after a lost reply. A reservation alone never restarts the engine.
 
 The audit trail answers with four values: `entries`, the most recent actions, newest first; `dropped`, how
 many entries the trail has dropped since it began; `oldestKeptAt`, the time of the oldest entry it still
 holds, which is `null` when it holds none; and `integrity`, what the daemon found when it last verified the
 trail. "What is kept, and for how long" below says when entries are dropped, and "Checking the audit trail"
 what `integrity` means.
+
+An entry records one attempt or observation. Repeated observations can share nullable `requestId` and
+`operationId`; the row count is not a count of physical restarts. `Accepted` is pending and `Uncertain`
+is unconfirmed. An observed completed operation uses `Succeeded`. For `ReserveEngineRestart`, `Succeeded`
+means the reservation was acknowledged, not that the engine restarted. The dashboard shows these outcomes
+and lets you filter by either identifier. `encodingVersion` names the entry's chain encoding; migrated
+entries retain version 1, and new entries use version 2. The API appends each attempt before returning.
+Automatic terminal delivery is required before real Restart acceptance is enabled.
 
 ## The network monitor
 

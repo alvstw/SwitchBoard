@@ -21,7 +21,7 @@ public static class ControlAuditMiddleware
     public static Task FinallyAsync(ControlActionTrace trace, IMessageBus bus) =>
         bus.InvokeAsync(ToRecordCommand(trace), CancellationToken.None);
 
-    /// <summary>What the trail is told about a command. A handler that reported nothing is recorded as failed.</summary>
+    /// <summary>What the trail is told about a command. An operation with no disposition stays uncertain; an immediate command defaults to failed.</summary>
     internal static RecordControlAction ToRecordCommand(ControlActionTrace trace) => new(
         trace.Actor,
         trace.Kind,
@@ -29,5 +29,7 @@ public static class ControlAuditMiddleware
         trace.PreviousValue,
         trace.RequestedValue,
         trace.Outcome ?? ControlOutcome.Failed,
-        trace.Outcome is null ? ControlActionTrace.UnexpectedFailureReason : trace.Reason);
+        trace.Outcome is null ? ControlActionTrace.UnexpectedFailureReason : trace.Reason,
+        trace.RequestId,
+        trace.OperationId);
 }

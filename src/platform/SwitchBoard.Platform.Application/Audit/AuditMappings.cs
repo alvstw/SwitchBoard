@@ -46,7 +46,10 @@ internal static class AuditMappings
         entry.PreviousValue,
         entry.RequestedValue,
         entry.Outcome,
-        entry.Reason);
+        entry.Reason,
+        entry.RequestId,
+        entry.OperationId,
+        entry.EncodingVersion);
 
     public static AuditIntegrityDto ToDto(this AuditVerification verification) => new(
         verification.Integrity.Intact,

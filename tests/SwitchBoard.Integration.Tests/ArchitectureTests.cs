@@ -791,7 +791,7 @@ public sealed partial class ArchitectureTests
             .ToList();
         var controlCommands = RequestTypes().Select(request => request.Type).Where(type => typeof(IControlCommand).IsAssignableFrom(type)).ToList();
 
-        Assert.Equal(7, controlCommands.Count);
+        Assert.Equal(9, controlCommands.Count);
         Assert.Equal(controlCommands.Count, controlHandlers.Count);
         Assert.All(controlHandlers, handler => Assert.Contains(
             handler.GetParameters(),

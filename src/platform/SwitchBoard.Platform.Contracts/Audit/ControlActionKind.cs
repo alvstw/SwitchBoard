@@ -10,4 +10,6 @@ public enum ControlActionKind
     CloseEngineUi = 5,
     SetRecoveryMode = 6,
     ApproveMachineBaseline = 7,
+    RestartEngine = 8,
+    ReserveEngineRestart = 9,
 }

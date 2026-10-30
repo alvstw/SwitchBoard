@@ -27,7 +27,8 @@ public sealed class AuditLink : IEquatable<AuditLink>
     /// The encoding's own number, hashed between the link before and the entry. A link made by this encoding
     /// is then never the link another encoding would make of the same entry.
     /// </summary>
-    private const byte EncodingVersion = 1;
+    private const byte LegacyEncodingVersion = 1;
+    private const byte CorrelatedEncodingVersion = 2;
 
     private const byte Absent = 0;
     private const byte Present = 1;
@@ -88,13 +89,21 @@ public sealed class AuditLink : IEquatable<AuditLink>
     // bytes: text cannot run into the field after it, and nothing is not the same as an empty text.
     public AuditLink Then(long sequence, in AuditEntryContent content)
     {
-        var size = checked(Length + 1 + Size(content));
+        // SECURITY INVARIANT: v1 bytes stay unchanged. Only v2 appends the optional correlation after
+        // every old field in its old order; unknown versions and incoherent correlation are never v1.
+        if (!content.HasReadableEncoding())
+        {
+            throw new ArgumentException("The audit entry's encoding or correlation cannot be read.", nameof(content));
+        }
+
+        var size = checked(Length + 1 + Size(content)
+            + (content.EncodingVersion == CorrelatedEncodingVersion ? 2 + (content.RequestId is null ? 0 : 32) : 0));
         byte[]? rented = null;
         Span<byte> encoded = size <= OnTheStack ? stackalloc byte[OnTheStack] : (rented = ArrayPool<byte>.Shared.Rent(size));
         try
         {
             _bytes.CopyTo(encoded);
-            encoded[Length] = EncodingVersion;
+            encoded[Length] = content.EncodingVersion == LegacyEncodingVersion ? LegacyEncodingVersion : CorrelatedEncodingVersion;
             var written = Length + 1;
 
             written += Number(encoded[written..], sequence);
@@ -109,6 +118,11 @@ public sealed class AuditLink : IEquatable<AuditLink>
             written += Optional(encoded[written..], content.RequestedValue);
             written += Number(encoded[written..], content.Outcome);
             written += Optional(encoded[written..], content.Reason);
+            if (content.EncodingVersion == CorrelatedEncodingVersion)
+            {
+                written += Optional(encoded[written..], content.RequestId);
+                written += Optional(encoded[written..], content.OperationId);
+            }
 
             return new AuditLink(SHA256.HashData(encoded[..written]));
         }

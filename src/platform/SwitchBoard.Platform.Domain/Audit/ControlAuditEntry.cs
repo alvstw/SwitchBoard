@@ -25,7 +25,9 @@ public sealed class ControlAuditEntry : AggregateRoot<ControlAuditEntryId>
         Actor actor,
         ControlAction action,
         ControlOutcome outcome,
-        string? reason)
+        string? reason,
+        Guid? requestId,
+        Guid? operationId)
         : base(id)
     {
         OccurredAt = occurredAt;
@@ -38,6 +40,9 @@ public sealed class ControlAuditEntry : AggregateRoot<ControlAuditEntryId>
         RequestedValue = action.RequestedValue;
         Outcome = outcome;
         Reason = reason;
+        RequestId = requestId;
+        OperationId = operationId;
+        EncodingVersion = 2;
     }
 
     public DateTimeOffset OccurredAt { get; private set; }
@@ -60,6 +65,12 @@ public sealed class ControlAuditEntry : AggregateRoot<ControlAuditEntryId>
 
     public string? Reason { get; private set; }
 
+    public Guid? RequestId { get; private set; }
+
+    public Guid? OperationId { get; private set; }
+
+    public int EncodingVersion { get; private set; }
+
     /// <summary>
     /// What of this entry its link in the trail is made over: every field a person can read of it. A field that
     /// is added to an entry is added here, and to the encoding in <see cref="AuditLink.Then"/>, which entries
@@ -76,7 +87,10 @@ public sealed class ControlAuditEntry : AggregateRoot<ControlAuditEntryId>
         PreviousValue,
         RequestedValue,
         (long)Outcome,
-        Reason);
+        Reason,
+        RequestId,
+        OperationId,
+        EncodingVersion);
 
     /// <summary>
     /// Records an attempt. Recording never refuses: an audit trail that could reject an entry would have a gap
@@ -88,7 +102,9 @@ public sealed class ControlAuditEntry : AggregateRoot<ControlAuditEntryId>
         Actor actor,
         ControlAction action,
         ControlOutcome outcome,
-        string? reason)
+        string? reason,
+        Guid? requestId = null,
+        Guid? operationId = null)
     {
         ArgumentNullException.ThrowIfNull(actor);
         ArgumentNullException.ThrowIfNull(action);
@@ -100,6 +116,10 @@ public sealed class ControlAuditEntry : AggregateRoot<ControlAuditEntryId>
             recordedReason = string.IsNullOrWhiteSpace(bounded) ? UnexplainedReason : bounded;
         }
 
-        return new ControlAuditEntry(id, occurredAt, actor, action, outcome, recordedReason);
+        // SECURITY INVARIANT: recording never refuses an attempt or associates malformed correlation.
+        // Only a complete validated pair is retained; unknown identifiers stay absent.
+        var validCorrelation = AuditEntryContent.HasValidCorrelation(requestId, operationId);
+        return new ControlAuditEntry(id, occurredAt, actor, action, outcome, recordedReason,
+            validCorrelation ? requestId : null, validCorrelation ? operationId : null);
     }
 }

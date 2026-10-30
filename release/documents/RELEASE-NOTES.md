@@ -27,6 +27,10 @@ All of these only read. Nothing on your Mac, and nothing in the engine, is chang
 
 **Changed**
 
+- **The audit trail distinguishes pending and unconfirmed operations.** `Accepted` and `Uncertain` have
+  their own filters, and entries show related request and operation identifiers. Engine restart through
+  the API remains unavailable. `OPERATING.md` describes the reservation and submission calls.
+
 - **A beta is no longer installed over the version it led to.** Releases are in one order: each alpha, each
   beta, then the version itself, as in `0.3.0-beta.1`, `0.3.0-beta.2`, `0.3.0`. `upgrade` goes forward in that
   order and refuses to go back. `rollback` is as it was.

@@ -27,7 +27,7 @@ internal sealed class ControlAuditEntryConfiguration : IEntityTypeConfiguration<
     /// in: the fields in the order <see cref="AuditEntryContent"/> has them.
     /// </summary>
     internal const string Content =
-        $"id, {OccurredAt}, actor_kind, actor_token_id, actor_name, action, target, previous_value, requested_value, outcome, reason";
+        $"id, {OccurredAt}, actor_kind, actor_token_id, actor_name, action, target, previous_value, requested_value, outcome, reason, request_id, operation_id, encoding_version";
 
     public void Configure(EntityTypeBuilder<ControlAuditEntry> builder)
     {
@@ -56,6 +56,7 @@ internal sealed class ControlAuditEntryConfiguration : IEntityTypeConfiguration<
         builder.Property(entry => entry.PreviousValue).HasMaxLength(ControlAuditConsts.MaxValueLength);
         builder.Property(entry => entry.RequestedValue).HasMaxLength(ControlAuditConsts.MaxValueLength);
         builder.Property(entry => entry.Reason).HasMaxLength(ControlAuditConsts.MaxReasonLength);
+        builder.Property(entry => entry.EncodingVersion).HasDefaultValue(1).ValueGeneratedNever().IsRequired();
 
         // The entry's number: its place in the trail. The trail's order is the order entries were appended in,
         // and instants can tie within a millisecond, so the trail is sorted by this and not by the instant. It

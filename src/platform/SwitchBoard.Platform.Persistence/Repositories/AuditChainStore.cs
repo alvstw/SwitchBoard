@@ -155,7 +155,7 @@ internal static class AuditChainStore
     // be read, which the walk finds as a break; it neither stops the walk nor is it converted into a value the
     // column does not say. The entry's number and its link are read the same way, though the table refuses
     // what cannot be either: whoever can write the file can write around the table.
-    public static StoredAuditEntry ReadEntry(DbDataReader row) => new(row.ReadNumber(0), ReadContent(row), ToLink(row.GetValue(12)));
+    public static StoredAuditEntry ReadEntry(DbDataReader row) => new(row.ReadNumber(0), ReadContent(row), ToLink(row.GetValue(15)));
 
     public static AuditLink? ReadLink(this DbDataReader row, int column) => ToLink(row.GetValue(column));
 
@@ -174,12 +174,18 @@ internal static class AuditChainStore
             || !TryOptionalText(row.GetValue(8), ControlAuditConsts.MaxValueLength, out var previousValue)
             || !TryOptionalText(row.GetValue(9), ControlAuditConsts.MaxValueLength, out var requestedValue)
             || row.GetValue(10) is not long outcome
-            || !TryOptionalText(row.GetValue(11), ControlAuditConsts.MaxReasonLength, out var reason))
+            || !TryOptionalText(row.GetValue(11), ControlAuditConsts.MaxReasonLength, out var reason)
+            || !TryOptionalIdentifier(row.GetValue(12), out var requestId)
+            || !TryOptionalIdentifier(row.GetValue(13), out var operationId)
+            || row.GetValue(14) is not long encodingVersion
+            || encodingVersion is < 1 or > 2)
         {
             return null;
         }
 
-        return new AuditEntryContent(id, occurredAt, actorKind, actorTokenId, actorName, action, target, previousValue, requestedValue, outcome, reason);
+        var content = new AuditEntryContent(id, occurredAt, actorKind, actorTokenId, actorName, action, target,
+            previousValue, requestedValue, outcome, reason, requestId, operationId, (int)encodingVersion);
+        return content.HasReadableEncoding() ? content : null;
     }
 
     private static bool TryIdentifier(object stored, out Guid identifier)

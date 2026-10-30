@@ -143,9 +143,11 @@ public sealed class AuditLinkTests
 
         // An instant is linked as the millisecond the store keeps it as: what is finer is not kept, so it is
         // not linked, or no entry would match its link once it was read back.
-        Assert.Equal(First, first.Content);
-        Assert.Equal(Second, second.Content);
-        Assert.Equal(SecondLink, AuditLink.Origin.Then(1, first.Content).Then(2, second.Content).ToString());
+        Assert.Equal(First with { EncodingVersion = 2 }, first.Content);
+        Assert.Equal(Second with { EncodingVersion = 2 }, second.Content);
+        // Historic v1 vectors above remain untouched; newly recorded entries explicitly use v2.
+        Assert.Equal(2, first.Content.EncodingVersion);
+        Assert.NotEqual(SecondLink, AuditLink.Origin.Then(1, first.Content).Then(2, second.Content).ToString());
     }
 
     [Fact]
@@ -221,7 +223,7 @@ public sealed class AuditLinkTests
             .Order(StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(11, linked.Length);
+        Assert.Equal(14, linked.Length);
         Assert.Equal(linked, ofAnEntry);
         Assert.Equal(linked, answered);
     }

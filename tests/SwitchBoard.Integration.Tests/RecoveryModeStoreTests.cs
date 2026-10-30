@@ -59,7 +59,10 @@ public sealed class RecoveryModeStoreTests
 
         Assert.Contains("network_recovery_policy", tables);
         Assert.Contains("access_tokens", tables);
-        Assert.EndsWith("_CreateAccessTokensAndAuditTrail", Assert.Single(platforms), StringComparison.Ordinal);
+        Assert.Collection(
+            platforms,
+            migration => Assert.EndsWith("_CreateAccessTokensAndAuditTrail", migration, StringComparison.Ordinal),
+            migration => Assert.EndsWith("_AddOperationAuditCorrelation", migration, StringComparison.Ordinal));
         Assert.EndsWith("_CreateRecoveryPolicy", Assert.Single(networks), StringComparison.Ordinal);
         Assert.Equal(
             ["changed_at", "id", "mode"],

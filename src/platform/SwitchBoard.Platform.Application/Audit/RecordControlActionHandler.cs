@@ -21,7 +21,9 @@ public static class RecordControlActionHandler
             command.Actor.ToDomain(),
             action,
             command.Outcome,
-            command.Reason);
+            command.Reason,
+            command.RequestId,
+            command.OperationId);
 
         return audit.AppendAsync(entry, cancellation);
     }

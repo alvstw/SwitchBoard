@@ -19,6 +19,9 @@ namespace SwitchBoard.Platform.Domain.Audit;
 /// <param name="RequestedValue">The value asked for; nothing when the action takes none.</param>
 /// <param name="Outcome">How the action ended, as its number.</param>
 /// <param name="Reason">Why it did not succeed; nothing when it did.</param>
+/// <param name="RequestId">The validated operation request, when known.</param>
+/// <param name="OperationId">The validated operation identity, when known.</param>
+/// <param name="EncodingVersion">The immutable encoding used when this entry was recorded.</param>
 public readonly record struct AuditEntryContent(
     Guid Id,
     long OccurredAt,
@@ -30,4 +33,28 @@ public readonly record struct AuditEntryContent(
     string? PreviousValue,
     string? RequestedValue,
     long Outcome,
-    string? Reason);
+    string? Reason,
+    Guid? RequestId = null,
+    Guid? OperationId = null,
+    int EncodingVersion = 1)
+{
+    /// <summary>Whether the stored version and correlation describe an encoding this model understands.</summary>
+    public bool HasReadableEncoding() => EncodingVersion switch
+    {
+        1 => RequestId is null && OperationId is null,
+        2 => HasValidCorrelation(RequestId, OperationId),
+        _ => false,
+    };
+
+    public static bool HasValidCorrelation(Guid? requestId, Guid? operationId) =>
+        (requestId is null && operationId is null)
+        || (requestId is { } request && operationId is { } operation && IsOperationId(request) && IsOperationId(operation));
+
+    private static bool IsOperationId(Guid value)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        return value != Guid.Empty && value.Version == 7
+            && value.TryWriteBytes(bytes, bigEndian: true, out _)
+            && (bytes[8] & 0xc0) == 0x80;
+    }
+}

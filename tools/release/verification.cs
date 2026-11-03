@@ -1456,6 +1456,27 @@ static class Verification
             Check("a token is issued with its command and a change is made with it, in the store this release keeps too",
                 before is not null && chosen?.GetProperty("selected").GetString() == "REJECT" && OneStore(), string.Join(", ", Directory.GetFiles(data).Select(Path.GetFileName)));
 
+            var auditHelp = Capture(cli, "platform", "audit", "verify", "--help");
+            var oldTrail = await ReadAudit();
+            var oldEntries = Entries(oldTrail);
+            var auditV1 = auditHelp.ExitCode == 0 && auditHelp.Output.Contains("Check the audit trail's chain.", StringComparison.Ordinal)
+                && oldEntries.Count > 0 && oldEntries.All(entry => !entry.TryGetProperty("encodingVersion", out _));
+            Check("the published beta.4 enters the audited v1 rollback rehearsal", earlier != "0.3.0-beta.4" || auditV1);
+            var oldIds = oldEntries.Select(entry => entry.GetProperty("id").GetGuid()).ToHashSet();
+            if (auditV1)
+            {
+                var originalVerdict = Capture(cli, "--data-dir", data, "platform", "audit", "verify");
+                Check("the earlier binary created v1 history and its own audit verifier accepts it before upgrade",
+                    originalVerdict.ExitCode == 0 && originalVerdict.Output.Contains("The audit trail is intact.", StringComparison.Ordinal)
+                    && oldEntries.Any(entry => Action(entry, "SelectProxy") && entry.GetProperty("requestedValue").GetString() == "REJECT")
+                    && oldEntries.Any(entry => Action(entry, "IssueAccessToken")));
+            }
+
+            string? revoked = null;
+            Guid? ordinaryV2 = null, submittedV2 = null, reservedV2 = null, appendedV1 = null;
+            var requestId = Guid.CreateVersion7();
+            var operationId = Guid.CreateVersion7();
+
             using var engine = ToEngine(Job(ofEngine).Arguments[^1]);
             var enginePid = running[ofEngine].Id;
             var (daemonPid, webPid) = (running[ofDaemon].Id, running[ofWeb].Id);
@@ -1488,6 +1509,38 @@ static class Verification
             var sound = Capture(installer, ["verify", .. upgrading]);
             Check("this release's check finds the installation sound", sound.ExitCode == 0 && !sound.Output.Contains("FAILED", StringComparison.Ordinal), sound.Output);
 
+            if (auditV1)
+            {
+                using var ordinary = await Send(HttpMethod.Put, $"{api}/v1/network/routing/proxy-groups/Exit/selection", before, """{"proxy":"DIRECT"}""");
+                // Both calls reach the production Unavailable authority. The supplied v7 identifiers and
+                // exact shared intent exercise the audit boundary, and authorize no native operation.
+                const string intent = """{"expectedState":"Running","expectedGeneration":8,"expectedFencingEpoch":3}""";
+                using var reservation = await Send(HttpMethod.Post, $"{api}/v1/network/engine/restart-reservations", before, $$"""{"intent":{{intent}}}""");
+                using var submission = await Send(HttpMethod.Put, $"{api}/v1/network/engine/restart-operations/{requestId}", before, $$"""{"operationId":"{{operationId:D}}","intent":{{intent}}}""");
+                var upgradedEntries = Entries(await ReadAudit());
+                ordinaryV2 = IdOf(upgradedEntries, entry => Action(entry, "SelectProxy") && entry.GetProperty("requestedValue").GetString() == "DIRECT" && EncodingOf(entry) == 2);
+                submittedV2 = IdOf(upgradedEntries, entry => Action(entry, "RestartEngine") && FailedAsAdministrator(entry)
+                    && entry.GetProperty("requestId").GetGuid() == requestId && entry.GetProperty("operationId").GetGuid() == operationId && EncodingOf(entry) == 2);
+                reservedV2 = IdOf(upgradedEntries, entry => Action(entry, "ReserveEngineRestart") && FailedAsAdministrator(entry)
+                    && entry.GetProperty("requestId").ValueKind == JsonValueKind.Null && entry.GetProperty("operationId").ValueKind == JsonValueKind.Null && EncodingOf(entry) == 2);
+                Check("the new binary appends ordinary v2 and both real Unavailable audit attempts as the administrator, with no engine effect",
+                    ordinary.IsSuccessStatusCode && reservation.StatusCode == HttpStatusCode.ServiceUnavailable && submission.StatusCode == HttpStatusCode.ServiceUnavailable
+                    && ordinaryV2 is not null && submittedV2 is not null && reservedV2 is not null
+                    && running[ofEngine].Id == enginePid && !running[ofEngine].HasExited
+                    && Parse(await engine.GetStringAsync("proxies")).GetProperty("proxies").GetProperty("Exit").GetProperty("now").GetString() == "DIRECT");
+
+                revoked = Issue(cli, data, "revoked-under-new-binary", "Observe");
+                using var validBeforeRevocation = await Send(HttpMethod.Get, $"{api}/v1/network/engine", revoked);
+                var revokedId = revoked?.Split('_').ElementAtOrDefault(1);
+                var revocation = Guid.TryParseExact(revokedId, "N", out var tokenId)
+                    ? Capture(cli, "--data-dir", data, "platform", "access", "token", "revoke", tokenId.ToString()) : (-1, string.Empty);
+                using var refused = await Send(HttpMethod.Get, $"{api}/v1/network/engine", revoked);
+                Check("a test token works before revocation under the new binary and is refused afterwards",
+                    revoked is not null && validBeforeRevocation.StatusCode == HttpStatusCode.OK && revocation.Item1 == 0 && refused.StatusCode == HttpStatusCode.Unauthorized);
+                var newVerdict = Capture(cli, "--data-dir", data, "platform", "audit", "verify");
+                Check("the new CLI verifies the v1 to v2 history before rollback", newVerdict.ExitCode == 0 && newVerdict.Output.Contains("The audit trail is intact.", StringComparison.Ordinal));
+            }
+
             (daemonPid, webPid) = (running[ofDaemon].Id, running[ofWeb].Id);
             var back = await AsLaunchdWould(installer, ["rollback", .. upgrading]);
             Check($"going back completes, and release {earlier} runs again from the job definitions it was started with",
@@ -1499,9 +1552,57 @@ static class Verification
             var itsOwnCheck = Capture(earlierInstaller, ["verify", .. upgrading]);
             Check("the earlier release's own installer finds the installation sound", itsOwnCheck.ExitCode == 0 && !itsOwnCheck.Output.Contains("FAILED", StringComparison.Ordinal), itsOwnCheck.Output);
 
+            if (auditV1)
+            {
+                var rolledBackTrail = await ReadAudit();
+                var rolledBackEntries = Entries(rolledBackTrail);
+                Check("rollback selected the actual preceding release", new DirectoryInfo(Sandboxed($"{InstalledPrefix}/current")).ResolveLinkTarget(returnFinalTarget: true)?.Name == earlier);
+                Check("the old audit API still answers, omits correlation and encoding fields, and presents new actions only as unknown numbers",
+                    rolledBackEntries.Count > 0 && rolledBackEntries.All(entry => !entry.TryGetProperty("requestId", out _)
+                        && !entry.TryGetProperty("operationId", out _) && !entry.TryGetProperty("encodingVersion", out _))
+                    && rolledBackEntries.Any(entry => IsId(entry, submittedV2) && entry.GetProperty("action").ValueKind == JsonValueKind.Number && entry.GetProperty("action").GetInt32() == 8)
+                    && rolledBackEntries.Any(entry => IsId(entry, reservedV2) && entry.GetProperty("action").ValueKind == JsonValueKind.Number && entry.GetProperty("action").GetInt32() == 9));
+                using var ordinary = await Send(HttpMethod.Put, $"{api}/v1/network/routing/proxy-groups/Exit/selection", before, """{"proxy":"REJECT"}""");
+                appendedV1 = IdOf(Entries(await ReadAudit()), entry => Action(entry, "SelectProxy") && entry.GetProperty("requestedValue").GetString() == "REJECT"
+                    && !oldIds.Contains(entry.GetProperty("id").GetGuid()));
+                using var refused = await Send(HttpMethod.Get, $"{api}/v1/network/engine", revoked);
+                Check("the old binary appends an ordinary action to the same history, accepts the retained token and still refuses the revoked token",
+                    ordinary.IsSuccessStatusCode && appendedV1 is not null && await Accepted($"{api}/v1/network/engine", before)
+                    && revoked is not null && refused.StatusCode == HttpStatusCode.Unauthorized && OneStore());
+
+                var oldVerdict = Capture(cli, "--data-dir", data, "platform", "audit", "verify");
+                Check("the old verifier reports the expected format failure; this is not successful audit verification",
+                    oldVerdict.ExitCode == 3 && oldVerdict.Output.Contains("The audit trail does not verify.", StringComparison.Ordinal));
+                var warned = await Eventually(async () => (await ReadAudit()) is { } trail
+                    && trail.GetProperty("integrity") is { ValueKind: JsonValueKind.Object } integrity && !integrity.GetProperty("intact").GetBoolean());
+                var warningBefore = (await ReadAudit())?.GetProperty("integrity").GetRawText();
+                var schemaBefore = SchemaAndMigrations();
+                // The documented `cd / || exit 1` and absolute /usr/bin/sudo select a trusted CWD and
+                // service account on an installed Mac. Here the existing sandbox substitutes this account
+                // and prefix; run the retained installed binary explicitly, never the current link.
+                var retained = CaptureApart(Sandboxed($"{InstalledPrefix}/releases/{version}/cli/switchboard"), new()
+                {
+                    ["HOME"] = home,
+                    ["DOTNET_EnableDiagnostics"] = "0",
+                    ["Storage__DataDirectory"] = data,
+                    ["Mihomo__Controller"] = $"unix:{Sandboxed($"{InstalledPrefix}/run/engine/mihomo.sock")}",
+                    ["SWITCHBOARD_CLI_STARTUP"] = "InstalledStore",
+                }, withoutTheRuntime: true, workingDirectory: "/", "platform", "audit", "verify");
+                var schemaAfter = SchemaAndMigrations();
+                var warningAfter = (await ReadAudit())?.GetProperty("integrity").GetRawText();
+                Check("the retained new CLI verifies mixed v1 to v2 to v1 history from the trusted CWD against the installed store",
+                    retained.ExitCode == 0 && retained.Output.Contains("The audit trail is intact.", StringComparison.Ordinal));
+                Check("its startup applies no pending schema or migration change and its handler leaves the old daemon's warning in place",
+                    schemaBefore is not null && schemaBefore == schemaAfter && warned && warningBefore is not null && warningBefore == warningAfter);
+            }
+
             var again = await AsLaunchdWould(installer, ["upgrade", .. upgrading]);
             Check("upgrading again completes, the daemon answers by a key made anew, and the token issued before is still accepted",
                 again.ExitCode == 0 && await Up() && PinAt(daemons) is { } madeAnew && !madeAnew.Equals(daemonsThen) && await Accepted($"{api}/v1/network/engine", before), again.Output);
+
+            var soundAgain = Capture(installer, ["verify", .. upgrading]);
+            Check("this release's installer finds the installation sound after re-upgrade",
+                soundAgain.ExitCode == 0 && !soundAgain.Output.Contains("FAILED", StringComparison.Ordinal), soundAgain.Output);
 
             var verdict = Capture(cli, "--data-dir", data, "platform", "audit", "verify");
             var trail = await Json(HttpMethod.Get, $"{api}/v1/platform/audit?limit=50", before);
@@ -1512,12 +1613,48 @@ static class Verification
                 && recorded.Any(entry => entry.GetProperty("action").GetString() == "IssueAccessToken"),
                 $"{verdict.Output} {string.Join(' ', recorded.Select(entry => entry.GetProperty("action").GetString()))}");
 
+            if (auditV1)
+            {
+                using var refused = await Send(HttpMethod.Get, $"{api}/v1/network/engine", revoked);
+                Check("after re-upgrade the new verifier accepts every retained generation of history and revocation still holds",
+                    verdict.ExitCode == 0 && oldIds.All(id => recorded.Any(entry => IsId(entry, id) && EncodingOf(entry) == 1))
+                    && recorded.Any(entry => IsId(entry, ordinaryV2) && EncodingOf(entry) == 2)
+                    && recorded.Any(entry => IsId(entry, submittedV2) && EncodingOf(entry) == 2)
+                    && recorded.Any(entry => IsId(entry, reservedV2) && EncodingOf(entry) == 2)
+                    && recorded.Any(entry => IsId(entry, appendedV1) && EncodingOf(entry) == 1)
+                    && revoked is not null && refused.StatusCode == HttpStatusCode.Unauthorized && OneStore());
+            }
+
             var stopped = await AsLaunchdWould(installer, ["uninstall", "--sandbox-root", root]);
             StopAll();
             var removed = Capture(installer, "uninstall", "--purge", "--sandbox-root", root);
             var left = Directory.Exists(root) ? Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Where(file => Path.GetFileName(file) is not (".switchboard-rehearsal" or ".DS_Store")).ToList() : [];
             Check("and this release stops and removes all of it, what was kept of the earlier release with it",
                 stopped.ExitCode == 0 && running.Count == 0 && removed.ExitCode == 0 && left.Count == 0, string.Join(", ", left.Take(5)));
+
+            async Task<JsonElement?> ReadAudit()
+            {
+                using var response = await Send(HttpMethod.Get, $"{api}/v1/platform/audit?limit=50", before);
+                return response.StatusCode == HttpStatusCode.OK ? Parse(await response.Content.ReadAsStringAsync()) : null;
+            }
+
+            string? SchemaAndMigrations()
+            {
+                var result = Capture("/usr/bin/sqlite3", "-batch", "-init", "/dev/null", "-readonly", Path.Combine(data, Store),
+                    "SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name; "
+                    + "SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId; "
+                    + "SELECT MigrationId FROM __EFMigrationsHistory_Network ORDER BY MigrationId; "
+                    + "SELECT MigrationId FROM __EFMigrationsHistory_Machine ORDER BY MigrationId;");
+                return result.ExitCode == 0 ? result.Output : null;
+            }
+
+            static List<JsonElement> Entries(JsonElement? trail) => trail?.GetProperty("entries").EnumerateArray().ToList() ?? [];
+            static bool Action(JsonElement entry, string action) => entry.GetProperty("action") is { ValueKind: JsonValueKind.String } value && value.GetString() == action;
+            static bool IsId(JsonElement entry, Guid? id) => id is not null && entry.GetProperty("id").GetGuid() == id;
+            static int EncodingOf(JsonElement entry) => entry.GetProperty("encodingVersion").GetInt32();
+            static Guid? IdOf(List<JsonElement> entries, Func<JsonElement, bool> matches) => entries.Where(matches).Select(entry => (Guid?)entry.GetProperty("id").GetGuid()).FirstOrDefault();
+            static bool FailedAsAdministrator(JsonElement entry) => entry.GetProperty("outcome").GetString() == "Failed"
+                && entry.GetProperty("actor").GetProperty("kind").GetString() == "AccessToken" && entry.GetProperty("actor").GetProperty("name").GetString() == "from-before";
         }
 
         // What a program said before it could log, which launchd would keep, and then the last of its own log.
@@ -1581,9 +1718,13 @@ static class Verification
 
         // Runs a program with nothing in its environment but what is given, and, where asked, with every place a .NET
         // runtime is looked for pointing at an empty directory.
-        static (int ExitCode, string Output) CaptureApart(string program, Dictionary<string, string> environment, bool withoutTheRuntime, string? workingDirectory = null)
+        static (int ExitCode, string Output) CaptureApart(string program, Dictionary<string, string> environment, bool withoutTheRuntime, string? workingDirectory = null, params string[] arguments)
         {
             var start = new ProcessStartInfo(program) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var argument in arguments)
+            {
+                start.ArgumentList.Add(argument);
+            }
             start.Environment.Clear();
             start.Environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin";
             foreach (var (name, value) in environment)

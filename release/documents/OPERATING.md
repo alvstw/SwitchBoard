@@ -564,6 +564,7 @@ dashboard's certificate is kept while it still holds and has more than thirty da
 left, the installer makes a new one, and each account trusts that new one: [Looking after it](#looking-after-it) above says how
 to trust it and take the old trust away.
 
+Read the audit-format compatibility steps below before rolling back from this release.
 To go back by hand later: `rollback`, from either folder. It goes back one release, to the one that was
 installed before, and to nothing older. The job definitions and the `switchboard` command that release was
 started with are put back with it. Release 0.2.1 runs on the .NET 10 runtime of the Mac, in
@@ -592,6 +593,59 @@ store of its own, so tokens are issued again; the takeover deletes the store the
 in place, and `upgrade` will say so and change nothing. Remove it with its own installer's `uninstall`, which
 keeps your configuration, start your engine by hand as you used to, and then run `stage` and `cutover` from
 this folder. Tokens are issued again, as above.
+
+### Audit verification after rollback to 0.3.0-beta.4
+
+This procedure covers returning to beta.4 while retaining the current `switchboard-2.db`. The database
+keeps post-upgrade token revocations and audit history. The installer switches programs and job definitions;
+it does not restore an older database or undo its migration.
+
+This release writes audit encoding v2. Beta.4's verifier cannot interpret those entries and can report a
+chain break. Its audit API and dashboard also omit the new correlation fields and action meanings. Use
+this release's retained verifier to check the history. It does not repair or clear beta.4's warning.
+A failure from the newer verifier still needs investigation.
+
+1. Before upgrading, keep both verified release folders and their checksums. Run
+   `switchboard platform audit verify` and require success before treating a later warning as a format issue.
+2. After upgrading, run the new installer's `verify` and `switchboard platform audit verify`. Both must pass.
+3. To return to the previous release, run this from the verified newer release folder:
+
+```sh
+sudo ./installer/switchboard-install rollback
+```
+
+4. Confirm that `/Library/Application Support/SwitchBoard/current` selects `releases/0.3.0-beta.4`.
+   Run `sudo ./installer/switchboard-install verify` from the beta.4 folder. If another version was selected,
+   this beta.4-specific procedure does not establish its compatibility.
+5. For the default prefix and account, run the retained newer verifier from a trusted working directory:
+
+```sh
+P="/Library/Application Support/SwitchBoard"
+(
+cd / || exit 1
+/usr/bin/sudo -k -u _switchboard \
+  DOTNET_EnableDiagnostics=0 \
+  Storage__DataDirectory="$P/data" \
+  Mihomo__Controller="unix:$P/run/engine/mihomo.sock" \
+  SWITCHBOARD_CLI_STARTUP=InstalledStore \
+  "$P/releases/@VERSION@/cli/switchboard" platform audit verify
+)
+```
+
+Use the actual account and prefix for a custom installation. The binary must remain the installer's
+retained, root-owned copy. Do not substitute an arbitrary downloaded or user-writable program. The verify
+handler reads the chain and keeps no integrity observation. CLI startup still performs normal migration
+and permission maintenance, so this command is not generally read-only.
+
+6. Require successful verification. Never dismiss a failure from the newer verifier as beta.4's expected
+   format limitation. Ordinary actions performed while beta.4 runs stay in the same history.
+7. To return to this release, run its installer `upgrade`, then repeat installation and audit verification.
+   Keep its retained programs available until compatible audit verification is available again.
+
+Do not apply the EF Down migration after v2 writes: it removes information covered by the hashes. Do not
+replace the current database with an older snapshot as a routine rollback step. That can undo token
+revocations and other access changes. The engine and its configuration are unchanged by this procedure.
+Returning to 0.2.1 uses its separate-store behavior above; this beta.4 procedure does not cover it.
 
 ## Removing it
 

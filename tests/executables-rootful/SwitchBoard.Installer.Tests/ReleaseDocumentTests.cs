@@ -37,6 +37,27 @@ public sealed partial class ReleaseDocumentTests : IDisposable
     private static string Prose(string name) => Regex.Replace(Read(name), @"\s+", " ");
 
     [Fact]
+    public void Audit_rollback_uses_the_retained_verifier_with_installed_settings_and_a_trusted_working_directory()
+    {
+        var text = Read("OPERATING.md");
+        Assert.Contains("""
+            cd / || exit 1
+            /usr/bin/sudo -k -u _switchboard \
+              DOTNET_EnableDiagnostics=0 \
+              Storage__DataDirectory="$P/data" \
+              Mihomo__Controller="unix:$P/run/engine/mihomo.sock" \
+              SWITCHBOARD_CLI_STARTUP=InstalledStore \
+              "$P/releases/@VERSION@/cli/switchboard" platform audit verify
+            """, text, StringComparison.Ordinal);
+        var prose = Prose("OPERATING.md");
+        Assert.Contains("handler reads the chain and keeps no integrity observation", prose, StringComparison.Ordinal);
+        Assert.Contains("this command is not generally read-only", prose, StringComparison.Ordinal);
+        Assert.Contains("does not repair or clear beta.4's warning", prose, StringComparison.Ordinal);
+        Assert.Contains("Do not apply the EF Down migration after v2 writes", prose, StringComparison.Ordinal);
+        Assert.Contains("Do not replace the current database with an older snapshot", prose, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_refused_purge_keeps_the_data_after_removing_the_jobs_and_the_command_as_documented()
     {
         Assert.True(Stage.Apply(_sandbox.NewRun()), _sandbox.Said);

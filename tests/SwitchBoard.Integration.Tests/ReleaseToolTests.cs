@@ -304,6 +304,21 @@ public sealed class ReleaseToolTests(ReleaseToolFixture fixture)
         }
     }
 
+    [Fact]
+    public async Task Scratch_preserves_64_owner_bits_and_leaves_room_for_the_upgrade_engine_socket()
+    {
+        var identity = Path.Combine(fixture.Area, "scratch-owner");
+        var result = await fixture.Files("scratch", identity);
+        Assert.Equal(0, result.ExitCode);
+        var name = result.Text.Trim();
+        var label = name.Split('.')[1];
+        Assert.Equal(11, label.Length);
+        Assert.Equal(SHA256.HashData(Encoding.UTF8.GetBytes(identity))[..8],
+            Convert.FromBase64String(label.Replace('-', '+').Replace('_', '/') + "="));
+        var socket = Path.Combine("/Volumes/SB", name, "root1", "Library/Application Support/SwitchBoard/run/engine/mihomo.sock");
+        Assert.True(Encoding.UTF8.GetByteCount(socket) <= 103, "The upgrade engine socket exceeds macOS sun_path.");
+    }
+
     [Theory]
     [InlineData("999999999", "60000 720000 1200000 30000")]
     [InlineData("0", "60000 720000 1200000 30000")]
@@ -1551,6 +1566,14 @@ public sealed class ReleaseToolFixture : IAsyncLifetime
             #:property AllowUnsafeBlocks=true
             try
             {
+                if (args[0] == "scratch")
+                {
+                    Environment.SetEnvironmentVariable("SWITCHBOARD_RELEASE_TEMP", args[1]);
+                    var scratch = ReleaseFiles.Scratch("sbv.");
+                    Console.WriteLine(Path.GetFileName(scratch));
+                    Directory.Delete(scratch);
+                    return 0;
+                }
                 var path = args[0] == "copy"
                     ? ReleaseFiles.CopyForVerification(new ReleaseZip(args[1], args[2]), args[3])
                     : ReleaseFiles.Keep(args[1], args[3], args[2]);
@@ -2221,7 +2244,8 @@ public sealed class ReleaseToolFixture : IAsyncLifetime
         {
             Assert.False(File.Exists(Path.Combine(Area, "leaked")), "A child inherited a credential or a runner command file.");
             Assert.False(File.Exists(Path.Combine(Area, "unbounded-git")), "The tool started Git without the fixture's ceiling on where a repository is looked for.");
-            var owner = Digest(Encoding.UTF8.GetBytes(root))[..16];
+            var owner = Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(root)), 0, 8)
+                .TrimEnd('=').Replace('+', '-').Replace('/', '_');
             Assert.DoesNotContain(Directory.GetDirectories("/private/tmp"), path =>
                 Path.GetFileName(path).StartsWith("sbr." + owner + ".", StringComparison.Ordinal)
                 || Path.GetFileName(path).StartsWith("sbv." + owner + ".", StringComparison.Ordinal));

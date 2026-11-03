@@ -85,7 +85,8 @@ static partial class ReleaseFiles
         // requested area. The private root is unique per invocation; other tools' scratch is never owned.
         var identity = Environment.GetEnvironmentVariable("SWITCHBOARD_RELEASE_TEMP");
         var owner = identity is null ? string.Empty
-            : Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..16] + ".";
+            : Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(identity)), 0, 8)
+                .TrimEnd('=').Replace('+', '-').Replace('/', '_') + ".";
         var directory = Directory.CreateTempSubdirectory(prefix + owner).FullName;
         File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return directory;

@@ -5,11 +5,37 @@ and what changed since the release before it. A build made to try something, a d
 here. This file is in no release. What a user reads is `release/documents/RELEASE-NOTES.md`, which has the
 versions only, and the beta being built while there is one.
 
+## 0.3.0-beta.5
+
+Release preparation authorized by the owner. Not released yet. The target follows published beta.4.
+
+Since beta.4:
+
+- Observe-only lifecycle evidence API with a default Unavailable source.
+- Administer-only Restart reservation/submission/replay contracts; production remains Unavailable.
+- Correlated Accepted/Uncertain audit observations, an additive v2 chain migration preserving v1 links,
+  and audit-page filters/details. Completion requires an explicit corresponding observation.
+- SDK 10.0.403, compiler/release packs 10.0.14, and transitive development Zod 4.6.6.
+- Database-preserving rollback guide. The owner accepts beta.4's audit warnings and missing correlation
+  while using retained beta.5 CLI verification. The genuine v1/v2/v1 history, revocation and re-upgrade
+  rehearsal must pass before publication. No EF Down or pre-upgrade database replacement.
+
+The source gate passed 5,036 .NET cases with four existing skips and 237 dashboard cases. A subsequent
+rehearsal check also requires installer verification after re-upgrade; the final gate will include it.
+The install reported 11 moderate development-tool advisories, all traced to minimatch. Independent
+review found no publication blocker: the inspected callers use optimization level 1, while the advisory
+affects level 2 or higher, and the release excludes the lint dependency tree. A supported parent update
+remains a follow-up. Source review found no blocker to sandbox qualification. Release build/upgrades
+and GitHub publication remain pending. No root broker/guard, native Restart or automatic terminal
+audit delivery is enabled by this beta.
+
 ## 0.3.0-beta.4
 
-Not released yet. To be the second release built on GitHub, and the first whose record of publication
-`publish` writes itself. It is also the first to be published with GitHub's immutable releases on, and the
-first to be proven as an upgrade from a release that GitHub built.
+Published 2026-10-12 UTC from commit `408909c`, by GitHub Release workflow run 38278775079.
+The immutable prerelease holds `switchboard-0.3.0-beta.4-osx-arm64.zip`, SHA-256
+`27d76e6198795c7e50a42ddcd63a04ade733493f9db656975359a2ec37085990`.
+Publication is recorded by `published/v0.3.0-beta.4`; this preparation read back the public release,
+its immutable flag and the tag record.
 
 Since 0.3.0-beta.3:
 
@@ -35,8 +61,8 @@ Since 0.3.0-beta.3:
 
 Known:
 
-- `publish` has not yet written a record on GitHub, nor run with immutable releases on. What `gh` prints with
-  its headers, and what GitHub hands back for a tag's message, are stand-ins in the tests.
+- Publication later succeeded with immutable releases and its record. Failure-path and header/message
+  coverage still comes from stand-ins; publication success does not prove every failure path.
 - The tamper watch's first piece was reviewed and is not yet sound to build on: the baseline is read in two
   statements with no transaction; a read is cut at a number of rows with no sign that anything was cut; some
   stored values that are not understood still stand as approved; a stored row's type prints the identity;

@@ -1,0 +1,334 @@
+using SwitchBoard.Kernel;
+using SwitchBoard.Machine.Abstractions;
+using SwitchBoard.Machine.Application.Tampering;
+using SwitchBoard.Machine.Contracts.Posture;
+using SwitchBoard.Machine.Contracts.Tampering;
+using SwitchBoard.Machine.Domain.Posture;
+using SwitchBoard.Machine.Domain.Tampering;
+using SwitchBoard.Machine.Internal.Posture;
+using SwitchBoard.Machine.Internal.Tampering;
+using SwitchBoard.Machine.Persistence;
+using SwitchBoard.Network.Abstractions;
+using SwitchBoard.Network.Contracts.Configuration;
+using SwitchBoard.Network.Contracts.Routing;
+using SwitchBoard.Platform.Abstractions;
+using SwitchBoard.Platform.Application.Access;
+using SwitchBoard.Platform.Application.Messaging;
+using SwitchBoard.Platform.Contracts.Access;
+using SwitchBoard.Platform.Persistence;
+using static SwitchBoard.Platform.Contracts.Access.AccessPermission;
+
+namespace SwitchBoard.Daemon.Tests;
+
+public sealed class ApplicationServicesTests
+{
+    private static readonly ActorDto Operator = new(ActorKind.LocalOperator, "uid:501", Administer);
+
+    [Fact]
+    public async Task BusAppendsSequentialChainedRowsAndVerificationStopsAtTheFirstTamperedRow()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        var bus = Assert.IsType<StaticMessageBus>(app.Runtime.Bus);
+        var location = new StorageLocation(app.StorePath);
+        var repository = new SqliteControlAuditRepository(location, app.Clock);
+        for (var i = 1; i <= 3; i++)
+        {
+            var context = new ControlActionContext(Operator, $"request-{i}", app.Clock.GetUtcNow());
+            var issued = await bus.SendAsync(new IssueAccessTokenCommand($"reader-{i}", Observe, null, context));
+            Assert.True(issued.IsSuccess);
+        }
+
+        var entries = (await repository.QueryAsync(0, 10)).Value;
+        Assert.Equal([1L, 2L, 3L], entries.Select(row => row.Sequence));
+        Assert.Equal(["access-token:reader-1", "access-token:reader-2", "access-token:reader-3"], entries.Select(row => row.Target));
+        var previous = new string('0', 64);
+        foreach (var row in entries)
+        {
+            Assert.Equal(ControlActionKind.AccessTokenIssued, row.ActionKind);
+            Assert.True(row.Succeeded && row.VerifyDigest());
+            Assert.Equal(previous, row.PreviousDigest.Value);
+            previous = row.EntryDigest.Value;
+        }
+        var valid = (await bus.SendAsync(new VerifyAuditChainCommand())).Value;
+        Assert.True(valid.ChainValid && valid.AnchorMatched);
+        Assert.Equal(3, valid.VerifiedEntryCount);
+
+        // The third row cannot be rehydrated. A streaming verifier must stop at row two before reaching it.
+        var tamper = new StoreMigrator(location, [new AlterAuditRows()], app.Clock);
+        Assert.True((await tamper.MigrateAsync()).IsSuccess);
+        var invalid = (await bus.SendAsync(new VerifyAuditChainCommand())).Value;
+        Assert.False(invalid.ChainValid);
+        Assert.False(invalid.AnchorMatched);
+        Assert.Equal(1, invalid.VerifiedEntryCount);
+        Assert.Equal("Entry digest mismatch at sequence 2.", invalid.FailureDetail);
+    }
+
+    [Fact]
+    public void LoginNonceIsSingleUseAndExpiresAtThirtyMonotonicSecondsWithUtcFrozen()
+    {
+        var clock = new TestClock();
+        var sessions = new BrowserSessionService(clock);
+        var usable = sessions.IssueLoginNonce(Operator).Value;
+        var expiring = sessions.IssueLoginNonce(Operator).Value;
+        Assert.Equal(clock.GetUtcNow().AddSeconds(30), usable.ExpiresAtUtc);
+        clock.Advance(TimeSpan.FromSeconds(30) - TimeSpan.FromTicks(1));
+        Assert.True(sessions.ExchangeLoginNonce(usable.Nonce).IsSuccess);
+        Assert.Equal(ErrorCode.Unauthorized, sessions.ExchangeLoginNonce(usable.Nonce).Error.Code);
+        clock.Advance(TimeSpan.FromTicks(1));
+        Assert.Equal(ErrorCode.Unauthorized, sessions.ExchangeLoginNonce(expiring.Nonce).Error.Code);
+    }
+
+    [Fact]
+    public void StreamReservesExactlyThirtyTwoSlotsAndReturnsThemOnCancellation()
+    {
+        var hub = new EventStreamHub();
+        using var stop = new CancellationTokenSource();
+        for (var i = 0; i < 32; i++)
+            Assert.True(hub.SubscribeSequenced(Observe, stop.Token).IsSuccess);
+        Assert.Equal(ErrorCode.Unavailable, hub.SubscribeSequenced(Administer).Error.Code);
+        stop.Cancel();
+        Assert.Equal(0, hub.ActiveSubscriberCount);
+        using var next = new CancellationTokenSource();
+        Assert.True(hub.SubscribeSequenced(Operate, next.Token).IsSuccess);
+        next.Cancel();
+    }
+
+    [Fact]
+    public async Task StreamFiltersLiveAndReplayedEventsAndRequiresResyncWhenHistoryIsLost()
+    {
+        var clock = new TestClock();
+        var hub = new EventStreamHub();
+        var epoch = hub.CurrentWatermark.Epoch;
+        Assert.Equal(0, hub.CurrentWatermark.Sequence);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await using var reader = hub.SubscribeSequenced(Observe, timeout.Token).Value.GetAsyncEnumerator();
+        void Publish(AccessPermission level) => hub.Publish(new("changed", level, clock.GetUtcNow(), "fixture"));
+        Publish(Observe);
+        Publish(Administer);
+        Publish(Operate);
+        Publish(Observe);
+        Assert.True(await reader.MoveNextAsync());
+        var first = reader.Current.EventId;
+        Assert.Equal($"{epoch}:1", first);
+        Assert.True(await reader.MoveNextAsync());
+        Assert.Equal($"{epoch}:4", reader.Current.EventId);
+        Assert.Equal(new StreamWatermarkDto(epoch, 4), hub.CurrentWatermark);
+        var replay = hub.ReplaySince(first, Operate);
+        Assert.False(replay.ResyncRequired);
+        Assert.Equal([3L, 4L], replay.Events.Select(e => e.Sequence));
+        Assert.Equal([2L, 3L, 4L], hub.ReplaySince(first, Administer).Events.Select(e => e.Sequence));
+        Assert.True(hub.ReplaySince("other:1", Observe).ResyncRequired);
+        for (var i = 4; i < EventStreamHub.RingCapacity + 1; i++) Publish(Observe);
+        Assert.False(hub.ReplaySince(first, Observe).ResyncRequired);
+        Publish(Observe);
+        var expired = hub.ReplaySince(first, Observe);
+        Assert.True(expired.ResyncRequired);
+        Assert.Empty(expired.Events);
+    }
+
+    [Theory]
+    [InlineData(Observe)]
+    [InlineData(Operate)]
+    [InlineData(Administer)]
+    public async Task OnlyAdministerSeesAccountNamesInMembersAndDetail(AccessPermission permission)
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        var posture = (await app.Runtime.Bus.SendAsync(new GetMachinePostureQuery(permission))).Value;
+        var admins = Assert.Single(posture.Readings, r => r.Protection == Protection.Administrators);
+        Assert.Equal(1, admins.MemberCount);
+        if (permission == Administer)
+        {
+            Assert.Equal(["fixture-admin"], admins.Members);
+            Assert.Contains("fixture-admin", admins.Detail);
+        }
+        else
+        {
+            Assert.Null(admins.Members);
+            Assert.Equal("Administrator account names require Administer permission.", admins.Detail);
+        }
+    }
+
+    [Fact]
+    public async Task ApprovalRescansAndRefusesDriftWithoutSavingOrPinning()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        var inventory = new MutableInventory();
+        var anchor = new RecordingAnchor();
+        var location = new StorageLocation(app.StorePath);
+        var baselines = new SqliteMachineBaselineRepository(location);
+        var host = new MachineTamperingHost([inventory], inventory, baselines, anchor,
+            new SqliteFsmTransitionStore(location, app.Clock), app.Runtime.Events, app.Clock);
+        var seen = (await host.GetTamperingAsync()).Value.ObservedInventoryDigest;
+        Assert.NotNull(seen);
+        inventory.Changed = true;
+        var command = new PrepareMachineTamperingApprovalCommand(seen, new(Operator, "approval", app.Clock.GetUtcNow()));
+        var refused = await host.PrepareApprovalAsync(command);
+        Assert.Equal(ErrorCode.InventoryNotAsSeen, refused.Error.Code);
+        Assert.Empty((await baselines.GetCurrentAsync()).Value.Sets);
+        Assert.Equal(0, anchor.Pins);
+        var current = (await host.GetTamperingAsync()).Value.ObservedInventoryDigest;
+        Assert.NotNull(current);
+        Assert.NotEqual(seen, current);
+        Assert.True((await host.PrepareApprovalAsync(command with { SeenDigest = current })).IsSuccess);
+        Assert.Equal(0, anchor.Pins);
+    }
+
+    [Fact]
+    public async Task OfflineTraceUsesFirstMatchAndRecordsSkippedMatchesWithoutWritesOrLiveObservations()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        await app.ConfigureAsync(await app.IssueAsync(Administer));
+        var bus = app.Runtime.Bus;
+        var audit = (await bus.SendAsync(new QueryAuditLogQuery())).Value;
+        var watermark = app.Runtime.Events.CurrentWatermark;
+        var observations = app.Engine.Observations;
+        // Pin a SQLite read transaction so any writer must append frames to the WAL during tracing.
+        var store = new SqliteControlAuditRepository(new StorageLocation(app.StorePath), app.Clock);
+        await using var read = store.StreamOrderedAsync().GetAsyncEnumerator();
+        Assert.True(await read.MoveNextAsync());
+        var wal = app.StorePath + "-wal";
+        var length = new FileInfo(wal).Length;
+
+        var trace = (await bus.SendAsync(new TraceRouteCommand(new("git.example.com")))).Value;
+        Assert.Equal(RouteTraceOutcome.Matched, trace.Outcome);
+        Assert.Equal(0, trace.WinningRuleIndex);
+        Assert.Equal([2, 3], trace.SkippedMatchingRuleIndices);
+        Assert.Equal(RuleKind.Domain, Assert.Single(trace.EvaluatedSteps).Kind);
+        Assert.Equal(1, trace.SourceRevision);
+        Assert.Equal(length, new FileInfo(wal).Length);
+        Assert.Equal(observations, app.Engine.Observations);
+        Assert.Equal(watermark, app.Runtime.Events.CurrentWatermark);
+        var after = (await bus.SendAsync(new QueryAuditLogQuery())).Value;
+        Assert.Equal(audit.TipSequence, after.TipSequence);
+        Assert.Equal(audit.TipDigestHex, after.TipDigestHex);
+    }
+
+    [Theory]
+    [InlineData(RuleKind.ProcessName)]
+    [InlineData(RuleKind.GeoIp)]
+    public async Task MissingEvidenceBeforeCatchAllCannotChooseAWinner(RuleKind predicate)
+    {
+        await using var app = DaemonSandbox.Offline();
+        var request = new RouteTraceRequestDto("unmatched.example.test", DraftCanonicalSnapshotJson: app.Snapshot(second: predicate));
+        var trace = (await app.Runtime.Bus.SendAsync(new TraceRouteCommand(request))).Value;
+        Assert.Equal(RouteTraceOutcome.Inconclusive, trace.Outcome);
+        Assert.Null(trace.WinningRuleIndex);
+        Assert.Contains(predicate.ToString(), trace.MissingEvidence);
+        Assert.Equal(PredicateTruth.Unknown, trace.EvaluatedSteps[1].Evaluation);
+        Assert.Equal(RuleKind.Match, trace.EvaluatedSteps[^1].Kind);
+        Assert.Equal(PredicateTruth.True, trace.EvaluatedSteps[^1].Evaluation);
+        Assert.False(File.Exists(app.StorePath));
+        Assert.Equal(0, app.Runtime.Events.CurrentWatermark.Sequence);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1", RoutingMode.Rule, RouteTraceOutcome.LocalBypass)]
+    [InlineData("10.0.0.1", RoutingMode.Rule, RouteTraceOutcome.LocalBypass)]
+    [InlineData("foo.localhost", RoutingMode.Rule, RouteTraceOutcome.LocalBypass)]
+    [InlineData("git.example.com", RoutingMode.Direct, RouteTraceOutcome.ModeInapplicable)]
+    [InlineData("git.example.com", RoutingMode.Global, RouteTraceOutcome.ModeInapplicable)]
+    public async Task TraceBypassesLocalAddressesAndNonRuleModes(string input, RoutingMode mode, RouteTraceOutcome expected)
+    {
+        await using var app = DaemonSandbox.Offline();
+        var request = new RouteTraceRequestDto(input, DraftCanonicalSnapshotJson: app.Snapshot(mode));
+        var trace = (await app.Runtime.Bus.SendAsync(new TraceRouteCommand(request))).Value;
+        Assert.Equal(expected, trace.Outcome);
+        Assert.Equal(expected == RouteTraceOutcome.LocalBypass, trace.LocalAddressBypass);
+        Assert.Null(trace.WinningRuleIndex);
+        Assert.Empty(trace.EvaluatedSteps);
+        Assert.False(File.Exists(app.StorePath));
+        Assert.Equal(0, app.Runtime.Events.CurrentWatermark.Sequence);
+    }
+
+    [Fact]
+    public async Task MapPinsPagesToTheObservedSelectionAndRedactsLabelsAndMatchersByPermission()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        var admin = await app.IssueAsync(Administer);
+        await app.ConfigureAsync(admin);
+        var bus = app.Runtime.Bus;
+        var first = (await bus.SendAsync(new GetRoutingMapQuery(Administer, Limit: 2))).Value;
+        Assert.True(first.Truncated);
+        Assert.Equal(4, first.TotalRuleCount);
+        Assert.Equal(2, first.ReturnedRuleCount);
+        Assert.Equal([0, 1], first.Rules.Select(r => r.RuleIndex));
+        Assert.Equal("git.example.com", first.Rules[0].MatchValue);
+        Assert.Equal(RuleKind.Domain, first.Rules[0].Kind);
+        var group = Assert.Single(first.Groups);
+        Assert.Equal("Work", group.Label);
+        Assert.Equal(2, group.MemberRefs.Count);
+        Assert.Equal(RoutingSelectionSource.Observed, group.SelectionSource);
+        var selected = first.Destinations.Single(d => d.Id == group.SelectedRef);
+        Assert.Equal("Singapore 01", selected.Label);
+        Assert.Equal("singapore.example.test", selected.ServerHost);
+        Assert.Equal(2, first.DestinationCounts[selected.Id]);
+        Assert.NotNull(first.NextCursor);
+        var next = new GetRoutingMapQuery(Administer, first.NextCursor, 2);
+        var last = (await bus.SendAsync(next)).Value;
+        Assert.Equal(first.SnapshotId, last.SnapshotId);
+        Assert.Equal([2, 3], last.Rules.Select(r => r.RuleIndex));
+        Assert.Equal(first.DestinationCounts, last.DestinationCounts);
+        Assert.False(last.Truncated);
+        Assert.Null(last.NextCursor);
+        foreach (var level in new[] { Observe, Operate })
+        {
+            var redacted = (await bus.SendAsync(new GetRoutingMapQuery(level))).Value;
+            var alias = Assert.Single(redacted.Groups);
+            Assert.Equal("group-01", alias.Label);
+            Assert.Equal(group.SelectedRef, alias.SelectedRef);
+            Assert.All(redacted.Destinations, exit =>
+            {
+                Assert.Equal(exit.Id, exit.Label);
+                Assert.Null(exit.Protocol);
+                Assert.Null(exit.ServerHost);
+                Assert.Null(exit.Port);
+            });
+            Assert.All(redacted.Rules, rule =>
+            {
+                Assert.Equal("restricted", rule.MatcherSummary);
+                Assert.Null(rule.Kind);
+                Assert.Null(rule.MatchValue);
+            });
+        }
+        await app.JsonAsync(HttpMethod.Put, "/v1/network/routing/groups/Work/select", admin, new { proxyName = "Tokyo 01" });
+        Assert.Equal(ErrorCode.Conflict, (await bus.SendAsync(next)).Error.Code);
+    }
+
+    private sealed class AlterAuditRows : IStoreMigration
+    {
+        public string OwnerName => "Test";
+        public int TargetVersion => 1;
+        public IReadOnlyList<string> Statements =>
+        [
+            "UPDATE audit_entries SET target = 'altered' WHERE sequence = 2;",
+            "UPDATE audit_entries SET action_kind = 999 WHERE sequence = 3;",
+        ];
+    }
+
+    private sealed class MutableInventory : IWatchedSetSource, IRunningMacOsVersionProvider
+    {
+        public string Name => "fixture";
+        public string Source => Name;
+        public WatchedSet Set => WatchedSet.LaunchItems;
+        public VerifiedVersions VerifiedOn => VerifiedVersions.Of("27", "27");
+        public MacOSVersion ReadCurrentVersion() => MacOSVersion.Create("27.2.1").Value;
+        public bool Changed { get; set; }
+        public ValueTask<SetReading> ReadAsync(DateTimeOffset atUtc, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(SetReading.Of(Set,
+                Changed ? [new(MemberIdentity.Create("fixture").Value, Fingerprint.Of("changed"u8))] : [], Source, atUtc, Name));
+    }
+
+    private sealed class RecordingAnchor : IBaselineAnchorGateway
+    {
+        public int Pins { get; private set; }
+        public ValueTask<Result<Fingerprint?>> ReadPinnedDigestAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success<Fingerprint?>(null));
+        public ValueTask<RootAnchorStatus> VerifyAsync(MachineBaseline baseline, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(RootAnchorStatus.Missing);
+        public ValueTask<UnitResult> PinAsync(Fingerprint anchorDigest, CancellationToken cancellationToken)
+        {
+            Pins++;
+            return ValueTask.FromResult(UnitResult.Success());
+        }
+    }
+}

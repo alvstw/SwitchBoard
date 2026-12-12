@@ -1,0 +1,59 @@
+<Solution>
+  <Folder Name="/src-next/foundation/">
+    <Project Path="src-next/foundation/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
+    <Project Path="src-next/foundation/SwitchBoard.Transport/SwitchBoard.Transport.csproj" />
+    <Project Path="src-next/foundation/SwitchBoard.Release/SwitchBoard.Release.csproj" />
+  </Folder>
+  <Folder Name="/src-next/platform/">
+    <Project Path="src-next/platform/SwitchBoard.Platform.Contracts/SwitchBoard.Platform.Contracts.csproj" />
+    <Project Path="src-next/platform/SwitchBoard.Platform.Abstractions/SwitchBoard.Platform.Abstractions.csproj" />
+    <Project Path="src-next/platform/SwitchBoard.Platform.Domain/SwitchBoard.Platform.Domain.csproj" />
+    <Project Path="src-next/platform/SwitchBoard.Platform.Internal/SwitchBoard.Platform.Internal.csproj" />
+    <Project Path="src-next/platform/SwitchBoard.Platform.Application/SwitchBoard.Platform.Application.csproj" />
+    <Project Path="src-next/platform/SwitchBoard.Platform.Persistence/SwitchBoard.Platform.Persistence.csproj" />
+  </Folder>
+  <Folder Name="/src-next/modules/Network/">
+    <Project Path="src-next/modules/Network/SwitchBoard.Network.Contracts/SwitchBoard.Network.Contracts.csproj" />
+    <Project Path="src-next/modules/Network/SwitchBoard.Network.Abstractions/SwitchBoard.Network.Abstractions.csproj" />
+    <Project Path="src-next/modules/Network/SwitchBoard.Network.Domain/SwitchBoard.Network.Domain.csproj" />
+    <Project Path="src-next/modules/Network/SwitchBoard.Network.Internal/SwitchBoard.Network.Internal.csproj" />
+    <Project Path="src-next/modules/Network/SwitchBoard.Network.Application/SwitchBoard.Network.Application.csproj" />
+    <Project Path="src-next/modules/Network/SwitchBoard.Network.Persistence/SwitchBoard.Network.Persistence.csproj" />
+    <Project Path="src-next/modules/Network/SwitchBoard.Network.Mihomo/SwitchBoard.Network.Mihomo.csproj" />
+    <Project Path="src-next/modules/Network/SwitchBoard.Network.Mihomo.Compiler/SwitchBoard.Network.Mihomo.Compiler.csproj" />
+    <Project Path="src-next/modules/Network/SwitchBoard.Network.Mihomo.Control/SwitchBoard.Network.Mihomo.Control.csproj" />
+    <Project Path="src-next/modules/Network/SwitchBoard.Network.MacOS/SwitchBoard.Network.MacOS.csproj" />
+    <Project Path="src-next/modules/Network/SwitchBoard.Network.Http/SwitchBoard.Network.Http.csproj" />
+  </Folder>
+  <Folder Name="/src-next/modules/Machine/">
+    <Project Path="src-next/modules/Machine/SwitchBoard.Machine.Contracts/SwitchBoard.Machine.Contracts.csproj" />
+    <Project Path="src-next/modules/Machine/SwitchBoard.Machine.Abstractions/SwitchBoard.Machine.Abstractions.csproj" />
+    <Project Path="src-next/modules/Machine/SwitchBoard.Machine.Domain/SwitchBoard.Machine.Domain.csproj" />
+    <Project Path="src-next/modules/Machine/SwitchBoard.Machine.Internal/SwitchBoard.Machine.Internal.csproj" />
+    <Project Path="src-next/modules/Machine/SwitchBoard.Machine.Application/SwitchBoard.Machine.Application.csproj" />
+    <Project Path="src-next/modules/Machine/SwitchBoard.Machine.Persistence/SwitchBoard.Machine.Persistence.csproj" />
+    <Project Path="src-next/modules/Machine/SwitchBoard.Machine.MacOS/SwitchBoard.Machine.MacOS.csproj" />
+  </Folder>
+  <Folder Name="/src-next/composition/">
+    <Project Path="src-next/composition/SwitchBoard.Composition/SwitchBoard.Composition.csproj" />
+  </Folder>
+  <Folder Name="/src-next/executables/">
+    <Project Path="src-next/executables/SwitchBoard.Daemon/SwitchBoard.Daemon.csproj" />
+    <Project Path="src-next/executables/SwitchBoard.Cli/SwitchBoard.Cli.csproj" />
+  </Folder>
+  <Folder Name="/src-next/executables-rootful/">
+    <Project Path="src-next/executables-rootful/SwitchBoard.Installer/SwitchBoard.Installer.csproj" />
+    <Project Path="src-next/executables-rootful/SwitchBoard.Root.MacOS/SwitchBoard.Root.MacOS.csproj" />
+    <Project Path="src-next/executables-rootful/SwitchBoard.Root/SwitchBoard.Root.csproj" />
+  </Folder>
+  <Folder Name="/tests-next/">
+    <Project Path="tests-next/SwitchBoard.Architecture.Tests/SwitchBoard.Architecture.Tests.csproj" />
+    <Project Path="tests-next/SwitchBoard.Network.Tests/SwitchBoard.Network.Tests.csproj" />
+    <Project Path="tests-next/SwitchBoard.Machine.Tests/SwitchBoard.Machine.Tests.csproj" />
+    <Project Path="tests-next/SwitchBoard.Installer.Tests/SwitchBoard.Installer.Tests.csproj" />
+    <Project Path="tests-next/SwitchBoard.Root.Tests/SwitchBoard.Root.Tests.csproj" />
+    <Project Path="tests-next/SwitchBoard.Persistence.Tests/SwitchBoard.Persistence.Tests.csproj" />
+    <Project Path="tests-next/SwitchBoard.Daemon.Tests/SwitchBoard.Daemon.Tests.csproj" />
+    <Project Path="tests-next/SwitchBoard.Cli.Tests/SwitchBoard.Cli.Tests.csproj" />
+  </Folder>
+</Solution>

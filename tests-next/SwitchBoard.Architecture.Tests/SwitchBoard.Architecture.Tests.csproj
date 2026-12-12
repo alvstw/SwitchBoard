@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src-next\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\src-next\foundation\SwitchBoard.Transport\SwitchBoard.Transport.csproj" />
+    <ProjectReference Include="..\..\src-next\foundation\SwitchBoard.Release\SwitchBoard.Release.csproj" />
+    <ProjectReference Include="..\..\src-next\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\..\src-next\platform\SwitchBoard.Platform.Abstractions\SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src-next\platform\SwitchBoard.Platform.Domain\SwitchBoard.Platform.Domain.csproj" />
+    <ProjectReference Include="..\..\src-next\platform\SwitchBoard.Platform.Internal\SwitchBoard.Platform.Internal.csproj" />
+    <ProjectReference Include="..\..\src-next\platform\SwitchBoard.Platform.Application\SwitchBoard.Platform.Application.csproj" />
+    <ProjectReference Include="..\..\src-next\platform\SwitchBoard.Platform.Persistence\SwitchBoard.Platform.Persistence.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Network\SwitchBoard.Network.Contracts\SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Network\SwitchBoard.Network.Abstractions\SwitchBoard.Network.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Network\SwitchBoard.Network.Domain\SwitchBoard.Network.Domain.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Network\SwitchBoard.Network.Internal\SwitchBoard.Network.Internal.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Network\SwitchBoard.Network.Application\SwitchBoard.Network.Application.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Network\SwitchBoard.Network.Persistence\SwitchBoard.Network.Persistence.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Network\SwitchBoard.Network.Mihomo\SwitchBoard.Network.Mihomo.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Network\SwitchBoard.Network.Mihomo.Compiler\SwitchBoard.Network.Mihomo.Compiler.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Network\SwitchBoard.Network.Mihomo.Control\SwitchBoard.Network.Mihomo.Control.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Network\SwitchBoard.Network.MacOS\SwitchBoard.Network.MacOS.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Network\SwitchBoard.Network.Http\SwitchBoard.Network.Http.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Machine\SwitchBoard.Machine.Contracts\SwitchBoard.Machine.Contracts.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Machine\SwitchBoard.Machine.Abstractions\SwitchBoard.Machine.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Machine\SwitchBoard.Machine.Domain\SwitchBoard.Machine.Domain.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Machine\SwitchBoard.Machine.Internal\SwitchBoard.Machine.Internal.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Machine\SwitchBoard.Machine.Application\SwitchBoard.Machine.Application.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Machine\SwitchBoard.Machine.Persistence\SwitchBoard.Machine.Persistence.csproj" />
+    <ProjectReference Include="..\..\src-next\modules\Machine\SwitchBoard.Machine.MacOS\SwitchBoard.Machine.MacOS.csproj" />
+    <ProjectReference Include="..\..\src-next\composition\SwitchBoard.Composition\SwitchBoard.Composition.csproj" />
+    <ProjectReference Include="..\..\src-next\executables\SwitchBoard.Daemon\SwitchBoard.Daemon.csproj" />
+    <ProjectReference Include="..\..\src-next\executables\SwitchBoard.Cli\SwitchBoard.Cli.csproj" />
+    <ProjectReference Include="..\..\src-next\executables-rootful\SwitchBoard.Installer\SwitchBoard.Installer.csproj" />
+    <ProjectReference Include="..\..\src-next\executables-rootful\SwitchBoard.Root.MacOS\SwitchBoard.Root.MacOS.csproj" />
+    <ProjectReference Include="..\..\src-next\executables-rootful\SwitchBoard.Root\SwitchBoard.Root.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+</Project>

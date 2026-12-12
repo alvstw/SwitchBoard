@@ -1,10 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!--
-    The platform's ports: what every module's handlers and every program are handed.
-  -->
+  <PropertyGroup>
+    <RootNamespace>SwitchBoard.Platform.Abstractions</RootNamespace>
+  </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="WolverineFx" />
-    <ProjectReference Include="../SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
-    <ProjectReference Include="../SwitchBoard.Platform.Contracts/SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
   </ItemGroup>
 </Project>

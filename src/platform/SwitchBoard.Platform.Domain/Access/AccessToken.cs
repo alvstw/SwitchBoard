@@ -1,154 +1,200 @@
-using CSharpFunctionalExtensions;
-using SwitchBoard.Kernel.Domain;
-using SwitchBoard.Kernel.Results;
+using SwitchBoard.Kernel;
 using SwitchBoard.Platform.Contracts.Access;
 
 namespace SwitchBoard.Platform.Domain.Access;
 
 /// <summary>
-/// A revocable, expiring grant of permissions to whoever holds its secret. The aggregate keeps only a digest of
-/// the secret, so reading the store never yields a usable token.
+/// UUIDv7 identity of an <see cref="AccessToken"/> aggregate.
 /// </summary>
-public sealed class AccessToken : AggregateRoot<AccessTokenId>
+public readonly record struct AccessTokenId
 {
-    /// <summary>
-    /// How precisely "last used" is tracked. Coarse on purpose: authenticating must not cause a write on every
-    /// request.
-    /// </summary>
-    public static readonly TimeSpan UseRecordResolution = TimeSpan.FromMinutes(5);
+    public Guid Value { get; }
 
-    private const AccessPermissions KnownPermissions =
-        AccessPermissions.Observe | AccessPermissions.Control | AccessPermissions.Administer;
+    private AccessTokenId(Guid value) => Value = value;
 
-    private AccessToken()
+    public static AccessTokenId New(TimeProvider clock) => new(EntityId.NewGuidV7(clock));
+
+    public static Result<AccessTokenId> Create(Guid value) =>
+        value == Guid.Empty
+            ? new InvalidValueError("AccessTokenId must not be empty.", nameof(value))
+            : new AccessTokenId(value);
+
+    public override string ToString() => Value.ToString("D");
+}
+
+/// <summary>
+/// Constrained human label for an access token.
+/// </summary>
+public sealed record AccessTokenLabel
+{
+    public string Value { get; }
+
+    private AccessTokenLabel(string value) => Value = value;
+
+    public static Result<AccessTokenLabel> Create(string? raw)
     {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return new InvalidValueError("Access token label must not be empty.", nameof(raw));
+        }
+
+        var trimmed = raw.Trim();
+        if (trimmed.Length > AccessLimits.MaxLabelLength)
+        {
+            return new InvalidValueError($"Access token label exceeds {AccessLimits.MaxLabelLength} characters.", nameof(raw));
+        }
+
+        foreach (var ch in trimmed)
+        {
+            if (char.IsControl(ch))
+            {
+                return new InvalidValueError("Access token label contains disallowed control characters.", nameof(raw));
+            }
+        }
+
+        return new AccessTokenLabel(trimmed);
     }
+
+    public override string ToString() => Value;
+}
+
+/// <summary>
+/// Lowercase SHA-256 hex digest of a token secret. Secret plaintext is never stored in the aggregate.
+/// </summary>
+// SECURITY INVARIANT: INV-SECRETS-ISOLATED
+// AccessToken holds only the SHA-256 digest of a bearer token and redacts its ToString().
+public sealed record AccessTokenHash
+{
+    public string Value { get; }
+
+    private AccessTokenHash(string value) => Value = value;
+
+    public static Result<AccessTokenHash> Create(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || raw.Length != AccessLimits.TokenHashHexLength)
+        {
+            return new InvalidValueError("Access token hash must be 64 lowercase hexadecimal characters.", nameof(raw));
+        }
+
+        foreach (var ch in raw)
+        {
+            if (ch is not ((>= '0' and <= '9') or (>= 'a' and <= 'f')))
+            {
+                return new InvalidValueError("Access token hash must be lowercase hexadecimal.", nameof(raw));
+            }
+        }
+
+        return new AccessTokenHash(raw);
+    }
+
+    public override string ToString() => "[REDACTED-TOKEN-HASH]";
+}
+
+public sealed record TokenAlreadyRevokedError(AccessTokenId TokenId)
+    : Error(ErrorCode.Conflict, $"Access token '{TokenId}' has already been revoked.");
+
+public sealed record TokenExpiredError(AccessTokenId TokenId)
+    : Error(ErrorCode.Unauthorized, $"Access token '{TokenId}' has expired.");
+
+public sealed record AccessTokenIssuedEvent(
+    AccessTokenId TokenId,
+    AccessTokenLabel Label,
+    AccessPermission Permission,
+    DateTimeOffset OccurredAtUtc)
+    : DomainEvent(OccurredAtUtc);
+
+public sealed record AccessTokenRevokedEvent(
+    AccessTokenId TokenId,
+    DateTimeOffset OccurredAtUtc)
+    : DomainEvent(OccurredAtUtc);
+
+/// <summary>
+/// Aggregate root governing issuance, validity, and revocation of an API access token.
+/// </summary>
+public sealed class AccessToken
+{
+    public AccessTokenId Id { get; }
+
+    public AccessTokenLabel Label { get; }
+
+    public AccessTokenHash TokenHash { get; }
+
+    public AccessPermission Permission { get; }
+
+    public DateTimeOffset CreatedAtUtc { get; }
+
+    public DateTimeOffset? ExpiresAtUtc { get; }
+
+    public DateTimeOffset? RevokedAtUtc { get; private set; }
 
     private AccessToken(
         AccessTokenId id,
-        AccessTokenName name,
-        AccessPermissions permissions,
-        SecretDigest secretDigest,
-        DateTimeOffset issuedAt,
-        DateTimeOffset? expiresAt)
-        : base(id)
+        AccessTokenLabel label,
+        AccessTokenHash tokenHash,
+        AccessPermission permission,
+        DateTimeOffset createdAtUtc,
+        DateTimeOffset? expiresAtUtc,
+        DateTimeOffset? revokedAtUtc)
     {
-        Name = name;
-        Permissions = permissions;
-        SecretDigest = secretDigest;
-        IssuedAt = issuedAt;
-        ExpiresAt = expiresAt;
+        Id = id;
+        Label = label;
+        TokenHash = tokenHash;
+        Permission = permission;
+        CreatedAtUtc = createdAtUtc;
+        ExpiresAtUtc = expiresAtUtc;
+        RevokedAtUtc = revokedAtUtc;
     }
 
-    public AccessTokenName Name { get; private set; } = null!;
+    public static Result<(AccessToken Token, AccessTokenIssuedEvent Event)> Issue(
+        AccessTokenLabel label,
+        AccessTokenHash tokenHash,
+        AccessPermission permission,
+        DateTimeOffset? expiresAtUtc,
+        TimeProvider clock)
+    {
+        ArgumentNullException.ThrowIfNull(label);
+        ArgumentNullException.ThrowIfNull(tokenHash);
+        ArgumentNullException.ThrowIfNull(clock);
 
-    public AccessPermissions Permissions { get; private set; }
+        if (!Enum.IsDefined(permission))
+        {
+            return new InvalidValueError("Unknown access permission.", nameof(permission));
+        }
 
-    public SecretDigest SecretDigest { get; private set; } = null!;
+        var now = clock.GetUtcNow();
+        if (expiresAtUtc.HasValue && expiresAtUtc.Value <= now)
+        {
+            return new InvalidValueError("Access token expiration must be in the future.", nameof(expiresAtUtc));
+        }
 
-    public DateTimeOffset IssuedAt { get; private set; }
+        var id = AccessTokenId.New(clock);
+        var token = new AccessToken(id, label, tokenHash, permission, now, expiresAtUtc, revokedAtUtc: null);
+        return (token, new AccessTokenIssuedEvent(id, label, permission, now));
+    }
 
-    public DateTimeOffset? ExpiresAt { get; private set; }
-
-    public DateTimeOffset? RevokedAt { get; private set; }
-
-    public DateTimeOffset? LastUsedAt { get; private set; }
-
-    public static Result<AccessToken, Error> Issue(
+    public static AccessToken Rehydrate(
         AccessTokenId id,
-        AccessTokenName name,
-        AccessPermissions permissions,
-        SecretDigest secretDigest,
-        DateTimeOffset now,
-        TimeSpan? lifetime)
-    {
-        ArgumentNullException.ThrowIfNull(name);
-        ArgumentNullException.ThrowIfNull(secretDigest);
+        AccessTokenLabel label,
+        AccessTokenHash tokenHash,
+        AccessPermission permission,
+        DateTimeOffset createdAtUtc,
+        DateTimeOffset? expiresAtUtc,
+        DateTimeOffset? revokedAtUtc) =>
+        new(id, label, tokenHash, permission, createdAtUtc, expiresAtUtc, revokedAtUtc);
 
-        if (permissions == AccessPermissions.None || (permissions & ~KnownPermissions) != 0)
+    public bool IsActiveAt(DateTimeOffset atUtc) =>
+        RevokedAtUtc is null && (!ExpiresAtUtc.HasValue || ExpiresAtUtc.Value > atUtc);
+
+    public Result<AccessTokenRevokedEvent> Revoke(TimeProvider clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        if (RevokedAtUtc.HasValue)
         {
-            return new InvalidValueError("An access token must grant at least one known permission.");
+            return new TokenAlreadyRevokedError(Id);
         }
 
-        if (lifetime is { } requested && requested <= TimeSpan.Zero)
-        {
-            return new InvalidValueError("An access token lifetime must be positive.");
-        }
-
-        return new AccessToken(id, name, permissions, secretDigest, now, lifetime is null ? null : now + lifetime);
-    }
-
-    /// <summary>The fact that this token was issued, for publication once it has been stored.</summary>
-    public AccessTokenIssued ToIssuedEvent() => new(Id.Value, Name.Value, Permissions, IssuedAt, ExpiresAt);
-
-    public AccessTokenStatus StatusAt(DateTimeOffset now)
-    {
-        if (RevokedAt is not null)
-        {
-            return AccessTokenStatus.Revoked;
-        }
-
-        return ExpiresAt is { } expiry && expiry <= now ? AccessTokenStatus.Expired : AccessTokenStatus.Active;
-    }
-
-    /// <summary>
-    /// The instant the token stopped being valid: when it was revoked, or when it expired, whichever came
-    /// first. Nothing while it is still valid. An expiry that has not come yet is not one.
-    /// </summary>
-    public DateTimeOffset? DeadSince(DateTimeOffset now) => DeadSince(ExpiresAt, RevokedAt, now);
-
-    /// <summary>
-    /// The same judgement from a token's two ends alone, for where nothing else of a token is known: the
-    /// store's upkeep reads these two instants of every token, and not the tokens.
-    /// </summary>
-    public static DateTimeOffset? DeadSince(DateTimeOffset? expiresAt, DateTimeOffset? revokedAt, DateTimeOffset now)
-    {
-        DateTimeOffset? expired = expiresAt is { } expiry && expiry <= now ? expiry : null;
-        return revokedAt is { } revoked && (expired is not { } passed || revoked < passed) ? revoked : expired;
-    }
-
-    /// <summary>Decides whether the presented secret may act as this token at the given instant.</summary>
-    public bool Authenticates(AccessTokenSecret presented, DateTimeOffset now)
-    {
-        ArgumentNullException.ThrowIfNull(presented);
-
-        // SECURITY INVARIANT: the digest is always compared, even for a revoked or expired token, so the time a
-        // refusal takes does not reveal the token's status to someone guessing secrets.
-        var secretMatches = SecretDigest.Equals(presented.ComputeDigest());
-        return secretMatches && StatusAt(now) == AccessTokenStatus.Active;
-    }
-
-    /// <summary>
-    /// Revokes the token. Revocation is permanent and keeps its first instant, so revoking again changes nothing
-    /// and yields no event.
-    /// </summary>
-    public Maybe<AccessTokenRevoked> Revoke(DateTimeOffset now)
-    {
-        if (RevokedAt is not null)
-        {
-            return Maybe<AccessTokenRevoked>.None;
-        }
-
-        RevokedAt = now;
-        return new AccessTokenRevoked(Id.Value, Name.Value, now);
-    }
-
-    /// <summary>Whether enough time has passed since the recorded use for a new one to be worth storing.</summary>
-    public bool IsUseRecordDue(DateTimeOffset now) =>
-        LastUsedAt is not { } last || now - last >= UseRecordResolution;
-
-    /// <summary>
-    /// Notes that the token was used. Returns <c>true</c> only when the stored instant moved, which happens at
-    /// most once per <see cref="UseRecordResolution"/>.
-    /// </summary>
-    public bool RecordUse(DateTimeOffset now)
-    {
-        if (!IsUseRecordDue(now))
-        {
-            return false;
-        }
-
-        LastUsedAt = now;
-        return true;
+        var now = clock.GetUtcNow();
+        RevokedAtUtc = now;
+        return new AccessTokenRevokedEvent(Id, now);
     }
 }

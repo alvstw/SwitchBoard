@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\src\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\modules\Machine\SwitchBoard.Machine.Contracts\SwitchBoard.Machine.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\modules\Machine\SwitchBoard.Machine.Domain\SwitchBoard.Machine.Domain.csproj" />
+    <ProjectReference Include="..\..\src\modules\Machine\SwitchBoard.Machine.Internal\SwitchBoard.Machine.Internal.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+</Project>

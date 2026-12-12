@@ -1,148 +1,23 @@
 <Project>
   <!--
-    Module boundaries, checked by the build before anything compiles.
-
-    A project's place says who owns it: src/platform belongs to the platform, and src/modules/<Name> to the
-    module of that name. Of what an owner has, two kinds of project are its public face, Contracts (values) and
-    Abstractions (ports), and so is the kernel. Everything else is private to its owner: its model, its
-    Internal project, its handlers, and its adapters. Their types are public in the language, because the
-    owner's own projects have to share them, and private in fact, because nothing else is allowed to reference
-    the project they are in.
-
-    Each rule below stops the build with its own code, and every rule a project breaks is reported, not only
-    the first. ArchitectureTests checks the same lines again in what was compiled, so that a rule cannot be met
-    in a project file and broken in code, and BoundaryGuardTests runs these rules against deliberate crossings.
-
-    A project is known by where it is, never by what it says of itself: a test is a project under tests/, a
-    program that runs as root is one under src/executables-rootful, and composition is the project of that name under
-    src/composition. Places are compared without regard to case, because on a Mac a path written in another
-    case reaches the same folder.
-  -->
-  <Target Name="CheckModuleBoundaries" BeforeTargets="BeforeBuild">
-    <!--
-      Everything the rules go by is worked out here, inside the target, from what the build engine itself says
-      about the project. A property given on the command line cannot stand in for any of it.
-    -->
-    <PropertyGroup>
-      <!--
-        The one place an exception is written down: a private project that one program may reference, each
-        named by its place, as ;program's folder>project file;. The daemon references the gateway to the engine
-        UI because that adapter has to listen for a browser, which only a web host can let it do.
-      -->
-      <_BoundaryExceptions>;src/executables/SwitchBoard.Daemon/&gt;src/modules/Network/SwitchBoard.Network.Mihomo.WebUi/SwitchBoard.Network.Mihomo.WebUi.csproj;</_BoundaryExceptions>
-      <_BoundaryOwnPath>$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)').Replace('\', '/'))/</_BoundaryOwnPath>
-      <_BoundaryOwnGroup>$([System.Text.RegularExpressions.Regex]::Replace('$(_BoundaryOwnPath)', '(?i)^(?:src/([^/]+)/.*|.*)$', '$1'))</_BoundaryOwnGroup>
-      <!-- An owner is "platform" or "modules/<Name>", so that no module can be taken for the platform by its name. -->
-      <_BoundaryOwnOwner>$([System.Text.RegularExpressions.Regex]::Replace('$(_BoundaryOwnPath)', '(?i)^(?:src/(platform)/.*|src/(modules/[^/]+)/.*|.*)$', '$1$2'))</_BoundaryOwnOwner>
-      <_BoundaryOwnModule>$([System.Text.RegularExpressions.Regex]::Replace('$(_BoundaryOwnPath)', '(?i)^(?:src/modules/([^/]+)/.*|.*)$', '$1'))</_BoundaryOwnModule>
-      <_BoundaryOwnFace>$([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectName)', '^SwitchBoard\.Kernel$|\.(Contracts|Abstractions)$'))</_BoundaryOwnFace>
-      <_BoundaryOwnName>True</_BoundaryOwnName>
-      <_BoundaryOwnName Condition="'$(_BoundaryOwnOwner)' == 'platform'">$([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectName)', '^SwitchBoard\.(Kernel|Platform\..+)$'))</_BoundaryOwnName>
-      <_BoundaryOwnName Condition="'$(_BoundaryOwnGroup)' == 'modules'">$(MSBuildProjectName.StartsWith('SwitchBoard.$(_BoundaryOwnModule).'))</_BoundaryOwnName>
-      <_BoundaryIsTest>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_BoundaryOwnPath)', '(?i)^tests/'))</_BoundaryIsTest>
-      <_BoundaryIsComposition>false</_BoundaryIsComposition>
-      <_BoundaryIsComposition Condition="'$(_BoundaryOwnGroup)' == 'composition' and '$(MSBuildProjectName)' == 'SwitchBoard.Composition'">true</_BoundaryIsComposition>
-    </PropertyGroup>
-    <ItemGroup Condition="'@(ProjectReference)' != ''">
-      <_BoundaryReference Include="@(ProjectReference->'%(FullPath)')">
-        <Name>%(Filename)</Name>
-        <Place>$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '%(FullPath)').Replace('\', '/'))</Place>
-      </_BoundaryReference>
-      <_BoundaryEdge Include="@(_BoundaryReference)">
-        <Group>$([System.Text.RegularExpressions.Regex]::Replace('%(Place)', '(?i)^(?:src/([^/]+)/.*|.*)$', '$1'))</Group>
-        <Owner>$([System.Text.RegularExpressions.Regex]::Replace('%(Place)', '(?i)^(?:src/(platform)/.*|src/(modules/[^/]+)/.*|.*)$', '$1$2'))</Owner>
-        <Face>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Name)', '^SwitchBoard\.Kernel$|\.(Contracts|Abstractions)$'))</Face>
-        <Test>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Place)', '(?i)^tests/'))</Test>
-        <Excepted>$([System.String]::Copy('$(_BoundaryExceptions)').Contains(';$(_BoundaryOwnPath)&gt;%(Place);'))</Excepted>
-      </_BoundaryEdge>
-    </ItemGroup>
-    <!--
-      Source files of this repository that the project compiles and that are not in its own folder. A file is
-      in the repository when its place, seen from here, neither climbs out nor is given whole: where the
-      repository and the file share no folder at all, as a checkout under one root and the package cache under
-      another, the build engine answers with the whole path, and that is a file of somebody else's.
-    -->
-    <ItemGroup Condition="'@(Compile)' != ''">
-      <_BoundarySource Include="@(Compile->'%(FullPath)')">
-        <Place>$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '%(FullPath)').Replace('\', '/'))</Place>
-      </_BoundarySource>
-      <_BoundaryBorrowed Include="@(_BoundarySource)" Condition="!$([System.IO.Path]::IsPathRooted('%(Place)')) and !$([System.String]::Copy('%(Place)').StartsWith('..')) and !$([System.String]::Copy('%(Place)').ToUpperInvariant().StartsWith($(_BoundaryOwnPath.ToUpperInvariant())))" />
-    </ItemGroup>
-    <Error
-      ContinueOnError="ErrorAndContinue"
-      Code="SB1001"
-      Condition="'$(_BoundaryOwnName)' == 'False'"
-      Text="$(MSBuildProjectName) is in $(_BoundaryOwnPath) but is not named for its owner. A project of the platform is SwitchBoard.Kernel or SwitchBoard.Platform.*, and a project of a module is SwitchBoard.&lt;Module&gt;.*." />
-    <Error
-      ContinueOnError="ErrorAndContinue"
-      Code="SB1002"
-      Condition="'%(_BoundaryEdge.Owner)' != '' and '%(_BoundaryEdge.Face)' != 'True' and '%(_BoundaryEdge.Owner)' != '$(_BoundaryOwnOwner)' and '$(_BoundaryIsTest)' != 'True' and '$(_BoundaryIsComposition)' != 'true' and '%(_BoundaryEdge.Excepted)' != 'True'"
-      Text="$(MSBuildProjectName) references %(_BoundaryEdge.Name), which is private to '%(_BoundaryEdge.Owner)'. Only that owner's own projects, composition, and tests may reference it. Use its Contracts or Abstractions, or send it a message." />
-    <Error
-      ContinueOnError="ErrorAndContinue"
-      Code="SB1003"
-      Condition="'$(_BoundaryOwnOwner)' == 'platform' and '%(_BoundaryEdge.Group)' == 'modules'"
-      Text="$(MSBuildProjectName) belongs to the platform and references %(_BoundaryEdge.Name). Modules are built on the platform; the platform knows none of them." />
-    <Error
-      ContinueOnError="ErrorAndContinue"
-      Code="SB1004"
-      Condition="'$(_BoundaryOwnFace)' == 'True' and '%(_BoundaryEdge.Owner)' != '' and '%(_BoundaryEdge.Face)' != 'True'"
-      Text="$(MSBuildProjectName) is a public face and references %(_BoundaryEdge.Name), which is private. What a public face names, everyone can reach." />
-    <Error
-      ContinueOnError="ErrorAndContinue"
-      Code="SB1005"
-      Condition="'$(_BoundaryOwnGroup)' == 'foundation' and '%(_BoundaryEdge.Name)' != ''"
-      Text="$(MSBuildProjectName) is in the foundation and references %(_BoundaryEdge.Name). The foundation is used by programs that run as root, so it references nothing." />
-    <Error
-      ContinueOnError="ErrorAndContinue"
-      Code="SB1006"
-      Condition="($([System.Text.RegularExpressions.Regex]::IsMatch('$(_BoundaryOwnPath)', '(?i)^src/')) or $([System.Text.RegularExpressions.Regex]::IsMatch('$(_BoundaryOwnPath)', '(?i)^tests/'))) and ('$(_BoundaryOwnGroup)' == 'executables-rootful' or '$(RunsAsRoot)' == 'true') and '%(_BoundaryEdge.Name)' != '' and '%(_BoundaryEdge.Group)' != 'foundation'"
-      Text="$(MSBuildProjectName) runs as root and references %(_BoundaryEdge.Name). A program that runs as root references the foundation and nothing else of ours." />
-    <Error
-      ContinueOnError="ErrorAndContinue"
-      Code="SB1007"
-      Condition="'$(_BoundaryOwnGroup)' != '' and ('%(_BoundaryEdge.Group)' == 'executables' or '%(_BoundaryEdge.Group)' == 'executables-rootful')"
-      Text="$(MSBuildProjectName) references %(_BoundaryEdge.Name), which is a program. Nothing under src is built on a program; only a test or a tool is." />
-    <Error
-      ContinueOnError="ErrorAndContinue"
-      Code="SB1008"
-      Condition="'$(_BoundaryOwnOwner)' != '' and '%(_BoundaryEdge.Group)' == 'composition'"
-      Text="$(MSBuildProjectName) references %(_BoundaryEdge.Name). Composition names the modules; no module names composition." />
-    <Error
-      ContinueOnError="ErrorAndContinue"
-      Code="SB1009"
-      Condition="'$(_BoundaryIsTest)' != 'True' and '%(_BoundaryEdge.Owner)' != '' and '%(_BoundaryEdge.Face)' != 'True' and '%(_BoundaryEdge.PrivateAssets)' != 'compile'"
-      Text="$(MSBuildProjectName) references %(_BoundaryEdge.Name), which is private, without PrivateAssets=&quot;compile&quot;. Without it the private project passes through to whatever references $(MSBuildProjectName)." />
-    <Error
-      ContinueOnError="ErrorAndContinue"
-      Code="SB1010"
-      Condition="'$(_BoundaryIsTest)' != 'True' and '%(_BoundaryEdge.Test)' == 'True'"
-      Text="$(MSBuildProjectName) references %(_BoundaryEdge.Name), which is a test project. A test may reference what is private, so whatever is built on a test reaches all of it. Only a test references a test." />
-    <Error
-      ContinueOnError="ErrorAndContinue"
-      Code="SB1011"
-      Condition="'@(_BoundaryBorrowed)' != ''"
-      Text="$(MSBuildProjectName) compiles source files that are not in its own folder: @(_BoundaryBorrowed->'%(Place)', ', '). A file compiled into a project is that project's code, whoever owns it, and no reference shows it. Reference the project, or move the type." />
-  </Target>
-  <!--
-    Strict DDD & least-privilege boundary rules for src-next/ (ADR-011):
+    Strict DDD & least-privilege boundary rules for src/ (ADR-011):
     SB2001: Foundation isolation (Kernel: 0 refs/0 NuGet; Transport & Release: Kernel only/0 NuGet).
-    SB2002: Zero NuGet on Foundation, Contracts, Abstractions, Domain, Internal, Application, Mihomo*, *MacOS, Root, Installer, Cli.
+    SB2002: Zero third-party NuGet packages across every source project under src/.
     SB2003: Strict DDD layer isolation (Faces never reference private; Domain references Kernel + own Contracts only; Internal references Kernel + Platform.Contracts + own Contracts/Domain only).
     SB2004: Owner isolation, PrivateAssets="compile" on private refs, and no cross-folder Compile borrowing.
     SB2005: Root TCB least-privilege (Root/Root.MacOS/Mihomo.Control never reference Installer/Persistence/Http/Mihomo.Compiler/Machine/Platform/Composition/Daemon/Cli).
     SB2006: Unprivileged compile-time isolation (Daemon/Composition/Application/Mihomo.Compiler/Network.MacOS never reference Mihomo.Control/Root.MacOS/Root/Installer/Cli).
     SB2007: Thin CLI (Kernel/Transport/Release/*.Contracts only) and network-free Machine (Machine.* never references Network.*).
-    SB2008: Independent Installer isolation (SwitchBoard.Installer: 0 NuGet, refs Kernel/Transport/Release/Network.Contracts/Network.Internal/Network.Mihomo ONLY; nothing under src-next/ may reference SwitchBoard.Installer).
+    SB2008: Independent Installer isolation (SwitchBoard.Installer: 0 NuGet, refs Kernel/Transport/Release/Network.Contracts/Network.Internal/Network.Mihomo ONLY; nothing under src/ may reference SwitchBoard.Installer).
   -->
-  <Target Name="CheckNextDddBoundaries" BeforeTargets="BeforeBuild" DependsOnTargets="CheckModuleBoundaries">
+  <Target Name="CheckModuleBoundaries" BeforeTargets="BeforeBuild">
     <PropertyGroup>
       <_NextOwnPath>$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)').Replace('\', '/'))/</_NextOwnPath>
-      <_NextIsTracked>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_NextOwnPath)', '(?i)^src-next/'))</_NextIsTracked>
-      <_NextIsTest>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_NextOwnPath)', '(?i)^tests-next/'))</_NextIsTest>
-      <_NextOwnGroup>$([System.Text.RegularExpressions.Regex]::Replace('$(_NextOwnPath)', '(?i)^(?:src-next/([^/]+)/.*|.*)$', '$1'))</_NextOwnGroup>
-      <_NextOwnOwner>$([System.Text.RegularExpressions.Regex]::Replace('$(_NextOwnPath)', '(?i)^(?:src-next/(platform)/.*|src-next/(modules/[^/]+)/.*|.*)$', '$1$2'))</_NextOwnOwner>
-      <_NextOwnModule>$([System.Text.RegularExpressions.Regex]::Replace('$(_NextOwnPath)', '(?i)^(?:src-next/modules/([^/]+)/.*|.*)$', '$1'))</_NextOwnModule>
+      <_NextIsTracked>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_NextOwnPath)', '(?i)^src/'))</_NextIsTracked>
+      <_NextIsTest>$([System.Text.RegularExpressions.Regex]::IsMatch('$(_NextOwnPath)', '(?i)^tests/'))</_NextIsTest>
+      <_NextOwnGroup>$([System.Text.RegularExpressions.Regex]::Replace('$(_NextOwnPath)', '(?i)^(?:src/([^/]+)/.*|.*)$', '$1'))</_NextOwnGroup>
+      <_NextOwnOwner>$([System.Text.RegularExpressions.Regex]::Replace('$(_NextOwnPath)', '(?i)^(?:src/(platform)/.*|src/(modules/[^/]+)/.*|.*)$', '$1$2'))</_NextOwnOwner>
+      <_NextOwnModule>$([System.Text.RegularExpressions.Regex]::Replace('$(_NextOwnPath)', '(?i)^(?:src/modules/([^/]+)/.*|.*)$', '$1'))</_NextOwnModule>
       <_NextOwnFace>$([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectName)', '^SwitchBoard\.(Kernel|Transport|Release)$|\.(Contracts|Abstractions)$'))</_NextOwnFace>
       <_NextOwnIsDomain>$([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectName)', '\.Domain$'))</_NextOwnIsDomain>
       <_NextOwnIsInternal>$([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectName)', '\.Internal$'))</_NextOwnIsInternal>
@@ -154,7 +29,6 @@
       <_NextOwnIsComposition Condition="'$(_NextOwnGroup)' == 'composition' and '$(MSBuildProjectName)' == 'SwitchBoard.Composition'">true</_NextOwnIsComposition>
       <_NextOwnIsRootTcb>$([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectName)', '^SwitchBoard\.(Root|Root\.MacOS|Network\.Mihomo\.Control)$'))</_NextOwnIsRootTcb>
       <_NextOwnIsUnpriv>$([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectName)', '^SwitchBoard\.(Daemon|Composition|Network\.Mihomo\.Compiler|Network\.MacOS)|\.Application$|\.Persistence$|\.Http$'))</_NextOwnIsUnpriv>
-      <_NextAllowsNuGet>$([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectName)', '\.(Persistence|Http)$|^SwitchBoard\.Daemon$'))</_NextAllowsNuGet>
     </PropertyGroup>
     <ItemGroup Condition="('$(_NextIsTracked)' == 'True' or '$(_NextIsTest)' == 'True') and '@(ProjectReference)' != ''">
       <_NextRef Include="@(ProjectReference->'%(FullPath)')">
@@ -162,10 +36,10 @@
         <Place>$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '%(FullPath)').Replace('\', '/'))</Place>
       </_NextRef>
       <_NextEdge Include="@(_NextRef)">
-        <Group>$([System.Text.RegularExpressions.Regex]::Replace('%(Place)', '(?i)^(?:src-next/([^/]+)/.*|.*)$', '$1'))</Group>
-        <Owner>$([System.Text.RegularExpressions.Regex]::Replace('%(Place)', '(?i)^(?:src-next/(platform)/.*|src-next/(modules/[^/]+)/.*|.*)$', '$1$2'))</Owner>
+        <Group>$([System.Text.RegularExpressions.Regex]::Replace('%(Place)', '(?i)^(?:src/([^/]+)/.*|.*)$', '$1'))</Group>
+        <Owner>$([System.Text.RegularExpressions.Regex]::Replace('%(Place)', '(?i)^(?:src/(platform)/.*|src/(modules/[^/]+)/.*|.*)$', '$1$2'))</Owner>
         <Face>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Name)', '^SwitchBoard\.(Kernel|Transport|Release)$|\.(Contracts|Abstractions)$'))</Face>
-        <IsTest>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Place)', '(?i)^tests-next/'))</IsTest>
+        <IsTest>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Place)', '(?i)^tests/'))</IsTest>
         <IsRootForbidden>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Name)', '\.(Persistence|Http|Application)$|^SwitchBoard\.(Installer|Network\.Mihomo\.Compiler|Network\.MacOS|Machine\.|Platform\.|Composition|Daemon|Cli)'))</IsRootForbidden>
         <IsPrivOnly>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Name)', '^SwitchBoard\.(Network\.Mihomo\.Control|Root\.MacOS|Root|Installer|Cli)$'))</IsPrivOnly>
         <IsNetwork>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Name)', '^SwitchBoard\.Network\.'))</IsNetwork>
@@ -195,7 +69,7 @@
     <Error
       ContinueOnError="ErrorAndContinue"
       Code="SB2002"
-      Condition="'$(_NextIsTracked)' == 'True' and '$(_NextAllowsNuGet)' != 'True' and '@(_NextPkg)' != ''"
+      Condition="'$(_NextIsTracked)' == 'True' and '@(_NextPkg)' != ''"
       Text="$(MSBuildProjectName) must carry zero NuGet packages (found: @(_NextPkg))." />
     <Error
       ContinueOnError="ErrorAndContinue"
@@ -261,7 +135,7 @@
       ContinueOnError="ErrorAndContinue"
       Code="SB2007"
       Condition="'$(_NextIsTracked)' == 'True' and '$(MSBuildProjectName)' == 'SwitchBoard.Cli' and '@(_NextEdge)' != '' and '%(_NextEdge.IsCliAllowed)' != 'True'"
-      Text="SwitchBoard.Cli may reference Kernel, Transport, and *.Contracts only (found: %(_NextEdge.Name))." />
+      Text="SwitchBoard.Cli may reference Kernel, Transport, Release, and *.Contracts only (found: %(_NextEdge.Name))." />
     <Error
       ContinueOnError="ErrorAndContinue"
       Code="SB2007"
@@ -278,12 +152,4 @@
       Condition="'$(_NextIsTracked)' == 'True' and '%(_NextEdge.Name)' == 'SwitchBoard.Installer'"
       Text="$(MSBuildProjectName) must never reference SwitchBoard.Installer; only tests may reference the standalone installer executable." />
   </Target>
-  <!--
-    Results are checked by an analyzer wherever one is used in legacy src/ projects that reference SwitchBoard.Kernel.
-    src-next/ projects use SwitchBoard.Kernel's own zero-NuGet Result<T>/UnitResult types and must never pull in
-    CSharpFunctionalExtensions.Analyzers.
-  -->
-  <ItemGroup Condition="$([System.Text.RegularExpressions.Regex]::IsMatch($([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)', '$(MSBuildProjectDirectory)').Replace('\', '/')), '(?i)^src(/|$)')) and ('$(MSBuildProjectName)' == 'SwitchBoard.Kernel' or '@(ProjectReference->WithMetadataValue('Filename', 'SwitchBoard.Kernel'))' != '')">
-    <PackageReference Include="CSharpFunctionalExtensions.Analyzers" PrivateAssets="all" />
-  </ItemGroup>
 </Project>

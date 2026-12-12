@@ -1,6 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!--
-    The machine module's ports: what a program that hosts the module is handed. Everything may reference it,
-    so it references nothing private and no package.
-  -->
+  <PropertyGroup>
+    <RootNamespace>SwitchBoard.Machine.Abstractions</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\..\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\..\..\platform\SwitchBoard.Platform.Abstractions\SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Contracts\SwitchBoard.Machine.Contracts.csproj" />
+  </ItemGroup>
 </Project>

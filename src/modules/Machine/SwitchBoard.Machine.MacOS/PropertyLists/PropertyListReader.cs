@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
-using CSharpFunctionalExtensions;
+using SwitchBoard.Kernel;
 
 namespace SwitchBoard.Machine.MacOS.PropertyLists;
 
@@ -62,7 +62,7 @@ internal sealed partial class PropertyListReader(PropertyListLimits limits)
     /// </summary>
     internal long Outstanding => Interlocked.Read(ref _outstanding);
 
-    public Result<PropertyListValue, SourceReadError> Read(ReadOnlySpan<byte> bytes)
+    public Result<PropertyListValue> Read(ReadOnlySpan<byte> bytes)
     {
         // SECURITY INVARIANT: the library is handed no more than the limit. What is larger is refused unparsed.
         if (bytes.Length > limits.MostBytes)
@@ -140,7 +140,7 @@ internal sealed partial class PropertyListReader(PropertyListLimits limits)
         // SECURITY INVARIANT: every value is counted before it is taken, and the count is of values met, not of
         // values the file holds: one value named in a thousand places is a thousand. Depth, number, and content
         // each stop the walk at the limit, and what was taken until then is dropped with it.
-        public Result<PropertyListValue, SourceReadError> Take(nint value, int depth)
+        public Result<PropertyListValue> Take(nint value, int depth)
         {
             if (depth > limits.MostDepth)
             {
@@ -198,7 +198,7 @@ internal sealed partial class PropertyListReader(PropertyListLimits limits)
             return new SourceReadError(ReadFault.NotAPlainValue, "It holds a value of a kind a property list does not have.");
         }
 
-        private Result<PropertyListValue, SourceReadError> TakeDictionary(nint dictionary, int depth)
+        private Result<PropertyListValue> TakeDictionary(nint dictionary, int depth)
         {
             // The count is checked before anything is made to hold that many.
             var count = CFDictionaryGetCount(dictionary);
@@ -240,7 +240,7 @@ internal sealed partial class PropertyListReader(PropertyListLimits limits)
             return new PropertyListDictionary(entries);
         }
 
-        private Result<PropertyListValue, SourceReadError> TakeArray(nint array, int depth)
+        private Result<PropertyListValue> TakeArray(nint array, int depth)
         {
             var count = CFArrayGetCount(array);
             if (count < 0 || count > limits.MostValues - _values)
@@ -267,7 +267,7 @@ internal sealed partial class PropertyListReader(PropertyListLimits limits)
             return new PropertyListArray(items);
         }
 
-        private Result<string, SourceReadError> TakeText(nint text)
+        private Result<string> TakeText(nint text)
         {
             var length = CFStringGetLength(text);
             if (!Admit(length))
@@ -279,7 +279,7 @@ internal sealed partial class PropertyListReader(PropertyListLimits limits)
                 CFStringGetCharacters(held, new CFRange(0, characters.Length), MemoryMarshal.Cast<char, ushort>(characters)));
         }
 
-        private Result<PropertyListValue, SourceReadError> TakeNumber(nint number)
+        private Result<PropertyListValue> TakeNumber(nint number)
         {
             if (CFNumberIsFloatType(number))
             {
@@ -296,7 +296,7 @@ internal sealed partial class PropertyListReader(PropertyListLimits limits)
                 : new SourceReadError(ReadFault.NotAPlainValue, "It holds a whole number that does not fit in 64 bits.");
         }
 
-        private Result<PropertyListValue, SourceReadError> TakeData(nint data)
+        private Result<PropertyListValue> TakeData(nint data)
         {
             var length = CFDataGetLength(data);
             if (!Admit(length))

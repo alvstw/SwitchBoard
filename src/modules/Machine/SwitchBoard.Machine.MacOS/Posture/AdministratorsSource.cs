@@ -1,4 +1,4 @@
-using CSharpFunctionalExtensions;
+using SwitchBoard.Kernel;
 using SwitchBoard.Machine.Contracts.Posture;
 using SwitchBoard.Machine.Domain.Posture;
 using SwitchBoard.Machine.Internal.Posture;
@@ -40,7 +40,8 @@ namespace SwitchBoard.Machine.MacOS.Posture;
 /// service was not stopped to see it.
 /// </para>
 /// </remarks>
-internal sealed class AdministratorsSource(GroupMembersCall ask, string flatFile) : IProtectionSource
+internal sealed class AdministratorsSource(IRunningMacOsVersionProvider versionProvider, GroupMembersCall ask, string flatFile)
+    : ProtectionSource(versionProvider, Protection.Administrators, AdministratorsSource.Call)
 {
     internal const string Group = "admin";
     internal const string Call = "getgrnam(\"" + Group + "\")";
@@ -48,50 +49,43 @@ internal sealed class AdministratorsSource(GroupMembersCall ask, string flatFile
     /// <summary>The flat file of groups, by the real names of its directories: /etc is a link.</summary>
     internal const string FlatFile = "/private/etc/group";
 
-    private static readonly SourcedProtection Answered = new(Protection.Administrators, Call);
+    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27.0.1", "27.0.1");
 
-    public string Name => "the group of administrators";
-
-    public IReadOnlyList<SourcedProtection> Answers { get; } = [Answered];
-
-    public VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27.0.1", "27.0.1");
-
-    public IReadOnlyList<Reading> Read(DateTimeOffset at) => SourceReadings.WhereItsCallsAre(Answers, at, () => Asked(at));
-
-    private IReadOnlyList<Reading> Asked(DateTimeOffset at)
+    protected override Result<PostureReading> Read(DateTimeOffset at)
     {
         var answer = ask(Group);
         if (answer.Error == MacSystem.ResultTooLarge)
         {
-            return [new SourceReadError(ReadFault.TooLarge, $"The group's names take more than the {MacSystem.MostGroupBytes} bytes that are read.").NotRead(Answered, at)];
+            return new SourceReadError(ReadFault.TooLarge, $"The group's names take more than the {MacSystem.MostGroupBytes} bytes that are read.");
         }
 
         if (answer.Failed)
         {
-            return [SourceReadings.Unanswered(answer.Error).NotRead(Answered, at)];
+            return SourceReadings.Unanswered(answer.Error);
         }
 
         var named = answer.Value;
         if (named is null)
         {
-            return [new SourceReadError(ReadFault.NotThere, "This Mac has no group of that name.").NotRead(Answered, at)];
+            return new SourceReadError(ReadFault.NotThere, "This Mac has no group of that name.");
         }
 
-        if (!Members(named).TryGetValue(out var members, out var refused))
+        var validated = Members(named);
+        if (!validated.TryGetValue(out var members))
         {
-            return [refused.NotRead(Answered, at)];
+            return validated.Error;
         }
 
-        if (NotTheDirectoryServices(members).TryGetValue(out var doubted))
+        if (NotTheDirectoryServices(members) is { } doubted)
         {
-            return [doubted.NotRead(Answered, at)];
+            return doubted;
         }
 
         // The detail says how many, and never who: the names are for a caller that may see them. It ends on the
         // count, because whoever shows the names puts them after it, and it is short, because on a version of
         // macOS nobody verified the reading says that first and the two have to fit.
         var counted = members.Count == 1 ? "1 account" : $"{members.Count} accounts";
-        return [Reading.OfMembers(Protection.Administrators, members, Call, at, $"Not counting members by nested group or by identifier alone, macOS's directory service names {counted} in the group.")];
+        return PostureReading.OfMembers(Protection.Administrators, members, Call, at, $"Not counting members by nested group or by identifier alone, macOS's directory service names {counted} in the group.");
     }
 
     // SECURITY INVARIANT: a list of administrators is answered only when it cannot be the flat file's. The call
@@ -104,7 +98,7 @@ internal sealed class AdministratorsSource(GroupMembersCall ask, string flatFile
     // What this holds: a failure of the directory service is never read as a list. What it does not hold: that
     // a list is everyone who administers this Mac. It is the group's members by name. Whoever is a member
     // through a nested group, or by identifier alone, is not in it, and the reading's detail says so.
-    private Maybe<SourceReadError> NotTheDirectoryServices(IReadOnlyList<AccountName> members)
+    private SourceReadError? NotTheDirectoryServices(IReadOnlyList<AccountName> members)
     {
         if (members.Count == 0)
         {
@@ -114,21 +108,21 @@ internal sealed class AdministratorsSource(GroupMembersCall ask, string flatFile
         var fallback = FlatGroupFile.NamedIn(flatFile, Group);
         if (fallback.IsFailure)
         {
-            return new SourceReadError(fallback.Error.Fault, $"Whether macOS's directory service gave the answer could not be told: the flat file of groups, which the call falls back on, was not read. {fallback.Error.Message}");
+            return SourceReadings.WithContext(fallback.Error, $"Whether macOS's directory service gave the answer could not be told: the flat file of groups, which the call falls back on, was not read. {fallback.Error.Message}");
         }
 
         return members.All(member => fallback.Value.Contains(member.Value))
             ? new SourceReadError(ReadFault.NotAPlainValue, "The answer names nobody the flat file of groups does not name, which is what the call answers when macOS's directory service does not. Whether it is the whole group cannot be told.")
-            : Maybe<SourceReadError>.None;
+            : null;
     }
 
     // What the system says is input: more members than a reading holds, or a name that is none, and the group
     // is not read. It is never read in part: a list of administrators with one left out would be believed.
-    private static Result<IReadOnlyList<AccountName>, SourceReadError> Members(IReadOnlyList<string> named)
+    private static Result<IReadOnlyList<AccountName>> Members(IReadOnlyList<string> named)
     {
-        if (named.Count > PostureConsts.MostMembers)
+        if (named.Count > PostureLimits.MostMembers)
         {
-            return new SourceReadError(ReadFault.TooManyValues, $"The group has more than the {PostureConsts.MostMembers} members that are read.");
+            return new SourceReadError(ReadFault.TooManyValues, $"The group has more than the {PostureLimits.MostMembers} members that are read.");
         }
 
         var members = new SortedSet<AccountName>();

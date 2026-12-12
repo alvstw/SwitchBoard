@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\src\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\platform\SwitchBoard.Platform.Abstractions\SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\platform\SwitchBoard.Platform.Domain\SwitchBoard.Platform.Domain.csproj" />
+    <ProjectReference Include="..\..\src\platform\SwitchBoard.Platform.Internal\SwitchBoard.Platform.Internal.csproj" />
+    <ProjectReference Include="..\..\src\platform\SwitchBoard.Platform.Persistence\SwitchBoard.Platform.Persistence.csproj" />
+    <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Contracts\SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Domain\SwitchBoard.Network.Domain.csproj" />
+    <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Internal\SwitchBoard.Network.Internal.csproj" />
+    <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Persistence\SwitchBoard.Network.Persistence.csproj" />
+    <ProjectReference Include="..\..\src\modules\Machine\SwitchBoard.Machine.Contracts\SwitchBoard.Machine.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\modules\Machine\SwitchBoard.Machine.Domain\SwitchBoard.Machine.Domain.csproj" />
+    <ProjectReference Include="..\..\src\modules\Machine\SwitchBoard.Machine.Internal\SwitchBoard.Machine.Internal.csproj" />
+    <ProjectReference Include="..\..\src\modules\Machine\SwitchBoard.Machine.Persistence\SwitchBoard.Machine.Persistence.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\src\foundation\SwitchBoard.Transport\SwitchBoard.Transport.csproj" />
+    <ProjectReference Include="..\..\src\foundation\SwitchBoard.Release\SwitchBoard.Release.csproj" />
+    <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Contracts\SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Domain\SwitchBoard.Network.Domain.csproj" />
+    <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Internal\SwitchBoard.Network.Internal.csproj" />
+    <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Mihomo\SwitchBoard.Network.Mihomo.csproj" />
+    <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Mihomo.Control\SwitchBoard.Network.Mihomo.Control.csproj" />
+    <ProjectReference Include="..\..\src\executables-rootful\SwitchBoard.Root.MacOS\SwitchBoard.Root.MacOS.csproj" />
+    <ProjectReference Include="..\..\src\executables-rootful\SwitchBoard.Root\SwitchBoard.Root.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+</Project>

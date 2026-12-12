@@ -1,12 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!--
-    The network module's private ports and what they exchange.
-    Private to its owner. Only the owner's own projects, composition, and tests may reference it; the
-    build enforces that by where a project is.
-  -->
+  <PropertyGroup>
+    <RootNamespace>SwitchBoard.Network.Internal</RootNamespace>
+  </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../../platform/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
-    <ProjectReference Include="../SwitchBoard.Network.Contracts/SwitchBoard.Network.Contracts.csproj" />
-    <ProjectReference Include="../SwitchBoard.Network.Domain/SwitchBoard.Network.Domain.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="..\..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\..\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Network.Contracts\SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Network.Domain\SwitchBoard.Network.Domain.csproj" PrivateAssets="compile" />
   </ItemGroup>
 </Project>

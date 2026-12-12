@@ -1,5 +1,5 @@
 using System.Text;
-using CSharpFunctionalExtensions;
+using SwitchBoard.Kernel;
 using SwitchBoard.Machine.MacOS.Files;
 
 namespace SwitchBoard.Machine.MacOS.Posture;
@@ -41,7 +41,7 @@ internal static class FlatGroupFile
     // SECURITY INVARIANT: the file is input, read with a size limit and through no link, and it is taken whole
     // or not at all. A file that is not lines of text as the system's library reads them is refused: what the
     // library would make of it is then not known, and a guess here could let a fallen-back answer through.
-    public static Result<IReadOnlySet<string>, SourceReadError> NamedIn(string file, string group)
+    public static Result<IReadOnlySet<string>> NamedIn(string file, string group)
     {
         var read = BoundedFile.Read(file, MostBytes);
         if (read.IsFailure)

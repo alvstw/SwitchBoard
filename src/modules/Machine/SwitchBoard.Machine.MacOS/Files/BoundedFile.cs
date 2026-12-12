@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
-using CSharpFunctionalExtensions;
 using Microsoft.Win32.SafeHandles;
+using SwitchBoard.Kernel;
 
 namespace SwitchBoard.Machine.MacOS.Files;
 
@@ -35,7 +35,7 @@ internal static partial class BoundedFile
     // SECURITY INVARIANT: what this Mac keeps in a file is input. It is read with a size limit, never through a
     // link, and only when it is a regular file. A path is written out in full where it is used, with the real
     // names of its directories, and is never made from anything that was read.
-    public static Result<byte[], SourceReadError> Read(string path, int most)
+    public static Result<byte[]> Read(string path, int most)
     {
         var descriptor = Open(path, ReadOnly | NeverWaiting | NotPassedOn | NoLinkAnywhere);
         if (descriptor < 0)
@@ -77,9 +77,9 @@ internal static partial class BoundedFile
             return new SourceReadError(ReadFault.CallFailed, "It was opened and could not be read.");
         }
 
-        return read <= size
+        return read == size
             ? bytes[..read]
-            : new SourceReadError(ReadFault.CallFailed, "It grew while it was being read. It is read again the next time.");
+            : new SourceReadError(ReadFault.CallFailed, "Its size changed while it was being read. It is read again the next time.");
     }
 
     /// <summary>
@@ -88,7 +88,7 @@ internal static partial class BoundedFile
     /// </summary>
     // SECURITY INVARIANT: that a file is not there says something only where the folder it would be in is. A
     // folder is held to the same rule as a file: never through a link, and only when it is what it should be.
-    public static UnitResult<SourceReadError> IsAFolder(string path)
+    public static UnitResult IsAFolder(string path)
     {
         var descriptor = Open(path, ReadOnly | NeverWaiting | NotPassedOn | NoLinkAnywhere);
         if (descriptor < 0)
@@ -104,7 +104,7 @@ internal static partial class BoundedFile
         }
 
         return (BitConverter.ToUInt16(answer[ModeAt..]) & KindMask) == Folder
-            ? UnitResult.Success<SourceReadError>()
+            ? UnitResult.Success()
             : new SourceReadError(ReadFault.NotAFolder, "It is not a folder.");
     }
 

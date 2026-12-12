@@ -1,3 +1,4 @@
+using SwitchBoard.Kernel;
 using SwitchBoard.Machine.Contracts.Posture;
 using SwitchBoard.Machine.Domain.Posture;
 using SwitchBoard.Machine.Internal.Posture;
@@ -70,7 +71,12 @@ internal sealed record SharingPlaces(
 /// agent, are launchd's documented behaviour and were not seen.
 /// </para>
 /// </remarks>
-internal sealed class SharingServicesSource : IProtectionSource
+internal sealed class SharingServicesSource(
+    IRunningMacOsVersionProvider versionProvider,
+    PropertyListFile files,
+    Protection protection,
+    SharingPlaces places)
+    : ProtectionSource(versionProvider, protection, protection == Protection.RemoteManagement ? places.RemoteManagementMarker : places.Overrides)
 {
     internal const string RemoteLoginLabel = "com.openssh.sshd";
     internal const string ScreenSharingLabel = "com.apple.screensharing";
@@ -81,124 +87,104 @@ internal sealed class SharingServicesSource : IProtectionSource
     /// <summary>The marker says nothing that is read. It is opened only to see that it is there, and this is the most of it that would be.</summary>
     private const int MostOfTheMarker = 4096;
 
-    private readonly PropertyListFile _files;
-    private readonly SharingPlaces _places;
-    private readonly (SourcedProtection Protection, string Label, string Job)[] _jobs;
-    private readonly SourcedProtection _remoteManagement;
+    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27.0.1", "27.0.1");
 
-    public SharingServicesSource(PropertyListFile files, SharingPlaces places)
+    protected override Result<PostureReading> Read(DateTimeOffset at)
     {
-        // The folder is written out beside the file, and the two have to be one place. That they are not is a
-        // mistake in how the program is put together, and is said before anything is read.
-        if (Path.GetDirectoryName(places.RemoteManagementMarker) != places.RemoteManagementFolder)
+        if (Protection == Protection.RemoteManagement)
         {
-            throw new ArgumentException("The file that keeps the remote management agent running is not in the folder that is named for it.", nameof(places));
+            return RemoteManagement(at);
         }
 
-        _files = files;
-        _places = places;
-        _jobs =
-        [
-            (new SourcedProtection(Protection.RemoteLogin, places.Overrides), RemoteLoginLabel, places.RemoteLoginJob),
-            (new SourcedProtection(Protection.ScreenSharing, places.Overrides), ScreenSharingLabel, places.ScreenSharingJob),
-            (new SourcedProtection(Protection.FileSharing, places.Overrides), FileSharingLabel, places.FileSharingJob),
-            (new SourcedProtection(Protection.RemoteAppleEvents, places.Overrides), RemoteAppleEventsLabel, places.RemoteAppleEventsJob),
-        ];
-        _remoteManagement = new SourcedProtection(Protection.RemoteManagement, places.RemoteManagementMarker);
-        Answers = [.. _jobs.Select(job => job.Protection), _remoteManagement];
-    }
-
-    public string Name => "the sharing services";
-
-    public IReadOnlyList<SourcedProtection> Answers { get; }
-
-    public VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27.0.1", "27.0.1");
-
-    public IReadOnlyList<Reading> Read(DateTimeOffset at) => SourceReadings.WhereItsCallsAre(Answers, at, () => Told(at));
-
-    private IReadOnlyList<Reading> Told(DateTimeOffset at)
-    {
-        var read = _files.ReadDictionary(_places.Overrides);
+        var read = files.ReadDictionary(places.Overrides);
         if (read.IsFailure)
         {
-            return [.. read.Error.NotRead(_jobs.Select(job => job.Protection), at), RemoteManagement(at)];
+            return read.Error;
         }
 
-        var overrides = read.Value;
-        return [.. _jobs.Select(job => Job(overrides, job.Protection, job.Label, job.Job, at)), RemoteManagement(at)];
-    }
+        var (label, jobFile) = Protection switch
+        {
+            Protection.RemoteLogin => (RemoteLoginLabel, places.RemoteLoginJob),
+            Protection.ScreenSharing => (ScreenSharingLabel, places.ScreenSharingJob),
+            Protection.FileSharing => (FileSharingLabel, places.FileSharingJob),
+            Protection.RemoteAppleEvents => (RemoteAppleEventsLabel, places.RemoteAppleEventsJob),
+            _ => throw new InvalidOperationException("Unknown sharing service."),
+        };
 
-    private Reading Job(PropertyListDictionary overrides, SourcedProtection service, string label, string jobFile, DateTimeOffset at)
-    {
-        switch (overrides[label])
+        switch (read.Value[label])
         {
             // The record is of what is disabled: true is "do not run it".
             case PropertyListBoolean { Value: var disabled }:
-                return Reading.Switched(service.Protection, on: !disabled, service.Source, at, disabled ? "launchd is told not to run it." : "launchd is told to run it.");
+                return PostureReading.Switched(Protection, on: !disabled, Source, at, disabled ? "launchd is told not to run it." : "launchd is told to run it.");
             case not null:
-                return SourceReadings.NotOfItsKind(label, "a boolean").NotRead(service, at);
+                return SourceReadings.NotOfItsKind(label, "a boolean");
         }
 
-        var job = _files.ReadDictionary(jobFile);
+        var job = files.ReadDictionary(jobFile);
         if (job.IsFailure)
         {
-            return new SourceReadError(job.Error.Fault, $"launchd has no override for it, and its own job file was not read. {job.Error.Message}").NotRead(service, at);
+            return SourceReadings.WithContext(job.Error, $"launchd has no override for it, and its own job file was not read. {job.Error.Message}");
         }
 
         if (job.Value["Label"] is not PropertyListText { Value: var found } || found != label)
         {
-            return new SourceReadError(ReadFault.NotAPlainValue, "launchd has no override for it, and the job file there is not this service's.").NotRead(service, at);
+            return new SourceReadError(ReadFault.NotAPlainValue, "launchd has no override for it, and the job file there is not this service's.");
         }
 
         // A job file that does not say "disabled" is a job launchd runs.
         return job.Value["Disabled"] switch
         {
-            PropertyListBoolean { Value: true } => Reading.Switched(service.Protection, on: false, service.Source, at, "launchd has no override for it, and its own job file says it is disabled."),
-            null or PropertyListBoolean => Reading.Switched(service.Protection, on: true, service.Source, at, "launchd has no override for it, and its own job file does not disable it."),
-            _ => SourceReadings.NotOfItsKind("Disabled", "a boolean").NotRead(service, at),
+            PropertyListBoolean { Value: true } => PostureReading.Switched(Protection, on: false, Source, at, "launchd has no override for it, and its own job file says it is disabled."),
+            null or PropertyListBoolean => PostureReading.Switched(Protection, on: true, Source, at, "launchd has no override for it, and its own job file does not disable it."),
+            _ => SourceReadings.NotOfItsKind("Disabled", "a boolean"),
         };
     }
 
-    private Reading RemoteManagement(DateTimeOffset at)
+    private Result<PostureReading> RemoteManagement(DateTimeOffset at)
     {
-        var job = _files.ReadDictionary(_places.RemoteManagementJob);
+        if (Path.GetDirectoryName(places.RemoteManagementMarker) != places.RemoteManagementFolder)
+        {
+            return new SourceReadError(ReadFault.NotAFolder, "The marker and its expected folder disagree.");
+        }
+
+        var job = files.ReadDictionary(places.RemoteManagementJob);
         if (job.IsFailure)
         {
-            return new SourceReadError(job.Error.Fault, $"Its agent's job file was not read. {job.Error.Message}").NotRead(_remoteManagement, at);
+            return SourceReadings.WithContext(job.Error, $"Its agent's job file was not read. {job.Error.Message}");
         }
 
         // The marker is believed only while the agent's own job file names it as what keeps the agent running.
         var keptBy = job.Value["KeepAlive"]?["PathState"];
         if (job.Value["Label"] is not PropertyListText { Value: RemoteManagementLabel }
             || keptBy is not PropertyListDictionary { Entries.Count: 1 }
-            || keptBy[_places.RemoteManagementMarker] is not PropertyListBoolean { Value: true })
+            || keptBy[places.RemoteManagementMarker] is not PropertyListBoolean { Value: true })
         {
-            return new SourceReadError(ReadFault.NotAPlainValue, "Its agent's job file no longer says the agent runs for as long as that one file is there.").NotRead(_remoteManagement, at);
+            return new SourceReadError(ReadFault.NotAPlainValue, "Its agent's job file no longer says the agent runs for as long as that one file is there.");
         }
 
         // Only whether it is there is asked. Nothing it holds is used.
-        var marker = BoundedFile.Read(_places.RemoteManagementMarker, MostOfTheMarker);
+        var marker = BoundedFile.Read(places.RemoteManagementMarker, MostOfTheMarker);
         if (marker.IsSuccess)
         {
-            return Reading.Switched(Protection.RemoteManagement, on: true, _remoteManagement.Source, at, "The file that keeps its agent running is there.");
+            return PostureReading.Switched(Protection.RemoteManagement, on: true, Source, at, "The file that keeps its agent running is there.");
         }
 
-        return marker.Error.Fault switch
+        return marker.Error switch
         {
-            ReadFault.NotThere => WithoutItsFile(at),
-            ReadFault.TooLarge or ReadFault.NotAFile => Reading.Switched(Protection.RemoteManagement, on: true, _remoteManagement.Source, at, "The file that keeps its agent running is there."),
-            _ => marker.Error.NotRead(_remoteManagement, at),
+            SourceReadError { Fault: ReadFault.NotThere } => WithoutItsFile(at),
+            SourceReadError { Fault: ReadFault.TooLarge or ReadFault.NotAFile } => PostureReading.Switched(Protection.RemoteManagement, on: true, Source, at, "The file that keeps its agent running is there."),
+            _ => marker.Error,
         };
     }
 
     // SECURITY INVARIANT: that the file is not there means "off" only where it would be if it were there. A
     // folder that is missing, is a link, is refused, or is no folder is not the layout this was verified on,
     // and the file's absence then says nothing: the reading is not read, with the reason, and never off.
-    private Reading WithoutItsFile(DateTimeOffset at)
+    private Result<PostureReading> WithoutItsFile(DateTimeOffset at)
     {
-        var folder = BoundedFile.IsAFolder(_places.RemoteManagementFolder);
+        var folder = BoundedFile.IsAFolder(places.RemoteManagementFolder);
         return folder.IsSuccess
-            ? Reading.Switched(Protection.RemoteManagement, on: false, _remoteManagement.Source, at, "The file that keeps its agent running is not there.")
-            : new SourceReadError(folder.Error.Fault, $"The file that keeps its agent running is not there, and that says nothing: the folder it would be in is not as it was when this was verified. {folder.Error.Message}").NotRead(_remoteManagement, at);
+            ? PostureReading.Switched(Protection.RemoteManagement, on: false, Source, at, "The file that keeps its agent running is not there.")
+            : SourceReadings.WithContext(folder.Error, $"The file that keeps its agent running is not there, and that says nothing: the folder it would be in is not as it was when this was verified. {folder.Error.Message}");
     }
 }

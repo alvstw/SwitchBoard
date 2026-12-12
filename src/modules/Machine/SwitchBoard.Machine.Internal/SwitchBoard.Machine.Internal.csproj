@@ -1,12 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!--
-    The machine module's private ports and what they exchange.
-    Private to its owner. Only the owner's own projects, composition, and tests may reference it; the
-    build enforces that by where a project is.
-  -->
+  <PropertyGroup>
+    <RootNamespace>SwitchBoard.Machine.Internal</RootNamespace>
+  </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../../platform/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
-    <ProjectReference Include="../SwitchBoard.Machine.Contracts/SwitchBoard.Machine.Contracts.csproj" />
-    <ProjectReference Include="../SwitchBoard.Machine.Domain/SwitchBoard.Machine.Domain.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="..\..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\..\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Contracts\SwitchBoard.Machine.Contracts.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Domain\SwitchBoard.Machine.Domain.csproj" PrivateAssets="compile" />
   </ItemGroup>
 </Project>

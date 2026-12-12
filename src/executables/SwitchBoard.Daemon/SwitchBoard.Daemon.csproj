@@ -1,33 +1,28 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
-    <!-- A release publishes this as one executable for a named kind of Mac, so both kinds are in the lock file. -->
+    <OutputType>Exe</OutputType>
+    <AssemblyName>switchboard-daemon</AssemblyName>
+    <RootNamespace>SwitchBoard.Daemon</RootNamespace>
     <RuntimeIdentifiers>osx-arm64;osx-x64</RuntimeIdentifiers>
-    <!--
-      A release publishes it with the .NET runtime inside its own file, so that it needs none on the Mac, and
-      compiled ahead of time, so that it does not compile itself each time it starts. It cannot be native code
-      as the installer and the web gateway are, because Entity Framework Core cannot. The setting is here, and
-      not only in the release tool, because the restore has to fetch the compiler for it, and a release
-      restores once, from the lock files: tools/release-inputs.json records that compiler's hash.
-    -->
-    <PublishReadyToRun>true</PublishReadyToRun>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SwitchBoard.Daemon.Tests" />
+    <InternalsVisibleTo Include="SwitchBoard.Cli.Tests" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="FastEndpoints" />
-    <PackageReference Include="FastEndpoints.OpenApi" />
-    <PackageReference Include="Scalar.AspNetCore" />
-    <PackageReference Include="Serilog.AspNetCore" />
-    <ProjectReference Include="../../foundation/SwitchBoard.Transport/SwitchBoard.Transport.csproj" />
-    <ProjectReference Include="../../platform/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
-    <ProjectReference Include="../../platform/SwitchBoard.Platform.Contracts/SwitchBoard.Platform.Contracts.csproj" />
-    <ProjectReference Include="../../platform/SwitchBoard.Platform.Abstractions/SwitchBoard.Platform.Abstractions.csproj" />
-    <ProjectReference Include="../../modules/Network/SwitchBoard.Network.Contracts/SwitchBoard.Network.Contracts.csproj" />
-    <ProjectReference Include="../../modules/Network/SwitchBoard.Network.Abstractions/SwitchBoard.Network.Abstractions.csproj" />
-    <ProjectReference Include="../../modules/Machine/SwitchBoard.Machine.Contracts/SwitchBoard.Machine.Contracts.csproj" />
-    <ProjectReference Include="../../modules/Machine/SwitchBoard.Machine.Abstractions/SwitchBoard.Machine.Abstractions.csproj" />
-    <ProjectReference Include="../../composition/SwitchBoard.Composition/SwitchBoard.Composition.csproj" />
-    <ProjectReference Include="../../modules/Network/SwitchBoard.Network.Mihomo.WebUi/SwitchBoard.Network.Mihomo.WebUi.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\foundation\SwitchBoard.Transport\SwitchBoard.Transport.csproj" />
+    <ProjectReference Include="..\..\foundation\SwitchBoard.Release\SwitchBoard.Release.csproj" />
+    <ProjectReference Include="..\..\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\..\platform\SwitchBoard.Platform.Abstractions\SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="..\..\modules\Network\SwitchBoard.Network.Contracts\SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="..\..\modules\Network\SwitchBoard.Network.Abstractions\SwitchBoard.Network.Abstractions.csproj" />
+    <ProjectReference Include="..\..\modules\Machine\SwitchBoard.Machine.Contracts\SwitchBoard.Machine.Contracts.csproj" />
+    <ProjectReference Include="..\..\modules\Machine\SwitchBoard.Machine.Abstractions\SwitchBoard.Machine.Abstractions.csproj" />
+    <ProjectReference Include="..\..\composition\SwitchBoard.Composition\SwitchBoard.Composition.csproj" />
   </ItemGroup>
 </Project>

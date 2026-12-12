@@ -1,131 +1,132 @@
 #:property RestorePackagesWithLockFile=false
 
-// The repository's checks, whole and in order: what a change is held to before it is said to be done.
-//
-//   dotnet run --file tools/check.cs
-//
-//   1. dotnet restore SwitchBoard.slnx --locked-mode
-//        Exactly the packages the lock files record: one that differs stops it here.
-//   2. dotnet build SwitchBoard.slnx --no-restore
-//        Warnings are errors, so this is the compiler's and the analyzers' whole verdict.
-//   3. dotnet test SwitchBoard.slnx --no-build
-//        Every test. They hold the generated handler code to what the modules generate now, so nothing else
-//        checks that.
-//   4. dotnet format SwitchBoard.slnx --verify-no-changes --no-restore
-//   5. npm ci, in dashboard
-//        Exactly the packages its lock file records, and none of their install scripts: dashboard/.npmrc.
-//   6. npm run check, in dashboard
-//        Types, lint, tests, and the build, each with its warnings as errors.
-//
-// It stops at the first step that fails, and says which, and how long each step took. It takes no option, and
-// so none that leaves a step out: what passes here has passed all six.
-//
-// It runs each step as this machine would run it, and hides nothing from it. A build runner says that it is one,
-// with CI, and the repository's build then restores from the lock files alone and maps its paths: that is how
-// the checks are meant to run there, so it is left as it is. The release tool is the one that takes that word
-// away, because a release has to be the same wherever it is built.
-//
-// It leaves with 0 when every step passed, 1 when one failed, and 2 when it was asked wrongly.
-
+// Run every Next check, in order, from the repository containing this file.
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text.RegularExpressions;
 
-const string Usage = "Usage: dotnet run --file tools/check.cs";
+const string Solution = "SwitchBoard.slnx";
+const string Notice = "release/documents/THIRD-PARTY-LICENSES.md";
 
-if (args.Length > 0)
+if (args.Length != 0)
 {
-    Console.Error.WriteLine($"This takes nothing, and was given '{args[0]}'. No option leaves a check out.");
-    Console.Error.WriteLine();
-    Console.Error.WriteLine(Usage);
+    Console.Error.WriteLine("Usage: dotnet run --file tools/check.cs");
     return 2;
 }
 
-// Where the repository is: two directories above this file, which .NET names to a file-based program it starts.
-// The path the compiler writes into a program for its own source is not asked: where CI is set, as on a build
-// runner, the build maps source paths, and that one reads "/_/tools/check.cs".
-if (AppContext.GetData("EntryPointFilePath") is not string startedFrom || !File.Exists(startedFrom)
-    || Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(startedFrom))) is not { } repository
-    || !File.Exists(Path.Combine(repository, "SwitchBoard.slnx")))
+if (AppContext.GetData("EntryPointFilePath") is not string file ||
+    Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(file))) is not { } repository ||
+    !File.Exists(Path.Combine(repository, Solution)))
 {
-    Console.Error.WriteLine("This tool cannot tell where the repository is: .NET did not name the file it was started from, or that file is not in the repository's tools directory. Run it as: dotnet run --file tools/check.cs");
+    Console.Error.WriteLine($"Cannot locate {Solution} above the tools directory.");
     return 1;
 }
 
-var dashboard = Path.Combine(repository, "dashboard");
-(string Name, string Directory, string Program, string[] Arguments)[] steps =
+(string Name, Action Check)[] steps =
 [
-    ("Restore, from the lock files alone", repository, "dotnet", ["restore", "SwitchBoard.slnx", "--locked-mode"]),
-    ("Build, with warnings as errors", repository, "dotnet", ["build", "SwitchBoard.slnx", "--no-restore"]),
-    ("Test", repository, "dotnet", ["test", "SwitchBoard.slnx", "--no-build"]),
-    ("Format, changing nothing", repository, "dotnet", ["format", "SwitchBoard.slnx", "--verify-no-changes", "--no-restore"]),
-    ("Dashboard: install, from its lock file alone", dashboard, "npm", ["ci"]),
-    ("Dashboard: check", dashboard, "npm", ["run", "check"]),
+    ("Locked restore", () => Dotnet("restore", Solution, "--locked-mode")),
+    ("Build", () => Dotnet("build", Solution, "--no-restore")),
+    ("Test", () => Dotnet("test", Solution, "--no-build", "--verbosity", "minimal")),
+    ("Format", () => Dotnet("format", Solution, "--verify-no-changes", "--no-restore")),
+    ("Source hygiene", () => CheckSources(Path.Combine(repository, "src"))),
+    ("Release notice", () => CheckNotice(Path.Combine(repository, Notice))),
 ];
 
-var took = new List<(string Name, TimeSpan Time, bool Passed)>();
+var results = new List<(string Name, TimeSpan Time, bool Passed)>();
 var whole = Stopwatch.StartNew();
-for (var number = 1; number <= steps.Length; number++)
+foreach (var (name, check) in steps)
 {
-    var (name, directory, program, arguments) = steps[number - 1];
-    Console.WriteLine($"==> {number} of {steps.Length}: {name}");
-    Console.WriteLine($"    {program} {string.Join(' ', arguments)}{(directory == repository ? string.Empty : ", in " + Path.GetRelativePath(repository, directory))}");
-
+    Console.WriteLine($"==> {results.Count + 1} of {steps.Length}: {name}");
     var clock = Stopwatch.StartNew();
-    var left = Run(directory, program, arguments);
-    took.Add((name, clock.Elapsed, left == 0));
-    if (left != 0)
+    try
     {
-        Console.WriteLine();
-        Said(took);
-        Console.Error.WriteLine($"FAILED at step {number} of {steps.Length}, {name}: {program} {string.Join(' ', arguments)} left with {(left < 0 ? "no exit code, because it could not be started" : left.ToString(CultureInfo.InvariantCulture))}. The steps after it were not run.");
-        return 1;
+        check();
+        results.Add((name, clock.Elapsed, true));
     }
-
-    Console.WriteLine();
+    catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
+    {
+        results.Add((name, clock.Elapsed, false));
+        Console.Error.WriteLine($"FAILED at {name}: {error.Message}");
+        break;
+    }
 }
 
-Said(took);
-Console.WriteLine($"PASSED: all {steps.Length} checks, in {Shown(whole.Elapsed)}.");
-return 0;
-
-// Each step that was run, with whether it passed and how long it took.
-static void Said(List<(string Name, TimeSpan Time, bool Passed)> took)
+foreach (var (name, time, passed) in results)
 {
-    foreach (var (name, time, passed) in took)
-    {
-        Console.WriteLine($"  {(passed ? "ok     " : "FAILED ")} {Shown(time),7}  {name}");
-    }
+    Console.WriteLine($"  {(passed ? "ok" : "FAILED"),-6} {Shown(time),7}  {name}");
 }
+
+var success = results[^1].Passed;
+Console.WriteLine($"{(success ? "PASSED" : "FAILED")}: ran {results.Count} of {steps.Length} checks in {Shown(whole.Elapsed)}.");
+return success ? 0 : 1;
 
 static string Shown(TimeSpan time) =>
     string.Create(CultureInfo.InvariantCulture, $"{(int)time.TotalMinutes}:{time.Seconds:00}.{time.Milliseconds / 100}");
 
-// Runs a program in a directory, with this program's own environment whole, and lets it write where this writes.
-// What it left with, or less than nothing when it could not be started.
-static int Run(string workingDirectory, string program, string[] arguments)
+void Dotnet(params string[] arguments)
 {
-    var start = new ProcessStartInfo(program) { WorkingDirectory = workingDirectory, UseShellExecute = false };
+    Console.WriteLine($"    dotnet {string.Join(' ', arguments)}");
+    var start = new ProcessStartInfo("dotnet") { WorkingDirectory = repository, UseShellExecute = false };
     foreach (var argument in arguments)
     {
         start.ArgumentList.Add(argument);
     }
 
-    try
+    using var process = Process.Start(start) ?? throw new IOException("Could not start dotnet.");
+    process.WaitForExit();
+    if (process.ExitCode != 0)
     {
-        using var process = Process.Start(start);
-        if (process is null)
+        throw new IOException($"dotnet {arguments[0]} exited with {process.ExitCode}.");
+    }
+}
+
+static void CheckSources(string directory)
+{
+    foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+    {
+        var attributes = File.GetAttributes(path);
+        if (attributes.HasFlag(FileAttributes.Directory) && Path.GetFileName(path) is "bin" or "obj")
         {
-            Console.Error.WriteLine($"{program} could not be started.");
-            return -1;
+            continue;
         }
 
-        process.WaitForExit();
-        return process.ExitCode;
+        if (attributes.HasFlag(FileAttributes.ReparsePoint))
+        {
+            throw new InvalidDataException($"Cannot check a symbolic link in the source tree: {path}");
+        }
+
+        if (attributes.HasFlag(FileAttributes.Directory))
+        {
+            CheckSources(path);
+            continue;
+        }
+
+        var pattern = Path.GetExtension(path) switch
+        {
+            ".cs" => @"#\s*pragma\s+warning\b|SuppressMessage|\bDateTime(?:Offset)?\s*\.\s*(?:UtcNow|Now)\b",
+            ".csproj" => @"(?i)\bNoWarn\b",
+            _ => null,
+        };
+        if (pattern is null)
+        {
+            continue;
+        }
+
+        var source = File.ReadAllText(path);
+        var match = Regex.Match(source, pattern);
+        if (match.Success)
+        {
+            var line = source.AsSpan(0, match.Index).Count('\n') + 1;
+            throw new InvalidDataException($"{path}:{line} contains {match.Value}.");
+        }
     }
-    catch (Win32Exception notStarted)
+}
+
+static void CheckNotice(string path)
+{
+    if (!File.Exists(path) || File.ReadAllText(path).Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase))
     {
-        Console.Error.WriteLine($"{program} could not be started: {notStarted.Message}");
-        return -1;
+        throw new InvalidDataException($"{Notice} is missing or names the repository instructions.");
     }
 }

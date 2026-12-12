@@ -1,23 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!--
-    The machine module's handlers, what keeps this Mac's posture and its watched sets and reads them again,
-    and the method that registers the module.
-    Private to its owner. Only the owner's own projects, composition, and tests may reference it; the
-    build enforces that by where a project is.
-  -->
+  <PropertyGroup>
+    <RootNamespace>SwitchBoard.Machine.Application</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="SwitchBoard.Machine.Tests" />
-    <!-- The adapter's tests ask each real source through the record, so that it is asked as the module asks it. -->
-    <InternalsVisibleTo Include="SwitchBoard.Machine.MacOS.Tests" />
+    <InternalsVisibleTo Include="SwitchBoard.Daemon.Tests" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="WolverineFx" />
-    <ProjectReference Include="../../../platform/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
-    <ProjectReference Include="../../../platform/SwitchBoard.Platform.Contracts/SwitchBoard.Platform.Contracts.csproj" />
-    <ProjectReference Include="../../../platform/SwitchBoard.Platform.Abstractions/SwitchBoard.Platform.Abstractions.csproj" />
-    <ProjectReference Include="../SwitchBoard.Machine.Contracts/SwitchBoard.Machine.Contracts.csproj" />
-    <ProjectReference Include="../SwitchBoard.Machine.Abstractions/SwitchBoard.Machine.Abstractions.csproj" />
-    <ProjectReference Include="../SwitchBoard.Machine.Internal/SwitchBoard.Machine.Internal.csproj" PrivateAssets="compile" />
-    <ProjectReference Include="../SwitchBoard.Machine.Domain/SwitchBoard.Machine.Domain.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="..\..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\..\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\..\..\platform\SwitchBoard.Platform.Abstractions\SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Contracts\SwitchBoard.Machine.Contracts.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Abstractions\SwitchBoard.Machine.Abstractions.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Domain\SwitchBoard.Machine.Domain.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Internal\SwitchBoard.Machine.Internal.csproj" PrivateAssets="compile" />
   </ItemGroup>
 </Project>

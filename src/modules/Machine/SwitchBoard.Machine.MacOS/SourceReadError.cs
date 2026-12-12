@@ -1,4 +1,4 @@
-using SwitchBoard.Kernel.Results;
+using SwitchBoard.Kernel;
 using SwitchBoard.Machine.Contracts.Posture;
 
 namespace SwitchBoard.Machine.MacOS;
@@ -53,7 +53,7 @@ internal enum ReadFault
 /// Something of this Mac's could not be read, and what was met. Its message is written here, names nothing but
 /// what was met, and is what a reading that is not read says as its detail.
 /// </summary>
-internal sealed record SourceReadError(ReadFault Fault, string Message) : UnavailableError(Message)
+internal sealed record SourceReadError(ReadFault Fault, string Message) : Error(ErrorCode.Unavailable, Message)
 {
     /// <summary>The reason a reading gives for this. Whatever is neither missing, refused, nor a failed call was read and not understood.</summary>
     public NotReadReason Why => Fault switch

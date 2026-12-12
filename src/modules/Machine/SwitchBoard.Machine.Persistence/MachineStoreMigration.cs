@@ -1,22 +1,40 @@
-using Microsoft.EntityFrameworkCore;
-using SwitchBoard.Platform.Abstractions.Storage;
+using SwitchBoard.Platform.Abstractions;
 
 namespace SwitchBoard.Machine.Persistence;
 
-/// <summary>The machine module's part of bringing the store up to date. The platform's migrator runs it after its own.</summary>
-internal sealed class MachineStoreMigration(MachineDbContext dbContext) : IStoreMigration
+/// <summary>The daemon keeps one approved baseline, replaced in full on each approval.</summary>
+public sealed class MachineStoreMigration : IStoreMigration
 {
-    public async Task<IReadOnlyList<string>> MigrateAsync(CancellationToken cancellationToken)
-    {
-        var pending = (await dbContext.Database.GetPendingMigrationsAsync(cancellationToken)).ToArray();
+    public string OwnerName => "Machine";
 
-        // Only when there is something to apply. Applying takes a lock in the store, and a program stopped
-        // while it holds one leaves it behind: the less often it is taken, the less often that can happen.
-        if (pending.Length > 0)
-        {
-            await dbContext.Database.MigrateAsync(cancellationToken);
-        }
+    public int TargetVersion => 1;
 
-        return pending;
-    }
+    public IReadOnlyList<string> Statements { get; } =
+    [
+        """
+        CREATE TABLE machine_baseline_meta (
+            id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+            baseline_id TEXT NOT NULL CHECK (octet_length(baseline_id) = 36),
+            updated_at_utc TEXT NOT NULL
+        ) STRICT;
+        """,
+        """
+        CREATE TABLE machine_baseline_sets (
+            id TEXT PRIMARY KEY NOT NULL CHECK (octet_length(id) = 36),
+            watched_set INTEGER NOT NULL UNIQUE CHECK (watched_set BETWEEN 1 AND 8),
+            approved_at_utc TEXT NOT NULL,
+            approved_by TEXT NOT NULL CHECK (octet_length(approved_by) BETWEEN 1 AND 512),
+            approved_on_macos TEXT CHECK (approved_on_macos IS NULL OR octet_length(approved_on_macos) <= 64)
+        ) STRICT;
+        """,
+        """
+        CREATE TABLE machine_baseline_members (
+            id TEXT PRIMARY KEY NOT NULL CHECK (octet_length(id) = 36),
+            set_id TEXT NOT NULL REFERENCES machine_baseline_sets(id) ON DELETE CASCADE CHECK (octet_length(set_id) = 36),
+            member_identity TEXT NOT NULL CHECK (octet_length(member_identity) BETWEEN 1 AND 2048),
+            fingerprint TEXT NOT NULL CHECK (octet_length(fingerprint) = 64),
+            UNIQUE (set_id, member_identity)
+        ) STRICT;
+        """,
+    ];
 }

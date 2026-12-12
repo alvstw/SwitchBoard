@@ -1,13 +1,10 @@
-using CSharpFunctionalExtensions;
-using SwitchBoard.Kernel.Results;
+using SwitchBoard.Kernel;
 using SwitchBoard.Machine.Contracts.Posture;
 
 namespace SwitchBoard.Machine.Domain.Posture;
 
 /// <summary>
-/// The version something on this Mac says it has, kept as it is written: the malware definitions say 5300, and
-/// another thing may say 1.2.3. It is text read from a file, so it is held to what a version is made of before
-/// anything shows it.
+/// Bounded data or definition version read from macOS (such as XProtect version).
 /// </summary>
 public sealed record DataVersion
 {
@@ -15,16 +12,21 @@ public sealed record DataVersion
 
     public string Value { get; }
 
-    public static Result<DataVersion, Error> Create(string? value)
+    public static Result<DataVersion> Create(string? value)
     {
-        if (string.IsNullOrEmpty(value) || value.Length > PostureConsts.MaxVersionLength)
+        if (string.IsNullOrEmpty(value) || value.Length > PostureLimits.MaxVersionLength)
         {
-            return new InvalidValueError($"A version must be between 1 and {PostureConsts.MaxVersionLength} characters.");
+            return new InvalidValueError(
+                $"A version must be between 1 and {PostureLimits.MaxVersionLength} characters.",
+                nameof(value));
         }
 
-        if (!char.IsAsciiLetterOrDigit(value[0]) || !value.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_' or '+'))
+        if (!char.IsAsciiLetterOrDigit(value[0])
+            || !value.All(static character => char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_' or '+'))
         {
-            return new InvalidValueError("A version begins with a letter or a digit and is made of letters, digits, points, hyphens, underscores, and plus signs.");
+            return new InvalidValueError(
+                "A version begins with a letter or a digit and is made of letters, digits, points, hyphens, underscores, and plus signs.",
+                nameof(value));
         }
 
         return new DataVersion(value);

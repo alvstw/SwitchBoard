@@ -1,19 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!--
-    The machine module's own tables, in the one database: the baseline the owner approved. The platform decides
-    where the database is and brings every owner's tables up to date; what this module stores, and how, is
-    known only here.
-  -->
+  <PropertyGroup>
+    <RootNamespace>SwitchBoard.Machine.Persistence</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
-      <PrivateAssets>all</PrivateAssets>
-      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-    </PackageReference>
-    <ProjectReference Include="../../../platform/SwitchBoard.Kernel/SwitchBoard.Kernel.csproj" />
-    <ProjectReference Include="../../../platform/SwitchBoard.Platform.Abstractions/SwitchBoard.Platform.Abstractions.csproj" />
-    <ProjectReference Include="../SwitchBoard.Machine.Contracts/SwitchBoard.Machine.Contracts.csproj" />
-    <ProjectReference Include="../SwitchBoard.Machine.Internal/SwitchBoard.Machine.Internal.csproj" PrivateAssets="compile" />
-    <ProjectReference Include="../SwitchBoard.Machine.Domain/SwitchBoard.Machine.Domain.csproj" PrivateAssets="compile" />
+    <InternalsVisibleTo Include="SwitchBoard.Persistence.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\..\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\..\..\platform\SwitchBoard.Platform.Abstractions\SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Contracts\SwitchBoard.Machine.Contracts.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Domain\SwitchBoard.Machine.Domain.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Internal\SwitchBoard.Machine.Internal.csproj" PrivateAssets="compile" />
   </ItemGroup>
 </Project>

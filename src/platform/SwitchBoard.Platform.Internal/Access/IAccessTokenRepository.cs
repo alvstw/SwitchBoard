@@ -1,28 +1,19 @@
-using CSharpFunctionalExtensions;
-using SwitchBoard.Kernel.Results;
+using SwitchBoard.Kernel;
 using SwitchBoard.Platform.Domain.Access;
 
 namespace SwitchBoard.Platform.Internal.Access;
 
 public interface IAccessTokenRepository
 {
-    Task<Maybe<AccessToken>> FindAsync(AccessTokenId id, CancellationToken cancellationToken);
+    ValueTask<Result<AccessToken?>> FindByHashAsync(AccessTokenHash tokenHash, CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<AccessToken>> GetListAsync(CancellationToken cancellationToken);
+    ValueTask<Result<AccessToken?>> FindByIdAsync(AccessTokenId id, CancellationToken cancellationToken = default);
 
-    Task AddAsync(AccessToken token, CancellationToken cancellationToken);
+    ValueTask<Result<IReadOnlyList<AccessToken>>> ListAsync(CancellationToken cancellationToken = default);
 
-    Task UpdateAsync(AccessToken token, CancellationToken cancellationToken);
+    ValueTask<Result<int>> CountActiveAsync(DateTimeOffset atUtc, CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// Removes the tokens that <paramref name="retention"/> says go as of <paramref name="now"/>: reads the
-    /// tokens, has the retention decide for each, and removes those in one statement. Answers how many were
-    /// removed, which is none when no token has been dead that long; then nothing is written at all. It fails
-    /// with a value, and not by throwing, when the store does not do what it is asked.
-    /// </summary>
-    /// <remarks>
-    /// The caller can go away until what goes has been decided. After that the step is finished whatever the
-    /// caller does.
-    /// </remarks>
-    Task<Result<int, Error>> RemoveDeadAsync(DeadTokenRetention retention, DateTimeOffset now, CancellationToken cancellationToken);
+    ValueTask<UnitResult> SaveAsync(AccessToken token, CancellationToken cancellationToken = default);
+
+    ValueTask<Result<int>> TrimExpiredAndRevokedAsync(DateTimeOffset cutoffUtc, CancellationToken cancellationToken = default);
 }

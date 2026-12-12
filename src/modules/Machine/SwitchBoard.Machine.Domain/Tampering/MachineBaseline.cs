@@ -1,71 +1,202 @@
-using CSharpFunctionalExtensions;
-using SwitchBoard.Kernel.Domain;
-using SwitchBoard.Kernel.Results;
+using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
+using System.Security.Cryptography;
+using System.Text;
+using SwitchBoard.Kernel;
 using SwitchBoard.Machine.Contracts.Tampering;
 using SwitchBoard.Machine.Domain.Posture;
 
 namespace SwitchBoard.Machine.Domain.Tampering;
 
 /// <summary>
-/// What the owner approved of this Mac's watched sets: for each set, its members as they were, when, by whom, and
-/// on which macOS. It is the one place an approval is kept. Approving is the one way it changes, and nothing
-/// approves but a person: until one does, every set it is held against is not approved.
+/// Approved baseline aggregate root covering the 8 watched macOS persistence and trust sets,
+/// with untrusted stored-row validation, seen-digest approval, and deterministic root-anchor digest computation.
 /// </summary>
-public sealed class MachineBaseline : AggregateRoot<MachineBaselineId>
+public sealed class MachineBaseline
 {
     private readonly Dictionary<WatchedSet, ApprovedSet> _sets;
 
-    private MachineBaseline(Dictionary<WatchedSet, ApprovedSet> sets, int notUnderstood)
-        : base(MachineBaselineId.TheOnly)
+    private MachineBaseline(MachineBaselineId id, Dictionary<WatchedSet, ApprovedSet> sets, int notUnderstood)
     {
+        Id = id;
         _sets = sets;
         NotUnderstood = notUnderstood;
     }
 
-    /// <summary>What is approved, one entry for each set that ever was, in the order a person reads them.</summary>
-    public IReadOnlyList<ApprovedSet> Sets => [.. _sets.Values.OrderBy(set => set.Set)];
+    public MachineBaselineId Id { get; }
 
-    /// <summary>When a set was last approved, or null when none ever was.</summary>
-    public DateTimeOffset? ApprovedAt => _sets.Count > 0 ? _sets.Values.Max(set => set.At) : null;
+    public IReadOnlyList<ApprovedSet> Sets => [.. _sets.Values.OrderBy(static set => set.Set)];
 
-    /// <summary>
-    /// How many of the rows the store held were not understood, and were not taken as approved. Nonzero means
-    /// that the store was written around its own checks.
-    /// </summary>
+    public DateTimeOffset? ApprovedAt => _sets.Count > 0 ? _sets.Values.Max(static set => set.At) : null;
+
     public int NotUnderstood { get; }
 
-    /// <summary>The baseline where nothing was ever approved.</summary>
-    public static MachineBaseline NeverApproved() => new([], notUnderstood: 0);
+    public static MachineBaseline NeverApproved() => new(default, [], notUnderstood: 0);
 
-    // SECURITY INVARIANT: what is stored is input, not truth. The store is a file, and whoever can write it can put
-    // anything in a row. Nothing in it is taken as approved unless all of it is understood, and what is not
-    // understood is dropped and never guessed at: a set that is not, is not approved, and its members with it; a
-    // member that is not, and every member that shares an identity with another, is not approved. What is
-    // dropped then shows as not approved, or as added, and never as what was approved.
-    /// <summary>
-    /// The baseline as the store holds it, believed in nothing: a set or a member is taken only where every value
-    /// of it is one, and is left out otherwise. Two rows for one set leave the set out, and a member belongs to the
-    /// approval its row names, or to nothing.
-    /// </summary>
-    public static MachineBaseline Stored(IReadOnlyCollection<StoredSet> sets, IReadOnlyCollection<StoredMember> members)
+    public static Result<(MachineBaseline Baseline, MachineBaselineApprovedEvent Event)> Approve(
+        Inventory inventory,
+        Fingerprint seenDigest,
+        string approvedBy,
+        TimeProvider clock) =>
+        Approve(inventory, seenDigest, approvedBy, clock, previous: null);
+
+    public static Result<(MachineBaseline Baseline, MachineBaselineApprovedEvent Event)> Approve(
+        Inventory inventory,
+        Fingerprint seenDigest,
+        string approvedBy,
+        TimeProvider clock,
+        MachineBaseline? previous)
+    {
+        ArgumentNullException.ThrowIfNull(inventory);
+        ArgumentNullException.ThrowIfNull(seenDigest);
+        ArgumentNullException.ThrowIfNull(clock);
+
+        var approverResult = Approver.Create(approvedBy);
+        if (approverResult.IsFailure)
+        {
+            return approverResult.Error;
+        }
+
+        // SECURITY INVARIANT: PRES-MACHINE-READERS
+        // Seen-digest approval prevents approving unseen drift occurring between display and confirmation.
+        if (!string.Equals(seenDigest.Value, inventory.Digest.Value, StringComparison.Ordinal))
+        {
+            return new InventoryNotAsSeenError();
+        }
+
+        var read = inventory.Readings.Where(static reading => reading.IsRead).ToList();
+        if (read.Count == 0)
+        {
+            return new NothingReadToApproveError();
+        }
+
+        var approver = approverResult.Value;
+        var instant = ToTheMillisecond(clock.GetUtcNow());
+        var baselineId = MachineBaselineId.New(clock);
+        var nextSets = previous is not null
+            ? new Dictionary<WatchedSet, ApprovedSet>(previous._sets)
+            : new Dictionary<WatchedSet, ApprovedSet>(read.Count);
+
+        foreach (var reading in read)
+        {
+            var set = new ApprovedSet(
+                ApprovedSetId.New(instant),
+                reading.Set,
+                instant,
+                approver,
+                inventory.RunningOn,
+                [.. reading.Members.Select(member => new ApprovedMember(ApprovedMemberId.New(instant), member))]);
+            nextSets[reading.Set] = set;
+        }
+
+        var baseline = new MachineBaseline(baselineId, nextSets, notUnderstood: 0);
+        var anchorDigest = baseline.ComputeAnchorDigest();
+        var approvedEvent = new MachineBaselineApprovedEvent(baselineId, anchorDigest, approver.Value, instant);
+        return (baseline, approvedEvent);
+    }
+
+    public static Result<MachineBaseline> Rehydrate(
+        MachineBaselineId id,
+        IReadOnlyCollection<ApprovedSet> sets,
+        int notUnderstood = 0)
+    {
+        ArgumentNullException.ThrowIfNull(sets);
+
+        if (id.Value == Guid.Empty)
+        {
+            return new InvalidBaselineError("Baseline identity must not be empty.", nameof(id));
+        }
+
+        if (notUnderstood < 0)
+        {
+            return new InvalidBaselineError("NotUnderstood count must not be negative.", nameof(notUnderstood));
+        }
+
+        var map = new Dictionary<WatchedSet, ApprovedSet>(sets.Count);
+        foreach (var set in sets)
+        {
+            if (set is null)
+            {
+                return new InvalidBaselineError("Approved set entry must not be null.", nameof(sets));
+            }
+
+            if (!Enum.IsDefined(set.Set))
+            {
+                return new InvalidBaselineError($"Unknown watched set '{set.Set}'.", nameof(sets));
+            }
+
+            if (set.Id.Value == Guid.Empty)
+            {
+                return new InvalidBaselineError($"Approved set '{set.Set}' has an empty identity.", nameof(sets));
+            }
+
+            if (set.Members.Count > TamperingLimits.MostMembers)
+            {
+                return new InvalidBaselineError(
+                    $"Approved set '{set.Set}' exceeds {TamperingLimits.MostMembers} members.",
+                    nameof(sets));
+            }
+
+            var seenMembers = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var member in set.Members)
+            {
+                if (member is null || member.Id.Value == Guid.Empty)
+                {
+                    return new InvalidBaselineError(
+                        $"Approved set '{set.Set}' contains a member with an empty identity.",
+                        nameof(sets));
+                }
+
+                if (!seenMembers.Add(member.Member.Identity.Value))
+                {
+                    return new InvalidBaselineError(
+                        $"Approved set '{set.Set}' contains duplicate member identities.",
+                        nameof(sets));
+                }
+            }
+
+            if (!map.TryAdd(set.Set, set))
+            {
+                return new InvalidBaselineError($"Duplicate approved set entry for '{set.Set}'.", nameof(sets));
+            }
+        }
+
+        return new MachineBaseline(id, map, notUnderstood);
+    }
+
+    // SECURITY INVARIANT: PRES-MACHINE-READERS
+    // Stored rows are treated as untrusted input. Anything malformed, duplicated, or orphaned
+    // is dropped and counted in NotUnderstood rather than guessed at.
+    public static MachineBaseline Stored(
+        IReadOnlyCollection<StoredSet> sets,
+        IReadOnlyCollection<StoredMember> members) =>
+        Stored(default, sets, members);
+
+    // SECURITY INVARIANT: PRES-MACHINE-READERS
+    // Stored rows are treated as untrusted input. Anything malformed, duplicated, or orphaned
+    // is dropped and counted in NotUnderstood rather than guessed at.
+    public static MachineBaseline Stored(
+        MachineBaselineId id,
+        IReadOnlyCollection<StoredSet> sets,
+        IReadOnlyCollection<StoredMember> members)
     {
         ArgumentNullException.ThrowIfNull(sets);
         ArgumentNullException.ThrowIfNull(members);
 
-        var notUnderstood = members.Count(member => member.SetId is null);
+        var notUnderstood = members.Count(static member => member.SetId is null);
         var kept = new Dictionary<WatchedSet, ApprovedSet>();
         var membersOf = members
-            .Where(member => member.SetId is not null)
-            .GroupBy(member => member.SetId!, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
+            .Where(static member => member.SetId is not null)
+            .GroupBy(static member => member.SetId!, StringComparer.Ordinal)
+            .ToDictionary(static group => group.Key, static group => group.ToList(), StringComparer.Ordinal);
 
-        foreach (var rows in sets.GroupBy(set => set.Set))
+        foreach (var rows in sets.GroupBy(static set => set.Set))
         {
             var alone = rows.Count() == 1;
             foreach (var row in rows)
             {
-                var held = row.Id is { } id && membersOf.Remove(id, out var theirs) ? theirs : [];
-                if (alone && SetOf(row, held).TryGetValue(out var approved))
+                var held = row.Id is { } rowId && membersOf.Remove(rowId, out var theirs) ? theirs : [];
+                if (alone && TryParseApprovedSet(row, held, out var approved))
                 {
                     kept.Add(approved.Set, approved);
                     notUnderstood += held.Count - approved.Members.Count;
@@ -77,105 +208,88 @@ public sealed class MachineBaseline : AggregateRoot<MachineBaselineId>
             }
         }
 
-        // Members of an approval that has no row of its own were approved of nothing.
-        notUnderstood += membersOf.Values.Sum(orphans => orphans.Count);
-        return new MachineBaseline(kept, notUnderstood);
+        notUnderstood += membersOf.Values.Sum(static orphans => orphans.Count);
+        return new MachineBaseline(id, kept, notUnderstood);
     }
 
-    /// <summary>
-    /// Takes what is on this Mac now as approved, set by set. Every set that was read is approved as it was read,
-    /// replacing what was approved of it before; a set that could not be read keeps what was approved of it, or
-    /// stays not approved. It names the digest of the inventory whoever approves was shown, and is refused when
-    /// that is not the inventory it is approving.
-    /// </summary>
-    public Result<BaselineApproval, Error> Approve(Inventory now, string? digest, Approver by, DateTimeOffset at)
-    {
-        ArgumentNullException.ThrowIfNull(now);
-        ArgumentNullException.ThrowIfNull(by);
-
-        if (!Fingerprint.IsDigest(digest))
-        {
-            return new InvalidValueError(
-                $"The digest is the one the watched sets were answered with: {TamperingConsts.DigestLength} characters of lowercase hexadecimal.");
-        }
-
-        // SECURITY INVARIANT: what is approved is what was looked at. The sets are read again on their own, and
-        // something may arrive between a person looking and a person approving; approving then would approve it
-        // unseen. So an approval names the digest of what it was shown, and is refused unless the inventory it
-        // would take is that one, member for member.
-        if (!string.Equals(digest, now.Digest, StringComparison.Ordinal))
-        {
-            return new InventoryNotAsSeenError();
-        }
-
-        var read = now.Readings.Where(reading => reading.IsRead).ToList();
-        if (read.Count == 0)
-        {
-            return new NothingReadToApproveError();
-        }
-
-        var previousAt = ApprovedAt;
-        var instant = ToTheMillisecond(at);
-        var approved = new List<ApprovedSet>(read.Count);
-        foreach (var reading in read)
-        {
-            var set = new ApprovedSet(
-                ApprovedSetId.New(instant),
-                reading.Set,
-                instant,
-                by,
-                now.RunningOn,
-                [.. reading.Members.Select(member => new ApprovedMember(ApprovedMemberId.New(instant), member))]);
-            _sets[reading.Set] = set;
-            approved.Add(set);
-        }
-
-        return new BaselineApproval(
-            previousAt,
-            approved,
-            [.. now.Readings.Where(reading => !reading.IsRead).Select(reading => reading.Set)]);
-    }
-
-    /// <summary>Holds every set of the inventory against what was approved of it, in the inventory's order.</summary>
     public IReadOnlyList<SetComparison> Compare(Inventory now)
     {
         ArgumentNullException.ThrowIfNull(now);
 
-        return [.. now.Readings.Select(reading => Compare(reading, now.RunningOn))];
+        return [.. now.Readings.Select(reading => CompareSet(reading, now.RunningOn))];
     }
 
-    private SetComparison Compare(SetReading reading, Maybe<MacOSVersion> runningOn)
+    // SECURITY INVARIANT: INV-ROOT-ANCHORS
+    // Computes deterministic SHA-256 digest of the approved baseline pinned in SwitchBoard.Root
+    // so a compromised daemon rewriting the baseline store cannot forge a matching root anchor.
+    public Fingerprint ComputeAnchorDigest()
     {
-        var approval = _sets.TryGetValue(reading.Set, out var set) ? Maybe.From(set) : Maybe<ApprovedSet>.None;
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var orderedSets = Sets;
+        WriteInt32(digest, orderedSets.Count);
 
-        // SECURITY INVARIANT: a set that could not be read is not as approved. Nothing is said of it against the
-        // baseline, so that a source that is refused, gone, or slow never stands for a set nobody touched.
+        Span<byte> guidBytes = stackalloc byte[16];
+        foreach (var set in orderedSets)
+        {
+            WriteInt32(digest, (int)set.Set);
+            set.Id.Value.TryWriteBytes(guidBytes, bigEndian: true, out _);
+            digest.AppendData(guidBytes);
+            WriteInt64(digest, set.At.UtcTicks);
+            WriteLengthPrefixedUtf8(digest, set.By.Value);
+            WriteLengthPrefixedUtf8(digest, set.On?.ToString() ?? string.Empty);
+
+            WriteInt32(digest, set.Members.Count);
+            foreach (var member in set.Members)
+            {
+                member.Id.Value.TryWriteBytes(guidBytes, bigEndian: true, out _);
+                digest.AppendData(guidBytes);
+                WriteLengthPrefixedUtf8(digest, member.Member.Identity.Value);
+                digest.AppendData(Convert.FromHexString(member.Member.Fingerprint.Value));
+            }
+        }
+
+        return Fingerprint.Create(Convert.ToHexStringLower(digest.GetHashAndReset())).Value;
+    }
+
+    private SetComparison CompareSet(SetReading reading, MacOSVersion? runningOn)
+    {
+        var approval = _sets.GetValueOrDefault(reading.Set);
+
+        // SECURITY INVARIANT: PRES-MACHINE-READERS
+        // An unread set never stands as approved.
         if (!reading.IsRead)
         {
-            return new SetComparison(reading, SetState.NotRead, approval, [], withNewMacOS: false);
+            return new SetComparison(reading, SetState.NotRead, approval, [], WithNewMacOS: false);
         }
 
-        if (!approval.TryGetValue(out var approved))
+        if (approval is null)
         {
-            return new SetComparison(reading, SetState.NotApproved, approval, [], withNewMacOS: false);
+            return new SetComparison(reading, SetState.NotApproved, null, [], WithNewMacOS: false);
         }
 
-        var changes = Differences(approved.Members, reading.Members);
+        var changes = Differences(approval.Members, reading.Members);
         if (changes.Count == 0)
         {
-            // SECURITY INVARIANT: a set stands as approved only as read on a version of macOS its source was
-            // verified on. Elsewhere it is shown as it is, and is never counted as approved. A change is shown
-            // wherever it is seen.
-            return new SetComparison(reading, reading.Verified ? SetState.AsApproved : SetState.Unverified, approval, [], withNewMacOS: false);
+            // SECURITY INVARIANT: PRES-MACHINE-READERS
+            // Unverified readings never stand AsApproved.
+            return new SetComparison(
+                reading,
+                reading.Verified ? SetState.AsApproved : SetState.Unverified,
+                approval,
+                [],
+                WithNewMacOS: false);
         }
 
-        var withNewMacOS = approved.On.TryGetValue(out var then) && runningOn.TryGetValue(out var running) && then != running;
+        var withNewMacOS = approval.On is { } then && runningOn is not null && then != runningOn;
         return new SetComparison(reading, SetState.Changed, approval, changes, withNewMacOS);
     }
 
-    private static List<MemberChange> Differences(IReadOnlyList<ApprovedMember> approved, IReadOnlyList<Member> now)
+    private static List<MemberChange> Differences(IReadOnlyList<ApprovedMember> approved, IReadOnlyList<WatchedMember> now)
     {
-        var was = approved.ToDictionary(member => member.Member.Identity.Value, member => member.Member.Fingerprint, StringComparer.Ordinal);
+        var was = approved.ToDictionary(
+            static member => member.Member.Identity.Value,
+            static member => member.Member.Fingerprint,
+            StringComparer.Ordinal);
         var changes = new List<MemberChange>();
 
         foreach (var member in now)
@@ -192,61 +306,91 @@ public sealed class MachineBaseline : AggregateRoot<MachineBaselineId>
 
         changes.AddRange(approved
             .Where(member => was.ContainsKey(member.Member.Identity.Value))
-            .Select(member => new MemberChange(MemberChangeKind.Removed, member.Member.Identity, member.Member.Fingerprint, Now: null)));
+            .Select(static member => new MemberChange(
+                MemberChangeKind.Removed,
+                member.Member.Identity,
+                member.Member.Fingerprint,
+                Now: null)));
 
-        return [.. changes.OrderBy(change => change.Identity)];
+        return [.. changes.OrderBy(static change => change.Identity)];
     }
 
-    private static Maybe<ApprovedSet> SetOf(StoredSet stored, List<StoredMember> held)
+    private static bool TryParseApprovedSet(StoredSet stored, List<StoredMember> held, [NotNullWhen(true)] out ApprovedSet? approved)
     {
+        approved = null;
+
         if (!Guid.TryParseExact(stored.Id, "D", out var id)
+            || !ApprovedSetId.Create(id).TryGetValue(out var setId)
             || stored.Set is not { } number
             || number is < int.MinValue or > int.MaxValue
-            || !Enum.IsDefined((WatchedSet)number)
+            || !Enum.IsDefined((WatchedSet)(int)number)
             || stored.At is not { } at
             || !Approver.Create(stored.By).TryGetValue(out var by)
-            || held.Count > TamperingConsts.MostMembers)
+            || held.Count > TamperingLimits.MostMembers)
         {
-            return Maybe<ApprovedSet>.None;
+            return false;
         }
 
-        // A version that is not one was not told, and a change is then never said to have come with an update.
-        var on = stored.On is not null && MacOSVersion.Create(stored.On).TryGetValue(out var version) ? Maybe.From(version) : Maybe<MacOSVersion>.None;
+        var on = stored.On is not null && MacOSVersion.Create(stored.On).TryGetValue(out var version)
+            ? version
+            : null;
 
         var understood = new List<ApprovedMember>(held.Count);
         foreach (var row in held)
         {
-            if (MemberOf(row).TryGetValue(out var member))
+            if (TryParseApprovedMember(row, out var member))
             {
                 understood.Add(member);
             }
         }
 
         var once = understood
-            .GroupBy(member => member.Member.Identity.Value, StringComparer.Ordinal)
-            .Where(group => group.Count() == 1)
-            .Select(group => group.Single())
-            .OrderBy(member => member.Member.Identity)
+            .GroupBy(static member => member.Member.Identity.Value, StringComparer.Ordinal)
+            .Where(static group => group.Count() == 1)
+            .Select(static group => group.Single())
+            .OrderBy(static member => member.Member.Identity)
             .ToList();
 
-        return new ApprovedSet(new ApprovedSetId(id), (WatchedSet)number, at, by, on, once);
+        approved = new ApprovedSet(setId, (WatchedSet)(int)number, at, by, on, once);
+        return true;
     }
 
-    private static Maybe<ApprovedMember> MemberOf(StoredMember row) =>
-        Guid.TryParseExact(row.Id, "D", out var id)
-        && MemberIdentity.Create(row.Identity).TryGetValue(out var identity)
-        && Fingerprint.Create(row.Fingerprint).TryGetValue(out var fingerprint)
-            ? new ApprovedMember(new ApprovedMemberId(id), new Member(identity, fingerprint))
-            : Maybe<ApprovedMember>.None;
+    private static bool TryParseApprovedMember(StoredMember row, [NotNullWhen(true)] out ApprovedMember? approvedMember)
+    {
+        approvedMember = null;
+        if (!Guid.TryParseExact(row.Id, "D", out var id)
+            || !ApprovedMemberId.Create(id).TryGetValue(out var memberId)
+            || !MemberIdentity.Create(row.Identity).TryGetValue(out var identity)
+            || !Fingerprint.Create(row.Fingerprint).TryGetValue(out var fingerprint))
+        {
+            return false;
+        }
 
-    // When a set was approved is kept to the millisecond and no finer, which is what a store keeps: whoever
-    // approves is then answered with exactly what the next reading says.
+        approvedMember = new ApprovedMember(memberId, new WatchedMember(identity, fingerprint));
+        return true;
+    }
+
     private static DateTimeOffset ToTheMillisecond(DateTimeOffset at) =>
         new(at.UtcTicks - (at.UtcTicks % TimeSpan.TicksPerMillisecond), TimeSpan.Zero);
-}
 
-/// <summary>
-/// What an approval came to: when a set was approved before it, or null when none ever was; the sets it approved,
-/// as they now are; and the sets it could not, which keep what was approved of them before.
-/// </summary>
-public sealed record BaselineApproval(DateTimeOffset? PreviousAt, IReadOnlyList<ApprovedSet> Approved, IReadOnlyList<WatchedSet> NotRead);
+    private static void WriteInt32(IncrementalHash digest, int value)
+    {
+        Span<byte> buffer = stackalloc byte[sizeof(int)];
+        BinaryPrimitives.WriteInt32BigEndian(buffer, value);
+        digest.AppendData(buffer);
+    }
+
+    private static void WriteInt64(IncrementalHash digest, long value)
+    {
+        Span<byte> buffer = stackalloc byte[sizeof(long)];
+        BinaryPrimitives.WriteInt64BigEndian(buffer, value);
+        digest.AppendData(buffer);
+    }
+
+    private static void WriteLengthPrefixedUtf8(IncrementalHash digest, string value)
+    {
+        var bytes = Encoding.UTF8.GetBytes(value);
+        WriteInt32(digest, bytes.Length);
+        digest.AppendData(bytes);
+    }
+}

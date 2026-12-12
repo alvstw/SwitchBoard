@@ -1,6 +1,15 @@
+using SwitchBoard.Kernel;
+using SwitchBoard.Network.Domain.Configuration;
+
 namespace SwitchBoard.Network.Domain.Routing;
 
-// Domain events of the Routing context: facts, past tense, immutable, carrying plain values.
-
-/// <summary>A proxy group now sends its traffic through a different member.</summary>
-public sealed record ProxySelected(string Group, string? Previous, string Current, DateTimeOffset OccurredAt);
+/// <summary>
+/// Past-tense domain event emitted when a proxy group selects a new active candidate.
+/// </summary>
+public sealed record ProxySelectedEvent(
+    ProxyGroupId GroupId,
+    GroupName Group,
+    ProxyName PreviousProxy,
+    ProxyName SelectedProxy,
+    DateTimeOffset OccurredAtUtc)
+    : DomainEvent(OccurredAtUtc);

@@ -148,7 +148,7 @@ internal static partial class MacSystem
         var end = start + length;
         for (var at = (byte**)list; members.Count < MostMembersTaken; at++)
         {
-            if ((byte*)at < start || (byte*)(at + 1) > end)
+            if ((byte*)at < start || (byte*)at >= end || end - (byte*)at < sizeof(nint))
             {
                 members.Add(string.Empty);
                 break;

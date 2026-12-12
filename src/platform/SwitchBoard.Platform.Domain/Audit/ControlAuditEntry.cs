@@ -1,105 +1,242 @@
-using SwitchBoard.Kernel.Domain;
+using System.Security.Cryptography;
+using System.Text;
+using SwitchBoard.Kernel;
 using SwitchBoard.Platform.Contracts.Audit;
-using SwitchBoard.Platform.Domain.Access;
 
 namespace SwitchBoard.Platform.Domain.Audit;
 
 /// <summary>
-/// An immutable record that an actor attempted a control action and how it ended. An entry is appended and
-/// never changed. The trail drops only its oldest entries, by its <see cref="AuditRetention"/>, and says how
-/// many it has dropped. Where it is kept, every entry carries an <see cref="AuditLink"/> to the one before it,
-/// so that one which was changed, removed, or moved shows.
+/// UUIDv7 identity of a <see cref="ControlAuditEntry"/> aggregate.
 /// </summary>
-public sealed class ControlAuditEntry : AggregateRoot<ControlAuditEntryId>
+public readonly record struct ControlAuditEntryId
 {
-    /// <summary>Recorded when an action that did not succeed arrives without an explanation.</summary>
-    public const string UnexplainedReason = "No reason was recorded.";
+    public Guid Value { get; }
 
-    private ControlAuditEntry()
+    private ControlAuditEntryId(Guid value) => Value = value;
+
+    public static ControlAuditEntryId New(TimeProvider clock) => new(EntityId.NewGuidV7(clock));
+
+    public static Result<ControlAuditEntryId> Create(Guid value) =>
+        value == Guid.Empty
+            ? new InvalidValueError("ControlAuditEntryId must not be empty.", nameof(value))
+            : new ControlAuditEntryId(value);
+
+    public override string ToString() => Value.ToString("D");
+}
+
+/// <summary>
+/// 64-character lowercase hexadecimal SHA-256 chain digest.
+/// </summary>
+public sealed record AuditDigest
+{
+    public static readonly AuditDigest Genesis = new(AuditLimits.GenesisPreviousDigestHex);
+
+    public string Value { get; }
+
+    private AuditDigest(string value) => Value = value;
+
+    public static Result<AuditDigest> Create(string? raw)
     {
+        if (string.IsNullOrWhiteSpace(raw) || raw.Length != AuditLimits.DigestHexLength)
+        {
+            return new InvalidValueError("Audit digest must be 64 lowercase hex characters.", nameof(raw));
+        }
+
+        foreach (var ch in raw)
+        {
+            if (ch is not ((>= '0' and <= '9') or (>= 'a' and <= 'f')))
+            {
+                return new InvalidValueError("Audit digest must be lowercase hexadecimal.", nameof(raw));
+            }
+        }
+
+        return new AuditDigest(raw);
     }
+
+    public override string ToString() => Value;
+}
+
+/// <summary>
+/// Immutable chained audit aggregate entry verified against a monotonic Root anchor.
+/// </summary>
+// SECURITY INVARIANT: PRES-AUDIT-CHAIN
+// Every audit entry binds sequence, UTC timestamp, actor, action, target, outcome, and previous digest via SHA-256.
+public sealed class ControlAuditEntry
+{
+    public ControlAuditEntryId Id { get; }
+
+    public long Sequence { get; }
+
+    public DateTimeOffset OccurredAtUtc { get; }
+
+    public string Actor { get; }
+
+    public ControlActionKind ActionKind { get; }
+
+    public string Target { get; }
+
+    public bool Succeeded { get; }
+
+    public string? Detail { get; }
+
+    public AuditDigest PreviousDigest { get; }
+
+    public AuditDigest EntryDigest { get; }
 
     private ControlAuditEntry(
         ControlAuditEntryId id,
-        DateTimeOffset occurredAt,
-        Actor actor,
-        ControlAction action,
-        ControlOutcome outcome,
-        string? reason)
-        : base(id)
+        long sequence,
+        DateTimeOffset occurredAtUtc,
+        string actor,
+        ControlActionKind actionKind,
+        string target,
+        bool succeeded,
+        string? detail,
+        AuditDigest previousDigest,
+        AuditDigest entryDigest)
     {
-        OccurredAt = occurredAt;
-        ActorKind = actor.Kind;
-        ActorTokenId = actor.TokenId;
-        ActorName = actor.Name;
-        Action = action.Kind;
-        Target = action.Target;
-        PreviousValue = action.PreviousValue;
-        RequestedValue = action.RequestedValue;
-        Outcome = outcome;
-        Reason = reason;
+        Id = id;
+        Sequence = sequence;
+        OccurredAtUtc = occurredAtUtc;
+        Actor = actor;
+        ActionKind = actionKind;
+        Target = target;
+        Succeeded = succeeded;
+        Detail = detail;
+        PreviousDigest = previousDigest;
+        EntryDigest = entryDigest;
     }
 
-    public DateTimeOffset OccurredAt { get; private set; }
-
-    public ActorKind ActorKind { get; private set; }
-
-    public AccessTokenId? ActorTokenId { get; private set; }
-
-    public string ActorName { get; private set; } = string.Empty;
-
-    public ControlActionKind Action { get; private set; }
-
-    public string Target { get; private set; } = string.Empty;
-
-    public string? PreviousValue { get; private set; }
-
-    public string? RequestedValue { get; private set; }
-
-    public ControlOutcome Outcome { get; private set; }
-
-    public string? Reason { get; private set; }
-
-    /// <summary>
-    /// What of this entry its link in the trail is made over: every field a person can read of it. A field that
-    /// is added to an entry is added here, and to the encoding in <see cref="AuditLink.Then"/>, which entries
-    /// that already exist are never encoded by.
-    /// </summary>
-    public AuditEntryContent Content => new(
-        Id.Value,
-        OccurredAt.ToUnixTimeMilliseconds(),
-        (long)ActorKind,
-        ActorTokenId?.Value,
-        ActorName,
-        (long)Action,
-        Target,
-        PreviousValue,
-        RequestedValue,
-        (long)Outcome,
-        Reason);
-
-    /// <summary>
-    /// Records an attempt. Recording never refuses: an audit trail that could reject an entry would have a gap
-    /// exactly where something went wrong. A successful action carries no reason; any other always carries one.
-    /// </summary>
-    public static ControlAuditEntry Record(
-        ControlAuditEntryId id,
-        DateTimeOffset occurredAt,
-        Actor actor,
-        ControlAction action,
-        ControlOutcome outcome,
-        string? reason)
+    public static Result<ControlAuditEntry> Record(
+        long sequence,
+        string actor,
+        ControlActionKind actionKind,
+        string target,
+        bool succeeded,
+        AuditDigest previousDigest,
+        TimeProvider clock,
+        string? detail = null)
     {
-        ArgumentNullException.ThrowIfNull(actor);
-        ArgumentNullException.ThrowIfNull(action);
+        ArgumentNullException.ThrowIfNull(previousDigest);
+        ArgumentNullException.ThrowIfNull(clock);
 
-        string? recordedReason = null;
-        if (outcome != ControlOutcome.Succeeded)
+        if (sequence < 1)
         {
-            var bounded = ControlAction.Bound(reason, ControlAuditConsts.MaxReasonLength);
-            recordedReason = string.IsNullOrWhiteSpace(bounded) ? UnexplainedReason : bounded;
+            return new InvalidValueError("Audit sequence must be >= 1.", nameof(sequence));
         }
 
-        return new ControlAuditEntry(id, occurredAt, actor, action, outcome, recordedReason);
+        if (string.IsNullOrWhiteSpace(actor) || actor.Length > AuditLimits.MaxActorLength)
+        {
+            return new InvalidValueError($"Audit actor must be 1..{AuditLimits.MaxActorLength} chars.", nameof(actor));
+        }
+
+        if (!Enum.IsDefined(actionKind))
+        {
+            return new InvalidValueError("Unknown control action kind.", nameof(actionKind));
+        }
+
+        if (string.IsNullOrWhiteSpace(target) || target.Length > AuditLimits.MaxTargetLength)
+        {
+            return new InvalidValueError($"Audit target must be 1..{AuditLimits.MaxTargetLength} chars.", nameof(target));
+        }
+
+        if (detail is not null && detail.Length > AuditLimits.MaxDetailLength)
+        {
+            return new InvalidValueError($"Audit detail exceeds {AuditLimits.MaxDetailLength} chars.", nameof(detail));
+        }
+
+        var now = clock.GetUtcNow();
+        var id = ControlAuditEntryId.New(clock);
+        var digest = ComputeDigest(id, sequence, now, actor, actionKind, target, succeeded, detail, previousDigest);
+        return new ControlAuditEntry(id, sequence, now, actor, actionKind, target, succeeded, detail, previousDigest, digest);
+    }
+
+    /// <summary>
+    /// Rehydrates a stored audit row without recomputing <paramref name="entryDigest"/> so
+    /// <see cref="VerifyDigest"/> detects any tampering on persisted rows.
+    /// </summary>
+    public static Result<ControlAuditEntry> Rehydrate(
+        ControlAuditEntryId id,
+        long sequence,
+        DateTimeOffset occurredAtUtc,
+        string actor,
+        ControlActionKind actionKind,
+        string target,
+        bool succeeded,
+        string? detail,
+        AuditDigest previousDigest,
+        AuditDigest entryDigest)
+    {
+        ArgumentNullException.ThrowIfNull(previousDigest);
+        ArgumentNullException.ThrowIfNull(entryDigest);
+
+        if (id.Value == Guid.Empty)
+        {
+            return new InvalidValueError("Audit entry id must not be empty.", nameof(id));
+        }
+
+        if (sequence < 1)
+        {
+            return new InvalidValueError("Audit sequence must be >= 1.", nameof(sequence));
+        }
+
+        if (occurredAtUtc.Offset != TimeSpan.Zero)
+        {
+            return new InvalidValueError("Audit timestamp must be UTC.", nameof(occurredAtUtc));
+        }
+
+        if (string.IsNullOrWhiteSpace(actor) || actor.Length > AuditLimits.MaxActorLength)
+        {
+            return new InvalidValueError($"Audit actor must be 1..{AuditLimits.MaxActorLength} chars.", nameof(actor));
+        }
+
+        if (!Enum.IsDefined(actionKind))
+        {
+            return new InvalidValueError("Unknown control action kind.", nameof(actionKind));
+        }
+
+        if (string.IsNullOrWhiteSpace(target) || target.Length > AuditLimits.MaxTargetLength)
+        {
+            return new InvalidValueError($"Audit target must be 1..{AuditLimits.MaxTargetLength} chars.", nameof(target));
+        }
+
+        if (detail is not null && detail.Length > AuditLimits.MaxDetailLength)
+        {
+            return new InvalidValueError($"Audit detail exceeds {AuditLimits.MaxDetailLength} chars.", nameof(detail));
+        }
+
+        return new ControlAuditEntry(
+            id,
+            sequence,
+            occurredAtUtc,
+            actor,
+            actionKind,
+            target,
+            succeeded,
+            detail,
+            previousDigest,
+            entryDigest);
+    }
+
+    public bool VerifyDigest()
+    {
+        var expected = ComputeDigest(Id, Sequence, OccurredAtUtc, Actor, ActionKind, Target, Succeeded, Detail, PreviousDigest);
+        return string.Equals(expected.Value, EntryDigest.Value, StringComparison.Ordinal);
+    }
+
+    private static AuditDigest ComputeDigest(
+        ControlAuditEntryId id,
+        long sequence,
+        DateTimeOffset occurredAtUtc,
+        string actor,
+        ControlActionKind actionKind,
+        string target,
+        bool succeeded,
+        string? detail,
+        AuditDigest previousDigest)
+    {
+        var canonical = $"{id.Value:D}\n{sequence}\n{occurredAtUtc.ToUnixTimeMilliseconds()}\n{actor}\n{(int)actionKind}\n{target}\n{(succeeded ? '1' : '0')}\n{detail ?? string.Empty}\n{previousDigest.Value}";
+        var hex = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+        return AuditDigest.Create(hex).Value;
     }
 }

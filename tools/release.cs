@@ -195,9 +195,9 @@ var privateNotesFile = Path.Combine(repository, "release", "RELEASE-NOTES-PRIVAT
 // of the file as it is published, before a byte of it is unpacked or written. Changing the engine means
 // changing all of these together, after comparing the hash with the one its publisher gives. There is no
 // hash here for an Intel Mac, so none is fetched for one.
-const string EngineVersion = "v1.19.31";
-const string EngineAddress = "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.31/mihomo-darwin-arm64-v1.19.31.gz";
-const string EngineSha256 = "d131f44b3deb2a8356f7ac75048ad67a10d53243323951c4f3cda7b672922963";
+const string EngineVersion = "v1.19.34";
+const string EngineAddress = "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-darwin-arm64-v1.19.34.gz";
+const string EngineSha256 = "1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c";
 
 // The one release whose tag predates release hashes. It is a released build, never permission to rebuild.
 const string HistoricalRelease = "0.3.0-beta.1";

@@ -1,1035 +1,1266 @@
-// The dashboard's only way to the system: SwitchBoard's own API. It never talks to the engine, and it knows
-// nothing of the engine's protocol. Types mirror the daemon's contracts in the Contracts project of each module.
-
-export type RoutingMode = 'Unknown' | 'Rule' | 'Global' | 'Direct'
-export type ProxyGroupKind = 'Unknown' | 'Selector' | 'Fallback' | 'UrlTest' | 'LoadBalance' | 'Relay'
-export type ControllerTransport = 'Unknown' | 'UnixSocket' | 'LoopbackTcp'
-export type ControllerExposure = 'Unknown' | 'Closed' | 'SecretProtected' | 'Open'
-export type EngineUiState = 'Closed' | 'Open'
-export type ActorKind = 'AccessToken' | 'LocalOperator'
-export type ControlActionKind = 'SelectProxy' | 'IssueAccessToken' | 'RevokeAccessToken' | 'OpenEngineUi' | 'CloseEngineUi' | 'SetRecoveryMode'
-export type ControlOutcome = 'Succeeded' | 'Rejected' | 'Failed'
-export type Permission = 'Observe' | 'Control' | 'Administer'
-export type RecoveryMode = 'Off' | 'Watch'
-export type ProbeKind =
-  | 'GuardEffect'
-  | 'LinkPrimary'
-  | 'DirectEngine'
-  | 'DirectOwn'
-  | 'EngineProcess'
-  | 'EngineController'
-  | 'EngineTunnel'
-  | 'EngineDns'
-  | 'ExitSelected'
-  | 'ExitAny'
-  | 'ClientProxy'
-  | 'ClientTunnel'
-export type SignalReading = 'NotAsked' | 'Unknown' | 'Up' | 'Down' | 'Intercepted'
-export type Diagnosis =
-  | 'Stopped'
-  | 'Unguarded'
-  | 'EngineDown'
-  | 'TunnelDown'
-  | 'Settling'
-  | 'OfflineNoLink'
-  | 'OfflineSignInPage'
-  | 'OfflineNoInternet'
-  | 'ExitDown'
-  | 'ExitsStalled'
-  | 'PathBroken'
-  | 'Online'
-  | 'Unclear'
-export type FollowUp = 'Nothing' | 'Burst' | 'RestoreGuard' | 'SoftResetThenRecovery' | 'Recovery'
-export type ManagedNetworkState = 'NotAsked' | 'Unknown' | 'Stopped' | 'Sealed' | 'Running'
-
-export interface EngineStatus {
-  version: string
-  mode: RoutingMode
-  tunnel: { enabled: boolean; device: string | null; stack: string | null }
-  inbound: { proxyPort: number; allowLan: boolean }
-  controller: { transport: ControllerTransport; exposure: ControllerExposure; isExclusive: boolean }
-  outboundInterface: string | null
-  ipv6Enabled: boolean
-}
-
-export interface ProxyGroup {
-  name: string
-  kind: ProxyGroupKind
-  acceptsManualSelection: boolean
-  selected: string | null
-  members: string[]
-}
-
-export interface ControlAuditEntry {
-  id: string
-  occurredAt: string
-  actor: { kind: ActorKind; tokenId: string | null; name: string }
-  action: ControlActionKind
-  target: string
-  previousValue: string | null
-  requestedValue: string | null
-  outcome: ControlOutcome
-  reason: string | null
-}
-
-/** The audit trail as the daemon keeps it: its newest entries, and what it says of the ones it no longer has. */
-/** How an entry of the trail fails to follow from the one before it, as the daemon names it. */
-export type AuditBreakKind = 'Altered' | 'Removed' | 'ReorderedOrReplaced'
-
-/**
- * Whether the trail's entries still follow from one another. Each is linked to the one before it, and the
- * daemon walks the links when it starts and once a day. It shows an entry that was changed, removed, or put in
- * another order by something that did not make the links again; whoever can write the store can.
- */
-export interface AuditIntegrity {
-  intact: boolean
-  /** When the daemon last walked the trail. */
-  asOf: string | null
-  entriesChecked: number
-  /** The first place the trail does not follow, when it is not intact. The kind is one of AuditBreakKind, or a word a newer daemon has that this dashboard does not. */
-  firstBreak: { sequence: number; kind: string } | null
-}
-
-/** The audit trail as the daemon keeps it: its newest entries, and what it says of the ones it no longer has. */
-export interface ControlAuditTrail {
-  entries: ControlAuditEntry[]
-  /** How many older entries the daemon has dropped to keep the trail within its window and its cap. */
-  dropped: number
-  /** When the oldest entry it still keeps was made, or null when it keeps none. */
-  oldestKeptAt: string | null
-  /** Null until the daemon has walked the trail once, and from a daemon that does not link its entries. */
-  integrity: AuditIntegrity | null
-}
-
-/** What the daemon says of the trail's links, read as input: anything that is not that shape is no answer. */
-function integrityOf(answer: unknown): AuditIntegrity | null {
-  if (!isRecord(answer) || typeof answer['intact'] !== 'boolean') {
-    return null
-  }
-
-  const broken = answer['firstBreak']
-  return {
-    intact: answer['intact'],
-    asOf: typeof answer['asOf'] === 'string' ? answer['asOf'] : null,
-    entriesChecked: typeof answer['entriesChecked'] === 'number' ? answer['entriesChecked'] : 0,
-    firstBreak:
-      isRecord(broken) && typeof broken['sequence'] === 'number' && typeof broken['kind'] === 'string' ? { sequence: broken['sequence'], kind: broken['kind'] } : null,
-  }
-}
-
-export interface NetworkSignal {
-  probe: ProbeKind
-  reading: SignalReading
-  since: string | null
-  /** For a signal that is down: from the first of its failures to the latest one heard. */
-  failingForSeconds: number
-  /** Whether its last answer was a failure. A signal that is up and failing is on its way down. */
-  failing: boolean
-}
-
-/** One change of diagnosis, with the signals it was made from. */
-export interface DiagnosisChange {
-  at: string
-  previous: Diagnosis | null
-  diagnosis: Diagnosis
-  wouldFollow: FollowUp
-  settling: boolean
-  network: ManagedNetworkState
-  signals: NetworkSignal[]
-}
-
-/** What the network monitor knows now. While its recovery mode is Off, nothing is asked and the rest says nothing. */
-export interface NetworkWatch {
-  recoveryMode: RecoveryMode
-  diagnosis: Diagnosis | null
-  wouldFollow: FollowUp | null
-  since: string | null
-  settling: boolean
-  bursting: boolean
-  network: ManagedNetworkState
-  signals: NetworkSignal[]
-  recent: DiagnosisChange[]
-}
-
-/** The recovery mode as it is stored, which is the one place it is kept. */
-export interface StoredRecoveryMode {
-  mode: RecoveryMode
-  /** When it was last changed, or null when nobody has ever set it. */
-  changedAt: string | null
-}
-
-/** Which way a protection's switch means, or that it is not a switch. */
+// HTTP uses string enums. The embedded version-one configuration uses numeric values (see canonicalEnums).
+export type AccessPermission = 'Observe' | 'Operate' | 'Administer'
+export type ActorKind = 'LocalOperator' | 'AccessToken' | 'System'
+export type SecretOwnerKind = 'Exit' | 'ProxyProvider' | 'RuleProvider'
+export type ConfigApplyOutcome = 'Pending' | 'Committed' | 'Rejected' | 'RolledBack' | 'RollbackFailed'
+export type MaterializedAssetKind = 'Geodata' | 'ProxyProvider' | 'RuleProvider'
+export type SecretChangeAction = 'Keep' | 'Replace' | 'Remove'
+export type TrafficMode = 'SystemProxy' | 'Tun'
+export type GuardMode = 'Off' | 'GuardTunnel'
+export type GuardFaultPolicy = 'HoldUntilUnseal' | 'ReleaseAfterTimeout'
+export type RoutingMode = 'Rule' | 'Global' | 'Direct'
+export type EngineLogLevel = 'Silent' | 'Error' | 'Warning' | 'Info' | 'Debug'
+export type TunnelStack = 'System' | 'Userspace' | 'Hybrid'
+export type DnsResolutionMode = 'SyntheticIp' | 'MappedHost'
+export type SniffProtocol = 'Http' | 'Tls' | 'Quic'
+export type ExitProtocol = 'Shadowsocks' | 'Trojan' | 'VMess' | 'VLess' | 'Hysteria2' | 'WireGuard' | 'Socks5' | 'Http' | 'Tuic'
+export type ProxyGroupKind = 'Select' | 'UrlTest' | 'Fallback' | 'LoadBalance'
+export type RuleKind =
+  | 'Domain'
+  | 'DomainSuffix'
+  | 'DomainKeyword'
+  | 'IpCidr'
+  | 'IpCidr6'
+  | 'GeoIp'
+  | 'GeoSite'
+  | 'RuleSet'
+  | 'ProcessName'
+  | 'Network'
+  | 'DstPort'
+  | 'Match'
+  | 'And'
+  | 'Or'
+  | 'Not'
+export type ProviderSourceKind = 'Remote' | 'LocalFile'
+export type RuleSetBehavior = 'Domain' | 'IpCidr' | 'Classical'
+export type RuleSetFormat = 'Structured' | 'PlainText' | 'Binary'
+export type GeodataKind = 'GeoIp' | 'GeoSite' | 'CountryMmdb' | 'AsnMmdb'
+export type RecoveryMode = 'Off' | 'Watch' | 'Auto'
+export type RoutingSelectionSource = 'Observed' | 'Inferred' | 'Stale' | 'Unavailable' | 'Unresolved' | 'Dynamic'
+export type RoutingResolutionStatus = 'Resolved' | 'Unresolved' | 'Direct' | 'Reject' | 'Cycle'
+export type RoutingDestinationKind = 'Exit' | 'Direct' | 'Reject'
+export type RouteTraceOutcome = 'Matched' | 'Inconclusive' | 'LocalBypass' | 'ModeInapplicable' | 'InvalidInput'
+export type PredicateTruth = 'True' | 'False' | 'Unknown'
+export type Protection =
+  | 'SystemIntegrityProtection'
+  | 'SealedSystemVolume'
+  | 'Gatekeeper'
+  | 'MalwareDefinitions'
+  | 'MalwareRemover'
+  | 'AutomaticUpdateCheck'
+  | 'AutomaticUpdateDownload'
+  | 'AutomaticSystemUpdates'
+  | 'AutomaticConfigurationData'
+  | 'AutomaticCriticalUpdates'
+  | 'RemoteLogin'
+  | 'ScreenSharing'
+  | 'RemoteManagement'
+  | 'FileSharing'
+  | 'RemoteAppleEvents'
+  | 'AutomaticLogin'
+  | 'GuestAccount'
+  | 'Administrators'
 export type ProtectionSense = 'OnProtects' | 'OnExposes' | 'NotASwitch'
-/** What a reading of a protection says. */
-export type ReadingState = 'On' | 'Off' | 'Version' | 'Members' | 'NotRead'
-/** What a reading comes to for this Mac. A page colours by this, and never by the state. */
-export type ReadingStanding = 'Protected' | 'Exposed' | 'NotJudged' | 'NotRead' | 'Unverified'
+export type ReadingState = 'NotRead' | 'On' | 'Off' | 'Version' | 'Members'
+export type ReadingStanding = 'NotRead' | 'Protected' | 'Exposed' | 'NotJudged' | 'Unverified'
+export type NotReadReason = 'OutsideVerifiedBuilds' | 'Refused' | 'NotThere' | 'NotUnderstood' | 'NoAnswerInTime' | 'Failed' | 'NoSource'
+export type WatchedSet =
+  | 'LaunchItems'
+  | 'SystemExtensions'
+  | 'TrustedCertificates'
+  | 'SystemProxy'
+  | 'NameResolution'
+  | 'Authorization'
+  | 'Authentication'
+  | 'ManagementProfiles'
+export type SetState = 'NotRead' | 'NotApproved' | 'AsApproved' | 'Changed' | 'Unverified'
+export type MemberChangeKind = 'Added' | 'Removed' | 'Changed'
+export const errorCodes = [
+  'None',
+  'InvalidValue',
+  'BusinessRule',
+  'NotFound',
+  'Unauthorized',
+  'Forbidden',
+  'Conflict',
+  'Timeout',
+  'Unavailable',
+  'ValidationFailed',
+  'ProtocolViolation',
+  'SecurityViolation',
+  'EngineError',
+  'InventoryNotAsSeen',
+  'NothingReadToApprove',
+  'Internal',
+  'GeodataRequired',
+] as const
+export type ErrorCode = typeof errorCodes[number]
+export type ControlActionKind =
+  | 'AccessTokenIssued'
+  | 'AccessTokenRevoked'
+  | 'EngineStarted'
+  | 'EngineStopped'
+  | 'EngineReloaded'
+  | 'EngineRestarted'
+  | 'ConfigurationApplied'
+  | 'ConfigurationRolledBack'
+  | 'ProxySelected'
+  | 'RecoveryModeChanged'
+  | 'RecoveryCircuitReset'
+  | 'GuardUnsealed'
+  | 'BaselineApproved'
+export type EngineState =
+  | 'Stopped'
+  | 'VerifyingBinary'
+  | 'Starting'
+  | 'Running'
+  | 'Reloading'
+  | 'Stopping'
+  | 'Crashed'
+  | 'Backoff'
+  | 'Faulted'
+  | 'Unavailable'
+export type GuardState = 'Open' | 'Activating' | 'GuardTunnelActive' | 'HoldingOnFault' | 'Unsealing' | 'FaultedOpen' | 'Unavailable'
+export type ProtectionStanding = ReadingStanding
+export type TamperingState = SetState
+export type ProxyGroupStrategy = string
 
-/** One protection of this Mac and its latest reading. */
-export interface ProtectionReading {
-  /** Which protection, by SwitchBoard's name for it. The set grows: a name is kept as it came. */
-  protection: string
-  /** That name in words, for a person. */
+export interface SessionIdentity {
+  actor: ActorDto
+  authKind: 'BrowserSession'
+  permission: AccessPermission
+  capabilities: readonly string[]
+  csrfToken: string
+  expiresAtUtc: string
+}
+
+export interface Snapshot {
+  streamWatermark: StreamWatermarkDto
+}
+
+export interface ActorDto {
+  kind: ActorKind
+  identifier: string
+  permission: AccessPermission
+}
+
+export interface AccessTokenDto {
+  id: string
+  label: string
+  permission: AccessPermission
+  createdAtUtc: string
+  expiresAtUtc: string | null
+  revokedAtUtc: string | null
+}
+
+export interface ControlAuditEntryDto {
+  id: string
+  sequence: number
+  occurredAtUtc: string
+  actor: string
+  actionKind: ControlActionKind
+  target: string
+  succeeded: boolean
+  previousDigestHex: string
+  entryDigestHex: string
+  detail: string | null
+}
+
+export interface UpdateStatusDto extends Snapshot {
+  channel: string
+  mode: string
+  feedBaseUrl: string | null
+  currentVersion: string | null
+  availableVersion: string | null
+  availableChannel: string | null
+  signatureVerified: boolean
+  updateEligible: boolean
+  releaseNotesSummary: string | null
+  manifestSequence: number | null
+  expiresAtUtc: string | null
+  lastCheckedAtUtc: string | null
+  lastError: string | null
+}
+
+export interface StreamWatermarkDto {
+  epoch: string
+  sequence: number
+}
+
+export interface AuditQueryResultDto extends Snapshot {
+  entries: ControlAuditEntryDto[]
+  tipSequence: number
+  tipDigestHex: string
+  droppedWithinFloorCount: number
+  lastDroppedSequence: number | null
+  lastDroppedDigestHex: string | null
+  rootAnchorSequence: number | null
+  rootAnchorDigestHex: string | null
+  rootAnchorAvailable: boolean
+}
+
+export interface AuditVerificationResultDto {
+  chainValid: boolean
+  anchorMatched: boolean
+  anchorAvailable: boolean
+  verifiedEntryCount: number
+  tipSequence: number
+  tipDigestHex: string
+  droppedWithinFloorCount: number
+  failureDetail: string | null
+}
+
+export interface SecretChangeDto {
+  ownerKind: SecretOwnerKind
+  ownerId: string
+  action: SecretChangeAction
+  secretPayload?: string | null
+}
+
+export interface ConfigOperationStatusDto extends Snapshot {
+  operationId: string
+  operationVersion: number
+  phase: string
+  outcome: ConfigApplyOutcome
+  candidateRevision: number
+  committedRevision: number | null
+  previousGoodRevision: number | null
+  effectiveRevision: number | null
+  engineGeneration: number
+  rollbackTargetRevision: number | null
+  failureCode: string | null
+  startedAtUtc: string
+  completedAtUtc: string | null
+  verificationDurationSeconds: number
+  liveEvidenceReady: boolean
+  observedAtUtc: string
+  detail: string | null
+}
+
+export interface ConfigRevisionDetailDto extends Snapshot {
+  revisionNumber: number
+  canonicalSnapshotSha256Hex: string
+  requiresRestart: boolean
+  createdBy: string
+  summary: string
+  createdAtUtc: string
+  materializedOnRoot: boolean
+  isActive: boolean
+  isPreviousGood: boolean
+  canonicalSnapshotJson: string
+}
+
+export interface ConfigImportPreviewDto {
+  valid: boolean
+  canonicalSnapshotJson: string | null
+  extractedSecretCount: number
+  strippedManagedKeys: string[]
+  warnings: string[]
+  errors: string[]
+}
+
+export interface NetworkConfigSummaryDto extends Snapshot {
+  activeRevision: number | null
+  previousGoodRevision: number | null
+  trafficMode: TrafficMode | null
+  guardMode: GuardMode | null
+  guardFaultPolicy: GuardFaultPolicy | null
+  faultReleaseTimeoutSeconds: number | null
+  blockIpv6WhenEngineIpv6Disabled: boolean | null
+  proxyPort: number | null
+  routingMode: RoutingMode | null
+  tunnelStack: TunnelStack | null
+  dnsResolutionMode: DnsResolutionMode | null
+  exitCount: number
+  proxyProviderCount: number
+  proxyGroupCount: number
+  ruleProviderCount: number
+  ruleCount: number
+  warnings: string[]
+  canonicalSnapshotJson: string | null
+}
+
+export interface ConfigApplyResultDto {
+  operationId: string
+  candidateRevision: number
+  activeRevision: number
+  outcome: ConfigApplyOutcome
+  requiresRestart: boolean
+  detail: string | null
+  warnings: string[]
+}
+
+export interface MaterializedAssetDto {
+  assetKind: MaterializedAssetKind
+  name: string
+  sha256Hex: string
+  sizeBytes: number
+  sourcePinnedVersion: string | null
+  promotedAtUtc: string
+}
+
+export interface GeodataStatusDto extends Snapshot {
+  installed: MaterializedAssetDto[]
+  requiredByActiveConfig: GeodataKind[]
+}
+
+export interface ProvidersStatusDto extends Snapshot {
+  proxyProviders: MaterializedAssetDto[]
+  ruleProviders: MaterializedAssetDto[]
+}
+
+export interface ObservedRouteDto {
+  destination: string
+  gateway: string
+  interfaceName: string
+  flags: string
+  isDefault: boolean
+  isIpv6: boolean
+}
+
+export interface RouteSurveyDto extends Snapshot {
+  observedAtUtc: string
+  primaryInterface: string | null
+  routeCount: number
+  truncated: boolean
+  routes: ObservedRouteDto[]
+}
+
+export interface ProbeEvidenceDto {
+  probe: string
+  lastOutcome: string | null
+  consecutiveFailures: number
+  consecutiveSuccesses: number
+}
+
+export interface RecoveryStatusDto extends Snapshot {
+  mode: RecoveryMode
+  phase: string
+  circuitTripped: boolean
+  escalationLevel: number
+  recentActionCount: number
+  lastFault: string | null
+  updatedAtUtc: string
+  healthPhase: string
+  healthDetail: string | null
+  probes: ProbeEvidenceDto[]
+}
+
+export interface LeakAuditFindingDto {
+  code: string
+  severity: string
+  summary: string
+  detail: string | null
+}
+
+export interface LeakAuditResultDto extends Snapshot {
+  evaluatedAtUtc: string
+  clean: boolean
+  missingEvidence: string[]
+  findings: LeakAuditFindingDto[]
+}
+
+export interface NetworkStatusDto extends Snapshot {
+  enginePhase: EngineState
+  revisionPhase: string
+  guardPhase: GuardState
+  activeRevision: number
+  previousGoodRevision: number
+  enginePid: number | null
+  droppedPacketCount: number
+  engineGeneration: number
+  faultKind: string
+  healthPhase: string
+  recoveryMode: RecoveryMode
+  recoveryPhase: string
+  circuitTripped: boolean
+  trafficMode: TrafficMode | null
+  guardMode: GuardMode | null
+  supervisorReachable: boolean
+  engineVersion: string | null
+}
+
+export interface GuardStatusDto extends Snapshot {
+  mode: GuardMode
+  faultPolicy: GuardFaultPolicy
+  faultReleaseTimeoutSeconds: number
+  blockIpv6WhenEngineIpv6Disabled: boolean
+  phase: GuardState
+  droppedPacketCount: number
+  supervisorReachable: boolean
+}
+
+export interface ProxyGroupSummaryDto {
+  id: string
+  name: string
+  selectedProxy: string
+  candidates: string[]
+  selectionSource: RoutingSelectionSource
+  resolvedExit: string | null
+  resolutionStatus: RoutingResolutionStatus
+  kind: ProxyGroupKind
+}
+
+export interface SelectProxyResultDto {
+  groupName: string
+  selectedProxy: string
+  selectionSource: RoutingSelectionSource
+  selectionVersion: number
+  observedAtUtc: string
+  manualOverridePauseUntilUtc: string | null
+}
+
+export interface RoutingRuleMapEntryDto {
+  ruleIndex: number
+  targetRef: string
+  targetKind: 'Group' | RoutingDestinationKind
+  matcherSummary: string
+  kind: RuleKind | null
+  matchValue: string | null
+  noResolve: boolean
+}
+
+export interface RoutingGroupMapEntryDto {
+  id: string
+  label: string
+  kind: ProxyGroupKind
+  memberRefs: string[]
+  selectedRef: string | null
+  selectionSource: RoutingSelectionSource
+  selectedObservedAtUtc: string | null
+  resolutionStatus: RoutingResolutionStatus
+  nestedChain: string[]
+}
+
+export interface RoutingDestinationMapEntryDto {
+  id: string
+  label: string
+  kind: RoutingDestinationKind
+  protocol: ExitProtocol | null
+  port: number | null
+  serverHost: string | null
+  hasSecret: boolean
+  referringRuleCount: number
+}
+
+export interface RoutingMapSnapshotDto extends Snapshot {
+  snapshotId: string
+  routingMode: RoutingMode
+  activeRevision: number | null
+  effectiveRevision: number | null
+  engineGeneration: number
+  selectionVersion: number
+  configUpdatedAtUtc: string
+  selectionObservedAtUtc: string | null
+  freshness: string
+  totalRuleCount: number
+  returnedRuleCount: number
+  nextCursor: string | null
+  truncated: boolean
+  destinationCounts: Record<string, number>
+  rules: RoutingRuleMapEntryDto[]
+  groups: RoutingGroupMapEntryDto[]
+  destinations: RoutingDestinationMapEntryDto[]
+}
+
+export interface RouteTraceRequestDto {
+  input: string
+  processName?: string | null
+  network?: string | null
+  dstPort?: number | null
+  baseRevision?: number | null
+  draftCanonicalSnapshotJson?: string | null
+}
+
+export interface RouteTraceStepDto {
+  ruleIndex: number
+  kind: RuleKind
+  evaluation: PredicateTruth
+  reasonCode: string
+  target: string
+}
+
+export interface RouteTraceResultDto {
+  sourceRevision: number | null
+  engineGeneration: number
+  routingMode: RoutingMode
+  outcome: RouteTraceOutcome
+  winningRuleIndex: number | null
+  evaluatedSteps: RouteTraceStepDto[]
+  skippedMatchingRuleIndices: number[]
+  missingEvidence: string[]
+  unsupportedPredicates: string[]
+  localAddressBypass: boolean
+  groupChain: string[]
+  resolvedDestination: string | null
+  destinationStatus: RoutingResolutionStatus
+}
+
+export interface ProtectionReadingDto {
+  protection: Protection
   name: string
   sense: ProtectionSense
   state: ReadingState
   standing: ReadingStanding
-  /** Where it was read from: a call's name, or a file's path. */
   source: string
-  /** When it was read, or when reading it was last tried. */
-  readAt: string
-  /** A few words on what was found. */
+  atUtc: string
   detail: string
-  /** Why it was not read, by the daemon's name for the reason. Null for every other state. */
-  notReadBecause: string | null
-  /** The version that was read, when the state is Version. */
-  version: string | null
-  /** How many belong to it, when the state is Members. */
-  members: number | null
-  /** Who they are. Given only to a session that also holds Administer; null otherwise. */
-  memberNames: string[] | null
-  /** Whether it was read on a version of macOS its source was verified on. What is false here never stands Protected. */
   verified: boolean
-  /** The versions of macOS its source was verified on, in words. Null for a protection nothing reads. */
-  verifiedOn: string | null
+  verifiedOnRange: string | null
+  notReadBecause: NotReadReason | null
+  version: string | null
+  members: string[] | null
+  memberCount: number | null
 }
 
-/** This Mac's posture: every protection with its latest reading, as the daemon last read them. */
-export interface Posture {
-  /** When the readings were last taken together. */
-  asOf: string
-  protections: ProtectionReading[]
+export interface MachinePostureDto {
+  phase: string
+  lastScanAtUtc: string | null
+  runningMacOsVersion: string | null
+  protectedCount: number
+  exposedCount: number
+  unverifiedCount: number
+  notReadCount: number
+  notJudgedCount: number
+  readings: ProtectionReadingDto[]
 }
 
-/** Posture as it comes: a reading may leave out whether it was verified, and is then taken as not verified. */
-interface PostureAnswer {
-  asOf: string
-  protections: (Omit<ProtectionReading, 'verified'> & { verified?: boolean | null })[]
+export interface MemberChangeDto {
+  kind: MemberChangeKind
+  identity: string
+  approvedFingerprint: string | null
+  currentFingerprint: string | null
 }
 
-export type LeakSeverity = 'Now' | 'WorthKnowing'
-
-/** One thing about the running engine that lets traffic leave another way than the rules say, or lets something reach this Mac. */
-export interface LeakFinding {
-  /** What it is, by SwitchBoard's name for it. */
-  kind: string
-  /** The check that found it. */
-  check: string
-  severity: LeakSeverity
-  /** What was seen, in SwitchBoard's words. */
-  seen: string
-  /** The engine's own values that it was seen in, in the engine's words. Shown, never acted on. */
-  engineSays: string
-  /** What it means for the person. */
-  means: string
+export interface WatchedSetComparisonDto {
+  set: WatchedSet
+  state: SetState
+  source: string
+  observedAtUtc: string
+  verified: boolean
+  verifiedOnRange: string | null
+  notReadReason: string | null
+  approvedAtUtc: string | null
+  approvedBy: string | null
+  approvedOnMacOsVersion: string | null
+  observedMemberCount: number
+  withNewMacOs: boolean
+  changes: MemberChangeDto[]
 }
 
-/** A check that looked, and found what it looks at in order. */
-export interface LeakCheckInOrder {
-  check: string
-  seen: string
-  engineSays: string
+export interface MachineTamperingDto {
+  phase: string
+  lastScanAtUtc: string | null
+  observedInventoryDigest: string | null
+  baselineAnchorDigest: string | null
+  rootPinnedDigest: string | null
+  anchorStatus: string | null
+  notUnderstoodRowCount: number
+  sets: WatchedSetComparisonDto[]
 }
 
-/** A check that could not tell. This is never the same as in order. */
-export interface LeakCheckNotTold {
-  check: string
-  /** Why, by the daemon's name for the reason. */
-  reason: string
-  /** Why, in SwitchBoard's words. */
-  because: string
-  /** What the engine did say about it, when it said anything. */
-  engineSays: string
+export interface FsmTransitionRecord {
+  machineName: string
+  fromState: string
+  eventName: string
+  toState: string
+  atUtc: string
+  accepted: boolean
+  operationId: number
+  engineGeneration: number
+  detail: string | null
 }
 
-/**
- * The leak audit: where the engine, as it is running now, lets traffic leave another way than the rules say,
- * or lets something reach this Mac. Every check is in exactly one of the three lists, so that what could not
- * be looked at is never read as in order.
- */
-export interface LeakAudit {
-  engineVersion: string
-  findings: LeakFinding[]
-  inOrder: LeakCheckInOrder[]
-  cannotBeTold: LeakCheckNotTold[]
+export interface AuditEntrySummary {
+  sequence: number
+  occurredAtUtc: string
+  actionKind: ControlActionKind
+  targetCategory: string
+  succeeded: boolean
 }
 
-/** How much a finding about this Mac's routes matters. The same two names the leak audit gives its own. */
-export type RouteSeverity = 'Now' | 'WorthKnowing'
-/** Where the hardware address of the primary link's gateway was read, which says what it is worth. */
-export type HardwareAddressSource = 'KernelNeighbourEntry' | 'SystemConfiguration'
-/** What changed between two readings of this Mac's routes. */
-export type RouteChangeKind = 'FindingAppeared' | 'FindingWent' | 'GatewayChanged'
-
-/** One route of this Mac's, as a finding names it. */
-export interface MachineRoute {
-  /** The first address of the range it is for. */
-  destination: string
-  /** How many leading bits of the destination the range fixes. */
-  prefixLength: number
-  /** The interface it leaves by. Null for a route a lease carries when no link could be named. */
-  interface: string | null
-  /** The gateway it goes by. Null when the range is directly on the link. */
-  gateway: string | null
+export interface AuditSummary {
+  entries: AuditEntrySummary[]
+  tipSequence: number
+  droppedWithinFloorCount: number
+  rootAnchorAvailable: boolean
+  streamWatermark: StreamWatermarkDto
 }
 
-/** A gateway whose hardware address is another than it was. */
-export interface GatewayChange {
-  address: string
-  /** Its hardware address now. */
-  hardwareAddress: string
-  hardwareAddressBefore: string
+export interface RouteSummary {
+  observedAtUtc: string
+  primaryInterfacePresent: boolean | null
+  hasDefaultIpv4: boolean
+  hasDefaultIpv6: boolean
+  hasTunnelRoute: boolean | null
+  routeCount: number
+  truncated: boolean
+  routes: null
+  streamWatermark: StreamWatermarkDto
 }
 
-/** One thing about this Mac's routes, its lease, or its gateway that is not as it should be. */
-export interface RouteFinding {
-  /** The check that found it. The set grows: a name is kept as it came. */
-  check: string
-  /** One of RouteSeverity, or a word a newer daemon has that this dashboard does not. */
-  severity: string
-  /** What was seen, in SwitchBoard's words. */
-  seen: string
-  /** What it means for the person. */
-  means: string
-  /** The routes it is about, those that make it matter now first. The daemon lists no more than twenty. */
-  routes: MachineRoute[]
-  /** How many more routes it is about than are listed. */
-  routesNotListed: number
-  /** The gateway it is about, when it is about one. */
-  gateway: GatewayChange | null
+export interface RevisionSummary {
+  revisionNumber: number
+  requiresRestart: boolean
+  createdBy: string | null
+  summary: string
+  createdAtUtc: string
+  materializedOnRoot: boolean
+  isActive: boolean
+  isPreviousGood: boolean
 }
 
-/** A check of this Mac's routes that looked, and found what it looks at in order. */
-export interface RouteCheckInOrder {
-  check: string
-  seen: string
+export interface ValidationResponse {
+  valid: boolean
+  requiresRestart: boolean
+  warnings: string[]
+  errors: string[]
 }
 
-/** A check of this Mac's routes that could not tell. This is never the same as in order. */
-export interface RouteCheckNotTold {
-  check: string
-  /** Why, by the daemon's name for the reason. */
-  reason: string
-  /** Why, in SwitchBoard's words. */
-  because: string
+export interface FetchRequest {
+  kind: GeodataKind
+  sourceUri: string
+  expectedSha256Hex: string
+  pinnedVersion: string | null
 }
 
-/** The gateway of the primary link, as it is seen now. */
-export interface Gateway {
-  address: string
-  /** The interface it is reached by. */
-  interface: string
-  /** The range it is in, which the link is directly on. Null when no route says. */
-  range: string | null
-  /** Its hardware address now. Null when neither the kernel's table nor the system's configuration told one. */
-  hardwareAddress: string | null
-  /** The hardware address this network's gateway had when the network was first seen. */
-  hardwareAddressFirstSeen: string | null
-  /** When this network was first seen since the daemon started. */
-  firstSeenAt: string | null
-  /** Where hardwareAddress was read: one of HardwareAddressSource, or a word a newer daemon has. Null when there is none. */
-  hardwareAddressSource: string | null
+export interface ImportRequest {
+  kind: GeodataKind
+  localSourcePath: string
+  expectedSha256Hex: string
 }
 
-/** One change between two readings of this Mac's routes. */
-export interface RouteChange {
-  /** When the reading that showed it was taken. */
-  at: string
-  /** One of RouteChangeKind, or a word a newer daemon has that this dashboard does not. */
-  kind: string
-  /** The check it is about. */
-  check: string
-  /** The route it is about, when it is about one. */
-  route: MachineRoute | null
-  /** The gateway it is about, when it is about one. */
-  gateway: GatewayChange | null
+export interface SyncRequest {
+  kind: MaterializedAssetKind
+  providerName: string
+  sourceUri: string
+  expectedSha256Hex: string
 }
 
-/**
- * What this Mac's own route table, its gateway's neighbour entry, and the lease of its primary link said when
- * the daemon last read them: whether anything sends traffic around the tunnel, and whether the gateway is still
- * the machine it was. Every check is in exactly one of the three lists, so that what could not be looked at is
- * never read as in order. It is evidence: the daemon changes nothing because of it.
- */
-export interface MachineRoutes {
-  /** When the reading was taken. Null before the first one, and then every check is in cannotBeTold. */
-  asOf: string | null
-  /**
-   * Whether the reading was taken on a version of macOS its source was verified on. False on any other: a
-   * finding then still stands, and nothing is in order. Null before the first reading, and when the answer
-   * does not say; only true is ever taken for verified.
-   */
-  verified: boolean | null
-  /** The versions of macOS the source was verified on, in words. */
-  verifiedOn: string
-  /** What was found: what matters now first, and then in the order of the checks. */
-  findings: RouteFinding[]
-  inOrder: RouteCheckInOrder[]
-  cannotBeTold: RouteCheckNotTold[]
-  /** The gateway of the primary link as it is seen now, when a route names one. */
-  gateway: Gateway | null
-  /** What changed between readings, newest first. The daemon keeps the newest two hundred. */
-  changes: RouteChange[]
+// NetworkConfigSnapshotCodec and HttpProjection.PublicSnapshot.
+export const canonicalEnums = {
+  TrafficMode: { SystemProxy: 1, Tun: 2 },
+  GuardMode: { Off: 1, GuardTunnel: 2 },
+  GuardFaultPolicy: { HoldUntilUnseal: 1, ReleaseAfterTimeout: 2 },
+  RoutingMode: { Rule: 1, Global: 2, Direct: 3 },
+  EngineLogLevel: { Silent: 1, Error: 2, Warning: 3, Info: 4, Debug: 5 },
+  TunnelStack: { System: 1, Userspace: 2, Hybrid: 3 },
+  DnsResolutionMode: { SyntheticIp: 1, MappedHost: 2 },
+  SniffProtocol: { Http: 1, Tls: 2, Quic: 3 },
+  ExitProtocol: { Shadowsocks: 1, Trojan: 2, VMess: 3, VLess: 4, Hysteria2: 5, WireGuard: 6, Socks5: 7, Http: 8, Tuic: 9 },
+  ProxyGroupKind: { Select: 1, UrlTest: 2, Fallback: 3, LoadBalance: 4 },
+  RuleKind: { Domain: 1, DomainSuffix: 2, DomainKeyword: 3, IpCidr: 4, IpCidr6: 5, GeoIp: 6, GeoSite: 7, RuleSet: 8, ProcessName: 9, Network: 10, DstPort: 11, Match: 12, And: 13, Or: 14, Not: 15 },
+  ProviderSourceKind: { Remote: 1, LocalFile: 2 },
+  RuleSetBehavior: { Domain: 1, IpCidr: 2, Classical: 3 },
+  RuleSetFormat: { Structured: 1, PlainText: 2, Binary: 3 },
+} as const
+
+type CanonicalValue<K extends keyof typeof canonicalEnums> = (typeof canonicalEnums)[K][keyof (typeof canonicalEnums)[K]]
+export type CanonicalConfig = ConfigSnapshot
+
+export interface ConfigSnapshot {
+  configId: string
+  schemaVersion: number
+  traffic: TrafficFields
+  basic: BasicFields
+  profile: ProfileFields
+  tunnel: TunnelFields
+  dns: DnsFields
+  sniffer: SnifferFields
+  exits: ExitFields[]
+  proxyProviders: ProxyProviderFields[]
+  ruleProviders: RuleProviderFields[]
+  proxyGroups: GroupFields[]
+  rules: RuleFields[]
 }
 
-export interface EngineUi {
-  state: EngineUiState
-  address: string | null
-  url: string | null
-  expiresAt: string | null
+export interface TrafficFields {
+  mode: CanonicalValue<'TrafficMode'>
+  guardMode: CanonicalValue<'GuardMode'>
+  guardFaultPolicy: CanonicalValue<'GuardFaultPolicy'>
+  guardFaultReleaseTimeout: string
+  blockIpv6WhenEngineIpv6Disabled: boolean
+  systemProxyBypassHosts: string[]
 }
 
-export interface EngineUiGrant {
-  engineUi: EngineUi
-  secret: string
+export interface BasicFields {
+  proxyPort: number
+  httpPort: number | null
+  socksPort: number | null
+  allowLan: boolean
+  bindAddress: string
+  interfaceName: string | null
+  mode: CanonicalValue<'RoutingMode'>
+  ipv6: boolean
+  logLevel: CanonicalValue<'EngineLogLevel'>
+  unifiedDelay: boolean
+  tcpConcurrent: boolean
+  keepAliveIntervalSeconds: number
+  geodataMode: boolean
 }
 
-/** What is known of the token a session presents, once the daemon says. Designed, and answered with 404 until it is built. */
-export interface AccessSession {
-  /** The token's id: the 32 hexadecimal characters in the token's own shape. */
-  tokenId: string | null
-  name: string | null
-  /** The permissions by name, as the daemon gives them. A name this dashboard does not know is kept as it came. */
-  permissions: string[]
-  issuedAt: string | null
-  expiresAt: string | null
+export interface ProfileFields {
+  storeSelected: boolean
+  storeSyntheticIpMap: boolean
 }
 
-/** One call to the daemon and what came of it: what the `{ }` on a panel shows. It never holds the token. */
-export interface CallRecord {
-  method: string
-  /** The route as the API names it, with its placeholders: /v1/network/routing/proxy-groups/{groupName}/selection. */
-  route: string
-  /** The path as it was sent. */
-  path: string
-  /** When it was asked, by this browser's clock, in milliseconds since the epoch. */
-  askedAt: number
-  durationMs: number
-  /** The status of the answer, or null when nothing answered. */
-  status: number | null
-  /** A refusal's kind as the daemon names it, when it names one. */
-  kind: string | null
-  /** A refusal's title, when it has one. */
-  title: string | null
-  /** The id of the trace the daemon filed the request under, when it says. */
-  traceId: string | null
-  /** The instant the answer's facts were true, when the answer carries one. */
-  asOf: string | null
-  /** The answer as it was given, or null when there was none or it was withheld. */
-  body: unknown
-  /** True when the answer carries a secret: it is handed to whoever asked and kept nowhere else. */
-  withheld: boolean
+export interface TunnelFields {
+  enable: boolean
+  stack: CanonicalValue<'TunnelStack'>
+  autoRoute: boolean
+  autoRedirect: boolean
+  autoDetectInterface: boolean
+  strictRoute: boolean
+  mtu: number
+  dnsHijack: string[]
+  routeAddresses: string[]
+  routeExcludeAddresses: string[]
+  endpointIndependentNat: boolean
 }
 
-/** What a problem document says beyond its status. */
-export interface Problem {
-  /** The name of the error's type, stable, as the daemon names it. Null from a daemon that does not name kinds yet. */
-  kind?: string | null
-  /** The permission a refused call requires, when the daemon says. */
-  requires?: string | null
-  traceId?: string | null
-  /** What is wrong with each field of a request that was refused as invalid. */
-  fields?: readonly string[]
+export interface FilterFields {
+  geoIp: boolean
+  geoIpCode: string
+  geoSite: string[]
+  ipCidr: string[]
+  domain: string[]
 }
 
-/** A refusal the daemon explained, as a problem document. */
-export class ApiError extends Error {
-  readonly status: number
-  readonly detail: string | null
-  readonly kind: string | null
-  readonly requires: string | null
-  readonly traceId: string | null
-  readonly fields: readonly string[]
-
-  constructor(status: number, title: string, detail: string | null, problem: Problem = {}) {
-    super(title)
-    this.name = 'ApiError'
-    this.status = status
-    this.detail = detail
-    this.kind = problem.kind ?? null
-    this.requires = problem.requires ?? null
-    this.traceId = problem.traceId ?? null
-    this.fields = problem.fields ?? []
-  }
+export interface DnsFields {
+  enable: boolean
+  listen: string
+  ipv6: boolean
+  resolutionMode: CanonicalValue<'DnsResolutionMode'>
+  syntheticIpPool: string
+  syntheticIpBypassPatterns: string[]
+  defaultNameservers: string[]
+  proxyServerNameservers: string[]
+  nameservers: string[]
+  fallback: string[]
+  fallbackFilter: FilterFields
 }
 
-/** The daemon could not be reached at all. */
-export class UnreachableError extends Error {
-  constructor() {
-    super('The daemon did not answer.')
-    this.name = 'UnreachableError'
-  }
+export interface SniffFields {
+  protocol: CanonicalValue<'SniffProtocol'>
+  ports: string[]
+  overrideDestination: boolean | null
 }
 
-type Fetcher = (input: string, init: RequestInit) => Promise<Response>
-type Observer = (record: CallRecord) => void
-
-interface Ask {
-  method: string
-  route: string
-  path?: string
-  body?: unknown
-  signal?: AbortSignal | undefined
-  /** True for the one call whose answer carries a secret. */
-  secret?: boolean
-  /**
-   * Whether an answer has the parts a page will read. An answer that parses and is not what was asked for is
-   * refused here, where it is met, and never handed on to be read as if it were.
-   */
-  shape?: (answer: unknown) => boolean
+export interface SnifferFields {
+  enable: boolean
+  forceDnsMapping: boolean
+  parsePureIp: boolean
+  overrideDestination: boolean
+  protocols: SniffFields[]
+  skipDomains: string[]
+  forceDomains: string[]
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+interface ExitBase {
+  id: string
+  name: string
+  server: string
+  port: number
+  udp: boolean
+  excludeFromAutoProbe: boolean
+  hasSecret?: boolean
+}
+
+export interface ProxyProviderFields {
+  id: string
+  name: string
+  sourceKind: CanonicalValue<'ProviderSourceKind'>
+  localFilePath: string | null
+  refreshIntervalSeconds: number | null
+  healthCheckUrl: string | null
+  healthCheckIntervalSeconds: number | null
+  healthCheckLazy: boolean
+  hasSecret?: boolean
+}
+
+export interface RuleProviderFields {
+  id: string
+  name: string
+  sourceKind: CanonicalValue<'ProviderSourceKind'>
+  localFilePath: string | null
+  refreshIntervalSeconds: number | null
+  behavior: CanonicalValue<'RuleSetBehavior'>
+  format: CanonicalValue<'RuleSetFormat'>
+  hasSecret?: boolean
+}
+
+export interface GroupFields {
+  id: string
+  name: string
+  kind: CanonicalValue<'ProxyGroupKind'>
+  proxies: string[]
+  useProviders: string[]
+  healthCheckUrl: string | null
+  healthCheckIntervalSeconds: number | null
+  healthCheckTimeoutMs: number | null
+  lazy: boolean
+  loadBalanceStrategy: ProxyGroupStrategy | null
+}
+
+export interface RuleFields {
+  target: string
+  matcher: MatcherFields
+}
+
+export interface MatcherFields {
+  kind: CanonicalValue<'RuleKind'>
+  value: string | null
+  noResolve: boolean
+  conditions: MatcherFields[] | null
+}
+
+export interface ShadowsocksFields {
+  cipher: string
+  udp: boolean
+  plugin: string | null
+  pluginMode: string | null
+  pluginHost: string | null
+}
+
+export interface TrojanFields {
+  sni: string | null
+  alpn: string[]
+  skipCertVerify: boolean
+  udp: boolean
+  network: string | null
+  wsPath: string | null
+  wsHost: string | null
+  grpcServiceName: string | null
+}
+
+export interface VMessFields {
+  cipher: string
+  alterId: number
+  tls: boolean
+  serverName: string | null
+  skipCertVerify: boolean
+  udp: boolean
+  network: string | null
+  wsPath: string | null
+  wsHost: string | null
+  grpcServiceName: string | null
+}
+
+export interface VLessFields {
+  flow: string | null
+  tls: boolean
+  serverName: string | null
+  skipCertVerify: boolean
+  udp: boolean
+  network: string | null
+  wsPath: string | null
+  wsHost: string | null
+  grpcServiceName: string | null
+  clientFingerprint: string | null
+  realityPublicKey: string | null
+  realityShortId: string | null
+}
+
+export interface Hysteria2Fields {
+  sni: string | null
+  alpn: string[]
+  skipCertVerify: boolean
+  obfs: string | null
+  up: string | null
+  down: string | null
+}
+
+export interface WireGuardFields {
+  ip: string
+  publicKey: string
+  ipv6: string | null
+  mtu: number | null
+  reserved: number[]
+  udp: boolean
+}
+
+export interface Socks5Fields {
+  username: string | null
+  tls: boolean
+  skipCertVerify: boolean
+  udp: boolean
+}
+
+export interface HttpFields {
+  username: string | null
+  tls: boolean
+  skipCertVerify: boolean
+  sni: string | null
+}
+
+export interface TuicFields {
+  sni: string | null
+  alpn: string[]
+  skipCertVerify: boolean
+  congestionController: string | null
+  udpRelayMode: string | null
+  reduceRtt: boolean
+}
+
+export type ExitFields = ExitBase & (
+  | { protocol: typeof canonicalEnums.ExitProtocol.Shadowsocks; options: ShadowsocksFields }
+  | { protocol: typeof canonicalEnums.ExitProtocol.Trojan; options: TrojanFields }
+  | { protocol: typeof canonicalEnums.ExitProtocol.VMess; options: VMessFields }
+  | { protocol: typeof canonicalEnums.ExitProtocol.VLess; options: VLessFields }
+  | { protocol: typeof canonicalEnums.ExitProtocol.Hysteria2; options: Hysteria2Fields }
+  | { protocol: typeof canonicalEnums.ExitProtocol.WireGuard; options: WireGuardFields }
+  | { protocol: typeof canonicalEnums.ExitProtocol.Socks5; options: Socks5Fields }
+  | { protocol: typeof canonicalEnums.ExitProtocol.Http; options: HttpFields }
+  | { protocol: typeof canonicalEnums.ExitProtocol.Tuic; options: TuicFields }
+)
+
+export interface ApplyConfigRequest {
+  canonicalSnapshotJson: string
+  summary: string
+  expectedActiveRevision: number
+  clientRequestKey: string
+  newSecretPayloads?: Record<string, string>
+  secretChanges?: SecretChangeDto[]
+}
+
+export interface RollbackRequest {
+  targetRevision: number
+  expectedActiveRevision: number
+  clientRequestKey: string
+}
+
+type FailureKind = 'unauthorized' | 'forbidden' | 'conflict' | 'validation' | 'unavailable' | 'protocol' | 'network'
+export type ApiFailure = {
+  [K in FailureKind]: { kind: K; code: ErrorCode; message: string; status: number }
+}[FailureKind]
+export type ApiResult<T> = { ok: true; data: T; status: number } | { ok: false; error: ApiFailure }
+
+function failure(kind: FailureKind, code: ErrorCode, message: string, status = 0): ApiResult<never> {
+  return { ok: false, error: { kind, code, message, status } }
+}
+
+function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** An answer that has a list under each of these names. */
-function hasLists(...names: string[]): (answer: unknown) => boolean {
-  return (answer) => isRecord(answer) && names.every((name) => Array.isArray(answer[name]))
+function refusal(status: number, body: unknown) {
+  const code = record(body) ? errorCodes.find(c => c === body['code']) : undefined
+  const message = code && record(body) && typeof body['message'] === 'string' && code !== 'EngineError'
+    ? body['message'] : 'The service refused this request.'
+  if (status === 401) return failure('unauthorized', 'Unauthorized', message, status)
+  if (status === 403) return failure('forbidden', code ?? 'Forbidden', message, status)
+  if (status === 409) return failure('conflict', code ?? 'Conflict', message, status)
+  if (status >= 500 || status === 429 || status === 408) return failure('unavailable', code ?? 'Unavailable', message, status)
+  if (code && code !== 'ProtocolViolation' && (status === 400 || status === 422))
+    return failure('validation', code, message, status)
+  return failure('protocol', code ?? 'ProtocolViolation', message, status)
 }
 
-/** An answer that has an object under each of these names. */
-function hasParts(...names: string[]): (answer: unknown) => boolean {
-  return (answer) => isRecord(answer) && names.every((name) => isRecord(answer[name]))
+function permission(value: unknown): value is AccessPermission {
+  return value === 'Observe' || value === 'Operate' || value === 'Administer'
 }
 
-function isProxyGroups(answer: unknown): boolean {
-  return (
-    isRecord(answer) &&
-    Array.isArray(answer['groups']) &&
-    answer['groups'].every((group) => isRecord(group) && typeof group['name'] === 'string' && Array.isArray(group['members']))
-  )
+function browserIdentity(value: unknown): value is SessionIdentity {
+  if (!record(value) || value['authKind'] !== 'BrowserSession') return false
+  const actor = value['actor']
+  const grants = value['capabilities']
+  return record(actor) && actor['kind'] === 'LocalOperator' && typeof actor['identifier'] === 'string'
+    && permission(value['permission']) && actor['permission'] === value['permission']
+    && Array.isArray(grants) && grants.every((cap: unknown) => typeof cap === 'string')
+    && typeof value['csrfToken'] === 'string' && /^[\w-]+$/.test(value['csrfToken'])
+    && typeof value['expiresAtUtc'] === 'string' && Date.parse(value['expiresAtUtc']) > Date.now()
 }
 
-function isText(value: unknown): value is string {
-  return typeof value === 'string'
+function watermark(value: unknown): value is StreamWatermarkDto {
+  return record(value) && typeof value['epoch'] === 'string' && value['epoch'].length > 0
+    && typeof value['sequence'] === 'number' && Number.isSafeInteger(value['sequence']) && value['sequence'] >= 0
 }
 
-/** A value the daemon gives only sometimes: text, or nothing. */
-function isTextOrNothing(value: unknown): boolean {
-  return value === null || value === undefined || typeof value === 'string'
+type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+type Shape = 'object' | 'list' | 'number' | 'empty' | 'session' | 'snapshot' | 'accepted'
+export interface ClientOptions {
+  onInvalidate?: (event: DomainEvent) => void
+  onUnauthorized?: () => void
+  onWatermark?: (cursor: StreamWatermarkDto) => void
+  signal?: AbortSignal
 }
 
-/** A record that has text under each of these names. */
-function hasTexts(value: unknown, ...names: string[]): value is Record<string, unknown> {
-  return isRecord(value) && names.every((name) => isText(value[name]))
-}
-
-// A page draws every part of a reading, so every part is looked at here: one part of another kind, a list
-// where a word should be, and the page would fail while drawing instead of saying what it met.
-function isProtectionReading(reading: unknown): boolean {
-  if (!hasTexts(reading, 'protection', 'name', 'sense', 'state', 'standing', 'source', 'readAt', 'detail')) {
-    return false
+function matches(value: unknown, shape: Shape): boolean {
+  switch (shape) {
+    case 'session': return browserIdentity(value)
+    case 'list': return Array.isArray(value)
+    case 'number': return Number.isSafeInteger(value)
+    case 'empty': return record(value) && Object.keys(value).length === 0
+    case 'snapshot': return record(value) && watermark(value['streamWatermark'])
+    case 'accepted': return record(value) && typeof value['operationId'] === 'string'
+      && typeof value['outcome'] === 'string' && Number.isSafeInteger(value['candidateRevision'])
+    case 'object': return record(value)
   }
-
-  const { members, memberNames, verified } = reading
-  return (
-    isTextOrNothing(reading['notReadBecause']) &&
-    isTextOrNothing(reading['version']) &&
-    isTextOrNothing(reading['verifiedOn']) &&
-    (verified === null || verified === undefined || typeof verified === 'boolean') &&
-    (members === null || members === undefined || typeof members === 'number') &&
-    (memberNames === null || memberNames === undefined || (Array.isArray(memberNames) && memberNames.every(isText)))
-  )
 }
 
-function isPosture(answer: unknown): boolean {
-  return isRecord(answer) && isText(answer['asOf']) && Array.isArray(answer['protections']) && answer['protections'].every(isProtectionReading)
-}
+const auth = '/v1/platform/auth'
+const expired = () => failure('unauthorized', 'Unauthorized', 'The session has ended.', 401)
 
-function isLeakAudit(answer: unknown): boolean {
-  return (
-    isRecord(answer) &&
-    isText(answer['engineVersion']) &&
-    Array.isArray(answer['findings']) &&
-    answer['findings'].every((finding) => hasTexts(finding, 'kind', 'check', 'severity', 'seen', 'engineSays', 'means')) &&
-    Array.isArray(answer['inOrder']) &&
-    answer['inOrder'].every((inOrder) => hasTexts(inOrder, 'check', 'seen', 'engineSays')) &&
-    Array.isArray(answer['cannotBeTold']) &&
-    answer['cannotBeTold'].every((notTold) => hasTexts(notTold, 'check', 'reason', 'because', 'engineSays'))
-  )
-}
-
-function isNothing(value: unknown): value is null | undefined {
-  return value === null || value === undefined
-}
-
-function isMachineRoute(route: unknown): boolean {
-  return hasTexts(route, 'destination') && typeof route['prefixLength'] === 'number' && isTextOrNothing(route['interface']) && isTextOrNothing(route['gateway'])
-}
-
-function isGatewayChange(change: unknown): boolean {
-  return hasTexts(change, 'address', 'hardwareAddress', 'hardwareAddressBefore')
-}
-
-function isRouteFinding(finding: unknown): boolean {
-  return (
-    hasTexts(finding, 'check', 'severity', 'seen', 'means') &&
-    Array.isArray(finding['routes']) &&
-    finding['routes'].every(isMachineRoute) &&
-    typeof finding['routesNotListed'] === 'number' &&
-    (isNothing(finding['gateway']) || isGatewayChange(finding['gateway']))
-  )
-}
-
-function isGateway(gateway: unknown): boolean {
-  return hasTexts(gateway, 'address', 'interface') && ['range', 'hardwareAddress', 'hardwareAddressFirstSeen', 'firstSeenAt', 'hardwareAddressSource'].every((name) => isTextOrNothing(gateway[name]))
-}
-
-function isRouteChange(change: unknown): boolean {
-  return hasTexts(change, 'at', 'kind', 'check') && (isNothing(change['route']) || isMachineRoute(change['route'])) && (isNothing(change['gateway']) || isGatewayChange(change['gateway']))
-}
-
-// As for posture: a page draws every part of this answer, so every part is looked at here.
-function isMachineRoutes(answer: unknown): boolean {
-  return (
-    isRecord(answer) &&
-    isTextOrNothing(answer['asOf']) &&
-    (isNothing(answer['verified']) || typeof answer['verified'] === 'boolean') &&
-    isText(answer['verifiedOn']) &&
-    Array.isArray(answer['findings']) &&
-    answer['findings'].every(isRouteFinding) &&
-    Array.isArray(answer['inOrder']) &&
-    answer['inOrder'].every((inOrder) => hasTexts(inOrder, 'check', 'seen')) &&
-    Array.isArray(answer['cannotBeTold']) &&
-    answer['cannotBeTold'].every((notTold) => hasTexts(notTold, 'check', 'reason', 'because')) &&
-    (isNothing(answer['gateway']) || isGateway(answer['gateway'])) &&
-    Array.isArray(answer['changes']) &&
-    answer['changes'].every(isRouteChange)
-  )
-}
-
-/** What the daemon gives only sometimes, as it comes: left out, or null, where a page reads null. */
-type Sometimes<Whole, Names extends keyof Whole> = Omit<Whole, Names> & { [Name in Names]?: Whole[Name] | null }
-
-type MachineRouteAnswer = Sometimes<MachineRoute, 'interface' | 'gateway'>
-type RouteFindingAnswer = Omit<RouteFinding, 'routes' | 'gateway'> & { routes: MachineRouteAnswer[]; gateway?: GatewayChange | null }
-type RouteChangeAnswer = Omit<RouteChange, 'route' | 'gateway'> & { route?: MachineRouteAnswer | null; gateway?: GatewayChange | null }
-
-/** This Mac's routes as they come. */
-interface MachineRoutesAnswer {
-  asOf?: string | null
-  verified?: boolean | null
-  verifiedOn: string
-  findings: RouteFindingAnswer[]
-  inOrder: RouteCheckInOrder[]
-  cannotBeTold: RouteCheckNotTold[]
-  gateway?: Sometimes<Gateway, 'range' | 'hardwareAddress' | 'hardwareAddressFirstSeen' | 'firstSeenAt' | 'hardwareAddressSource'> | null
-  changes: RouteChangeAnswer[]
-}
-
-function readMachineRoute(route: MachineRouteAnswer): MachineRoute {
-  return { destination: route.destination, prefixLength: route.prefixLength, interface: route.interface ?? null, gateway: route.gateway ?? null }
-}
-
-export const Routes = {
-  session: '/v1/platform/access/session',
-  audit: '/v1/platform/audit',
-  network: '/v1/network',
-  recoveryMode: '/v1/network/recovery/mode',
-  engine: '/v1/network/engine',
-  engineUi: '/v1/network/engine/ui',
-  engineUiOpen: '/v1/network/engine/ui/open',
-  engineUiClose: '/v1/network/engine/ui/close',
-  proxyGroups: '/v1/network/routing/proxy-groups',
-  selection: '/v1/network/routing/proxy-groups/{groupName}/selection',
-  leaks: '/v1/network/leaks',
-  routes: '/v1/network/routes',
-  posture: '/v1/machine/posture',
-} as const
-
-export class SwitchBoardApi {
-  readonly #token: string
-  readonly #fetcher: Fetcher
-  readonly #observe: Observer | null
-
-  constructor(token: string, fetcher: Fetcher = (input, init) => fetch(input, init), observe: Observer | null = null) {
-    this.#token = token
-    this.#fetcher = fetcher
-    this.#observe = observe
+async function request<T>(method: Method, path: string, shape: Shape, body?: unknown,
+  csrfToken?: string, options: ClientOptions = {}): Promise<ApiResult<T>> {
+  if (options.signal?.aborted) return expired()
+  const headers = new Headers({ Accept: 'application/json' })
+  // SECURITY INVARIANT: INV-AUTH-SEPARATION. The exchange is the only unauthenticated write.
+  if (method !== 'GET' && path !== auth + '/exchange') {
+    if (!csrfToken || !/^[\w-]+$/.test(csrfToken)) return failure('forbidden', 'Forbidden', 'Missing session proof.')
+    headers.set('X-SwitchBoard-Csrf', csrfToken)
   }
-
-  /**
-   * What this token is and may do. The route is designed and not built: a daemon that does not have it answers
-   * 404, and that is null here, not a failure. The dashboard then goes by what it can tell for itself.
-   */
-  async getSession(signal?: AbortSignal): Promise<AccessSession | null> {
-    try {
-      return readSession(await this.#request<unknown>({ method: 'GET', route: Routes.session, signal }))
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 404) {
-        return null
-      }
-
-      throw error
-    }
-  }
-
-  getEngine(signal?: AbortSignal): Promise<EngineStatus> {
-    return this.#request({ method: 'GET', route: Routes.engine, signal, shape: hasParts('tunnel', 'inbound', 'controller') })
-  }
-
-  getNetworkWatch(signal?: AbortSignal): Promise<NetworkWatch> {
-    return this.#request({ method: 'GET', route: Routes.network, signal, shape: hasLists('signals', 'recent') })
-  }
-
-  getRecoveryMode(signal?: AbortSignal): Promise<StoredRecoveryMode> {
-    return this.#request({ method: 'GET', route: Routes.recoveryMode, signal, shape: isRecord })
-  }
-
-  /** Sets how far the network monitor goes. Under any mode but Off the daemon sends requests of its own. Needs the Administer permission. */
-  setRecoveryMode(mode: RecoveryMode): Promise<StoredRecoveryMode> {
-    return this.#request({ method: 'PUT', route: Routes.recoveryMode, body: { mode } })
-  }
-
-  async listProxyGroups(signal?: AbortSignal): Promise<ProxyGroup[]> {
-    return (await this.#request<{ groups: ProxyGroup[] }>({ method: 'GET', route: Routes.proxyGroups, signal, shape: isProxyGroups })).groups
-  }
-
-  /** Changes where traffic leaves. Needs the Control permission. */
-  selectProxy(group: string, proxy: string): Promise<ProxyGroup> {
-    // A name is one escaped segment, so it can never change which route is called.
-    const path = Routes.selection.replace('{groupName}', encodeURIComponent(group))
-    return this.#request({ method: 'PUT', route: Routes.selection, path, body: { proxy } })
-  }
-
-  /** The newest entries of the audit trail, with what the daemon says of the ones it has dropped. */
-  async readControlAudit(limit: number, signal?: AbortSignal): Promise<ControlAuditTrail> {
-    const path = `${Routes.audit}?limit=${String(limit)}`
-    const answer = await this.#request<{ entries: ControlAuditEntry[]; dropped?: unknown; oldestKeptAt?: unknown; integrity?: unknown }>({
-      method: 'GET',
-      route: Routes.audit,
-      path,
-      signal,
-      shape: hasLists('entries'),
+  if (body !== undefined) headers.set('Content-Type', 'application/json')
+  const timeout = AbortSignal.timeout(60_000)
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
-
-    // A daemon from before the trail had a window says nothing of it: nothing was dropped then.
-    return {
-      entries: answer.entries,
-      dropped: typeof answer.dropped === 'number' && answer.dropped > 0 ? answer.dropped : 0,
-      oldestKeptAt: typeof answer.oldestKeptAt === 'string' ? answer.oldestKeptAt : null,
-      integrity: integrityOf(answer.integrity),
-    }
+  } catch {
+    if (options.signal?.aborted) return expired()
+    return timeout.aborted ? failure('unavailable', 'Timeout', 'The request timed out. Check its outcome before retrying.')
+      : failure('network', 'Unavailable', 'Could not reach SwitchBoard. Check the service on this Mac.')
   }
-
-  async listControlAudit(limit: number, signal?: AbortSignal): Promise<ControlAuditEntry[]> {
-    return (await this.readControlAudit(limit, signal)).entries
+  const { status } = response
+  if (options.signal?.aborted) return expired()
+  if (status === 401) {
+    options.onUnauthorized?.()
+    return expired()
   }
-
-  /**
-   * This Mac's posture, as the daemon last read it. The daemon reads on its own clock and answers from what it
-   * keeps, so asking costs no reading of the Mac. What it gives only sometimes is null here when it is not given,
-   * and a reading that does not say it was verified is taken as not verified.
-   */
-  async getPosture(signal?: AbortSignal): Promise<Posture> {
-    const answer = await this.#request<PostureAnswer>({ method: 'GET', route: Routes.posture, signal, shape: isPosture })
-
-    return {
-      asOf: answer.asOf,
-      protections: answer.protections.map((reading) => ({
-        ...reading,
-        notReadBecause: reading.notReadBecause ?? null,
-        version: reading.version ?? null,
-        members: reading.members ?? null,
-        memberNames: reading.memberNames ?? null,
-        verified: reading.verified ?? false,
-        verifiedOn: reading.verifiedOn ?? null,
-      })),
-    }
-  }
-
-  /**
-   * The leak audit. The daemon makes it when it is asked, from four reads of the engine: this is called when a
-   * person asks for it, and never on a timer.
-   */
-  getLeakAudit(signal?: AbortSignal): Promise<LeakAudit> {
-    return this.#request({ method: 'GET', route: Routes.leaks, signal, shape: isLeakAudit })
-  }
-
-  /**
-   * This Mac's routes, as the daemon last read them. The daemon reads on its own clock and answers from what it
-   * keeps, so asking costs no reading of the Mac. What it gives only sometimes is null here when it is not
-   * given, and a reading that does not say it was verified is not taken for verified.
-   */
-  async getRoutes(signal?: AbortSignal): Promise<MachineRoutes> {
-    const answer = await this.#request<MachineRoutesAnswer>({ method: 'GET', route: Routes.routes, signal, shape: isMachineRoutes })
-    const gateway = answer.gateway ?? null
-
-    return {
-      asOf: answer.asOf ?? null,
-      verified: answer.verified ?? null,
-      verifiedOn: answer.verifiedOn,
-      findings: answer.findings.map((finding) => ({
-        check: finding.check,
-        severity: finding.severity,
-        seen: finding.seen,
-        means: finding.means,
-        routes: finding.routes.map(readMachineRoute),
-        routesNotListed: finding.routesNotListed,
-        gateway: finding.gateway ?? null,
-      })),
-      inOrder: answer.inOrder,
-      cannotBeTold: answer.cannotBeTold,
-      gateway:
-        gateway === null
-          ? null
-          : {
-              address: gateway.address,
-              interface: gateway.interface,
-              range: gateway.range ?? null,
-              hardwareAddress: gateway.hardwareAddress ?? null,
-              hardwareAddressFirstSeen: gateway.hardwareAddressFirstSeen ?? null,
-              firstSeenAt: gateway.firstSeenAt ?? null,
-              hardwareAddressSource: gateway.hardwareAddressSource ?? null,
-            },
-      changes: answer.changes.map((change) => ({ at: change.at, kind: change.kind, check: change.check, route: isNothing(change.route) ? null : readMachineRoute(change.route), gateway: change.gateway ?? null })),
-    }
-  }
-
-  getEngineUi(signal?: AbortSignal): Promise<EngineUi> {
-    return this.#request({ method: 'GET', route: Routes.engineUi, signal, shape: isRecord })
-  }
-
-  /** Opens the engine's own web UI for a limited time. Needs the Administer permission. */
-  openEngineUi(lifetimeMinutes: number | null): Promise<EngineUiGrant> {
-    return this.#request({ method: 'POST', route: Routes.engineUiOpen, body: lifetimeMinutes === null ? {} : { lifetimeMinutes }, secret: true })
-  }
-
-  closeEngineUi(): Promise<EngineUi> {
-    return this.#request({ method: 'POST', route: Routes.engineUiClose, body: {} })
-  }
-
-  async #request<T>(ask: Ask): Promise<T> {
-    const path = ask.path ?? ask.route
-
-    // SECURITY INVARIANT: the token travels in the Authorization header and nowhere else: never in a URL, a
-    // cookie, or a request body. Requests go to this origin only, are never cached, and follow no redirect.
-    const headers: Record<string, string> = { Accept: 'application/json', Authorization: `Bearer ${this.#token}` }
-    const init: RequestInit = { method: ask.method, headers, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer' }
-    if (ask.body !== undefined) {
-      headers['Content-Type'] = 'application/json'
-      init.body = JSON.stringify(ask.body)
-    }
-
-    if (ask.signal !== undefined) {
-      init.signal = ask.signal
-    }
-
-    const askedAt = Date.now()
-    const began = performance.now()
-
-    // SECURITY INVARIANT: what is kept of a call is its route, its path, and its answer. The request's headers,
-    // and with them the token, are never part of it; and an answer that carries a secret is not kept at all.
-    const record = (status: number | null, body: unknown, refusal: ApiError | null, traceId: string | null): void => {
-      this.#observe?.({
-        method: ask.method,
-        route: ask.route,
-        path,
-        askedAt,
-        durationMs: performance.now() - began,
-        status,
-        kind: refusal?.kind ?? null,
-        title: refusal?.message ?? null,
-        traceId,
-        asOf: ask.secret === true ? null : asOfOf(body),
-        body: ask.secret === true ? null : body,
-        withheld: ask.secret === true && refusal === null && status !== null,
-      })
-    }
-
-    let response: Response
-    try {
-      response = await this.#fetcher(path, init)
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        throw error
-      }
-
-      record(null, null, null, null)
-      throw new UnreachableError()
-    }
-
-    const traceId = response.headers.get('Trace-Id')
-    if (!response.ok) {
-      const { refusal, problem } = await toApiError(response, traceId)
-      record(response.status, problem, refusal, refusal.traceId)
-      throw refusal
-    }
-
-    let answer: T
-    try {
-      answer = (await response.json()) as T
-    } catch {
-      // Refuse rather than guess: an answer that is not what was asked for is a failure, and is said as one.
-      // The kind is the dashboard's own word, since the daemon said nothing that could be read.
-      const unread = new ApiError(response.status, 'The answer could not be read.', null, { kind: 'UnreadableAnswer', traceId })
-      record(response.status, null, unread, traceId)
-      throw unread
-    }
-
-    if (ask.shape !== undefined && !ask.shape(answer)) {
-      // The same refusal, for the same reason: it was read, and it is not what was asked for. A page that
-      // read it anyway would fail somewhere else, with nothing to say where the fault was.
-      const other = new ApiError(response.status, 'The answer is not what was asked for.', null, { kind: 'UnreadableAnswer', traceId })
-      record(response.status, null, other, traceId)
-      throw other
-    }
-
-    record(response.status, answer, null, traceId)
-    return answer
-  }
+  if (status === 204 && shape === 'empty') return { ok: true, data: undefined as T, status }
+  const value: unknown = await response.json().catch(() => null)
+  if (options.signal?.aborted) return expired()
+  if (!response.ok) return refusal(status, value)
+  if (status !== (shape === 'accepted' ? 202 : 200) || !matches(value, shape))
+    return failure('protocol', 'ProtocolViolation', 'The response did not match the requested resource.', status)
+  if (record(value) && watermark(value['streamWatermark'])) options.onWatermark?.(value['streamWatermark'])
+  return { ok: true, data: (shape === 'empty' ? undefined : value) as T, status }
 }
 
-/** The instant an answer's facts were true, when the answer says. It is part of the read model, not an envelope. */
-export function asOfOf(answer: unknown): string | null {
-  if (typeof answer !== 'object' || answer === null || !('asOf' in answer)) {
-    return null
+export function extractFragmentNonce(hash: string): string | null {
+  if (!hash.startsWith('#')) return null
+  const values = new URLSearchParams(hash.slice(1)).getAll('nonce')
+  const nonce = values[0]
+  return values.length === 1 && nonce && /^[\w-]{1,128}$/.test(nonce) ? nonce : null
+}
+
+export const exchangeLoginNonce = (nonce: string) =>
+  request<SessionIdentity>('POST', auth + '/exchange', 'session', { nonce })
+export const getSessionIdentity = () => request<SessionIdentity>('GET', auth + '/me', 'session')
+export const logoutSession = (csrfToken: string) =>
+  request<undefined>('POST', auth + '/logout', 'empty', undefined, csrfToken)
+
+function query(path: string, values: Record<string, number | string | undefined>) {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(values)) if (value !== undefined) params.set(key, String(value))
+  return params.size ? path + '?' + params.toString() : path
+}
+
+export function createApi(csrfToken: string, options: ClientOptions = {}) {
+  const controller = new AbortController()
+  const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+  const session = {
+    ...options, signal,
+    onUnauthorized() {
+      controller.abort()
+      options.onUnauthorized?.()
+    },
   }
-
-  return typeof answer.asOf === 'string' ? answer.asOf : null
-}
-
-function text(value: unknown): string | null {
-  return typeof value === 'string' && value !== '' ? value : null
-}
-
-/**
- * Reads the session as the daemon gives it. The route is designed and not built, so what is read is what the
- * design names, and anything else is left out: an id, a name, the permissions by name, issued, expires.
- */
-function readSession(answer: unknown): AccessSession {
-  const given = typeof answer === 'object' && answer !== null ? (answer as Record<string, unknown>) : {}
-  const id = text(given['tokenId']) ?? text(given['id'])
-  const permissions = given['permissions']
-
-  // The permissions are designed as an array of names. A flags value written as text, "Observe, Control", is
-  // what the daemon would give before that is built, and is read the same way.
-  const names = Array.isArray(permissions) ? permissions.filter((name): name is string => typeof name === 'string') : (text(permissions)?.split(',') ?? [])
+  const call = <T>(method: Method, path: string, shape: Shape, body?: unknown) =>
+    request<T>(method, path, shape, body, csrfToken, session)
+  const get = <T>(path: string, shape: Shape = 'snapshot') => call<T>('GET', path, shape)
+  const post = <T>(path: string, body?: unknown, shape: Shape = 'object') => call<T>('POST', path, shape, body)
+  const command = (path: string) => call<undefined>('POST', path, 'empty')
+  // Some scans and update checks complete without a corresponding publication.
+  async function refresh<T>(result: Promise<ApiResult<T>>, event: DomainEvent) {
+    const response = await result
+    if (response.ok && !signal.aborted) options.onInvalidate?.(event)
+    return response
+  }
+  const network = '/v1/network'
+  const routing = network + '/routing'
+  const config = network + '/config'
+  const platform = '/v1/platform'
 
   return {
-    tokenId: id === null ? null : id.replaceAll('-', '').toLowerCase(),
-    name: text(given['name']),
-    permissions: names.map((name) => name.trim()).filter((name) => name !== '' && name !== 'None'),
-    issuedAt: text(given['issuedAt']),
-    expiresAt: text(given['expiresAt']),
+    getHealth: () => get<{ status: 'ok' }>('/health', 'object'),
+    getSessionIdentity: () => get<SessionIdentity>(auth + '/me', 'session'),
+    logoutSession: () => command(auth + '/logout'),
+    getNetworkStatus: () => get<NetworkStatusDto>(network + '/status'),
+    getRoutingMap: (cursor?: string, limit?: number) =>
+      get<RoutingMapSnapshotDto>(query(routing + '/map', { cursor, limit })),
+    traceRoute: (input: RouteTraceRequestDto) => post<RouteTraceResultDto>(routing + '/trace', input),
+    listProxyGroups: () => get<ProxyGroupSummaryDto[]>(routing + '/groups', 'list'),
+    selectProxy: (group: string, proxyName: string) =>
+      call<SelectProxyResultDto>('PUT', routing + '/groups/' + encodeURIComponent(group) + '/select', 'object', { proxyName }),
+    testExitDelay: (proxyName: string, probeUrl: string, timeoutMs = 5000) =>
+      post<number>(routing + '/delay', { exitName: proxyName, testUrl: probeUrl, timeoutMilliseconds: timeoutMs }, 'number'),
+    startEngine: () => command(network + '/engine/start'),
+    stopEngine: () => command(network + '/engine/stop'),
+    reloadEngine: () => command(network + '/engine/reload'),
+    restartEngine: () => command(network + '/engine/restart'),
+    getNetworkConfig: () => get<NetworkConfigSummaryDto>(config),
+    listConfigRevisions: (limit?: number) => get<RevisionSummary[]>(query(config + '/revisions', { limit }), 'list'),
+    getConfigRevisionDetail: (revisionNumber: number) => get<ConfigRevisionDetailDto>(config + '/revisions/' + String(revisionNumber)),
+    validateNetworkConfig: (
+      canonicalSnapshotJson: string,
+      newSecretPayloads?: Record<string, string>,
+      secretChanges?: readonly SecretChangeDto[],
+    ) =>
+      post<ValidationResponse>(config + '/validate', {
+        canonicalSnapshotJson,
+        ...(newSecretPayloads === undefined ? {} : { newSecretPayloads }),
+        ...(secretChanges === undefined
+          ? {}
+          : {
+              secretChanges: secretChanges.map(({ ownerKind, ownerId, action, secretPayload }) => ({
+                ownerKind,
+                ownerId,
+                action,
+                payloadJson: secretPayload,
+              })),
+            }),
+      }),
+    applyNetworkConfig: ({ secretChanges, ...input }: ApplyConfigRequest) =>
+      call<ConfigApplyResultDto>('PUT', config, 'accepted', {
+        ...input,
+        secretChanges: secretChanges?.map(({ ownerKind, ownerId, action, secretPayload }) =>
+          ({ ownerKind, ownerId, action, payloadJson: secretPayload })),
+      }),
+    rollbackNetworkConfig: (input: RollbackRequest) => post<ConfigApplyResultDto>(config + '/rollback', input, 'accepted'),
+    getConfigOperation: (operationId: string) => get<ConfigOperationStatusDto>(config + '/operations/' + encodeURIComponent(operationId)),
+    getConfigOperationByKey: (clientRequestKey: string) =>
+      get<ConfigOperationStatusDto>(config + '/operations/by-key/' + encodeURIComponent(clientRequestKey)),
+    exportNetworkConfig: () => post<ConfigSnapshot>(config + '/export'),
+    importNetworkConfigPreview: (rawEngineConfigPayload: string) =>
+      post<ConfigImportPreviewDto>(config + '/import', { rawEngineConfigPayload }),
+    getGeodataStatus: () => get<GeodataStatusDto>(network + '/geodata'),
+    fetchGeodata: (input: FetchRequest) => post<MaterializedAssetDto>(network + '/geodata/fetch', input),
+    importGeodata: (input: ImportRequest) => post<MaterializedAssetDto>(network + '/geodata/import', input),
+    getProvidersStatus: () => get<ProvidersStatusDto>(network + '/providers'),
+    syncProvider: (input: SyncRequest) => post<MaterializedAssetDto>(network + '/providers/sync', input),
+    getRecoveryStatus: () => get<RecoveryStatusDto>(network + '/recovery'),
+    setRecoveryMode: (mode: RecoveryMode) => call<RecoveryStatusDto>('PUT', network + '/recovery/mode', 'object', { mode }),
+    resetRecoveryCircuit: () => post<RecoveryStatusDto>(network + '/recovery/reset-circuit'),
+    getGuardStatus: () => get<GuardStatusDto>(network + '/guard'),
+    unsealGuard: () => command(network + '/guard/unseal'),
+    getRoutes: () => get<RouteSummary | RouteSurveyDto>(network + '/routes'),
+    runLeakAudit: () => post<LeakAuditResultDto>(network + '/leak-audit', undefined, 'snapshot'),
+    getMachinePosture: () => get<MachinePostureDto & Snapshot>('/v1/machine/posture'),
+    scanMachinePosture: () => refresh(post<MachinePostureDto>('/v1/machine/posture/scan'), 'machine.posture.updated'),
+    getMachineTampering: () => get<MachineTamperingDto & Snapshot>('/v1/machine/tampering'),
+    scanMachineTampering: () => refresh(post<MachineTamperingDto>('/v1/machine/tampering/scan'), 'machine.tampering.updated'),
+    listAccessTokens: () => get<AccessTokenDto[]>(platform + '/tokens', 'list'),
+    revokeAccessToken: (id: string) => call<undefined>('DELETE', platform + '/tokens/' + encodeURIComponent(id), 'empty'),
+    queryAuditLog: (afterSequence?: number, limit?: number) =>
+      get<AuditSummary | AuditQueryResultDto>(query(platform + '/audit', { afterSequence, limit })),
+    verifyAuditChain: () => post<AuditVerificationResultDto>(platform + '/audit/verify'),
+    queryFsmTransitions: (machine?: string, limit?: number) =>
+      get<FsmTransitionRecord[]>(query(platform + '/transitions', { machine, limit }), 'list'),
+    getUpdateStatus: () => get<UpdateStatusDto>(platform + '/update/status'),
+    checkForUpdate: () => refresh(post<UpdateStatusDto>(platform + '/update/check', undefined, 'snapshot'), 'platform.update.updated'),
   }
 }
 
-/** What is wrong with each field, from either shape a validation failure comes in. */
-function readFields(errors: unknown): string[] {
-  if (Array.isArray(errors)) {
-    return errors.flatMap((entry: unknown) => {
-      if (typeof entry !== 'object' || entry === null) {
-        return []
-      }
+export type Api = ReturnType<typeof createApi>
 
-      const { name, reason } = entry as { name?: unknown; reason?: unknown }
-      return typeof reason === 'string' ? [typeof name === 'string' ? `${name}: ${reason}` : reason] : []
+export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'resync_required' | 'ended'
+
+// EventSource dispatches named events only to exact listeners. Include the current publishers too.
+export const domainEvents = [
+  'network.status.changed', 'network.routing.changed', 'network.config.operation', 'network.config.revision',
+  'network.guard.changed', 'network.recovery.changed', 'network.routes.changed', 'network.assets.changed',
+  'machine.posture.updated', 'machine.tampering.updated', 'platform.audit.appended', 'platform.audit.verified',
+  'platform.access.changed', 'platform.update.updated', 'network.engine', 'network.config', 'network.diagnosis',
+  'network.alert', 'network.recovery', 'network.recovery.proposed', 'machine.posture.regression',
+  'machine.posture.alert', 'machine.tampering.drift', 'machine.tampering.anchor', 'ControlAction', 'runtime.alert',
+] as const
+export type DomainEvent = typeof domainEvents[number]
+export interface StreamEventData extends StreamWatermarkDto {
+  eventKind: DomainEvent
+  occurredAtUtc: string
+  summary: string
+  payload: unknown
+}
+export interface StreamConnected extends StreamWatermarkDto { permission: AccessPermission }
+export interface StreamResync extends StreamWatermarkDto { reason: string }
+export interface StreamHandlers {
+  onState: (state: ConnectionState) => void
+  onEvent: (event: StreamEventData) => void
+  onSessionEnd: (kind: 'session.changed' | 'session.revoked') => void
+  onConnected?: (data: StreamConnected) => void
+  onResync?: (data: StreamResync | null) => void
+}
+
+function readFrame(event: Event): (Record<string, unknown> & StreamWatermarkDto) | null {
+  if (!(event instanceof MessageEvent) || typeof event.data !== 'string') return null
+  try {
+    const value: unknown = JSON.parse(event.data)
+    return record(value) && watermark(value) ? value : null
+  } catch {
+    return null
+  }
+}
+
+export function openEventStream(handlers: StreamHandlers): () => void {
+  handlers.onState('connecting')
+  const stream = new EventSource('/v1/events/stream')
+  let closed = false
+  const close = () => {
+    closed = true
+    stream.close()
+  }
+  const resync = (data: StreamResync | null) => {
+    handlers.onState('resync_required')
+    handlers.onResync?.(data)
+  }
+  stream.onerror = () => {
+    if (!closed) handlers.onState(stream.readyState === EventSource.CLOSED ? 'ended' : 'reconnecting')
+  }
+  for (const kind of ['session.changed', 'session.revoked'] as const) {
+    stream.addEventListener(kind, () => {
+      if (closed) return
+      close()
+      handlers.onSessionEnd(kind)
+      handlers.onState('ended')
     })
   }
-
-  if (typeof errors === 'object' && errors !== null) {
-    return Object.entries(errors).flatMap(([name, reasons]) =>
-      (Array.isArray(reasons) ? reasons : [reasons]).filter((reason): reason is string => typeof reason === 'string').map((reason) => `${name}: ${reason}`),
-    )
-  }
-
-  return []
-}
-
-async function toApiError(response: Response, traceHeader: string | null): Promise<{ refusal: ApiError; problem: unknown }> {
-  let title = response.statusText
-  let detail: string | null = null
-  let problem: unknown = null
-  const said: { kind: string | null; requires: string | null; traceId: string | null; fields: string[] } = { kind: null, requires: null, traceId: traceHeader, fields: [] }
-  try {
-    problem = await response.json()
-    const given = typeof problem === 'object' && problem !== null ? (problem as Record<string, unknown>) : {}
-    title = text(given['title']) ?? title
-    detail = text(given['detail'])
-    said.kind = text(given['kind'])
-    said.requires = text(given['requires'])
-    said.traceId = traceHeader ?? text(given['traceId'])
-    said.fields = readFields(given['errors'])
-  } catch {
-    // A refusal without a problem document, such as 401 and 403, is described by its status alone.
-  }
-
-  return { refusal: new ApiError(response.status, title, detail, said), problem }
-}
-
-/**
- * What a failure is, by the name the daemon gives it. A daemon that names kinds decides this; one that does not
- * yet is read by its status, which is all there is to go by. Never by its text.
- */
-export function kindOfFailure(error: unknown): string {
-  if (error instanceof UnreachableError) {
-    return 'NoAnswer'
-  }
-
-  if (!(error instanceof ApiError)) {
-    return 'Unexpected'
-  }
-
-  if (error.kind !== null) {
-    return error.kind
-  }
-
-  switch (error.status) {
-    case 400:
-      return 'InvalidValue'
-    case 401:
-      return 'Unauthenticated'
-    case 403:
-      return 'Forbidden'
-    case 404:
-      return 'NotFound'
-    case 502:
-    case 504:
-      return 'DaemonUnreachable'
-    case 503:
-      return 'EngineUnavailable'
-    default:
-      return `HTTP ${String(error.status)}`
-  }
-}
-
-/** Says what went wrong in words for the person at the dashboard. */
-export function describeFailure(error: unknown, needs: Permission): string {
-  if (error instanceof UnreachableError) {
-    return 'The daemon did not answer. Is it running?'
-  }
-
-  if (error instanceof ApiError) {
-    switch (kindOfFailure(error)) {
-      case 'Unauthenticated':
-        return 'The access token was not accepted.'
-      case 'Forbidden':
-        return `This access token lacks the ${error.requires ?? needs} permission.`
-      case 'CrossOrigin':
-        return 'The web gateway refused the call: it did not come from the dashboard’s own page.'
-      case 'DaemonUnreachable':
-        return 'The web gateway answered, and the daemon did not.'
-      default:
-        return error.detail ?? (error.fields.length > 0 ? error.fields.join(' ') : error.message)
+  stream.addEventListener('stream.connected', event => {
+    if (closed) return
+    const data = readFrame(event)
+    if (!data || !permission(data['permission'])) {
+      resync(null)
+      return
     }
+    handlers.onState('live')
+    handlers.onConnected?.({ epoch: data.epoch, sequence: data.sequence, permission: data['permission'] })
+  })
+  stream.addEventListener('resync.required', event => {
+    if (closed) return
+    const data = readFrame(event)
+    resync(data && typeof data['reason'] === 'string'
+      ? { epoch: data.epoch, sequence: data.sequence, reason: data['reason'] } : null)
+  })
+  for (const eventKind of domainEvents) {
+    stream.addEventListener(eventKind, event => {
+      if (closed) return
+      const data = readFrame(event)
+      if (!data || data['eventKind'] !== eventKind || typeof data['summary'] !== 'string'
+        || typeof data['occurredAtUtc'] !== 'string' || !Number.isFinite(Date.parse(data['occurredAtUtc']))) {
+        if (eventKind === 'platform.access.changed') {
+          close()
+          handlers.onSessionEnd('session.changed')
+        } else resync(null)
+        return
+      }
+      handlers.onEvent({
+        epoch: data.epoch, sequence: data.sequence, eventKind, occurredAtUtc: data['occurredAtUtc'],
+        summary: data['summary'], payload: data['payload'] ?? null,
+      })
+    })
   }
-
-  return 'Something unexpected went wrong.'
-}
-
-/** A token that is not accepted, whichever way the daemon says so. It ends the session. */
-export function isUnauthenticated(error: unknown): boolean {
-  return error instanceof ApiError && kindOfFailure(error) === 'Unauthenticated'
-}
-
-/** The token lacks a permission. The gateway's own refusals are told apart by their kind and are not this. */
-export function isForbidden(error: unknown): boolean {
-  return error instanceof ApiError && kindOfFailure(error) === 'Forbidden'
-}
-
-/** Nothing answered: not the gateway, or the gateway without the daemon behind it. */
-export function isSilence(error: unknown): boolean {
-  return error instanceof UnreachableError || (error instanceof ApiError && kindOfFailure(error) === 'DaemonUnreachable')
+  return close
 }

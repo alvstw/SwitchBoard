@@ -8,8 +8,8 @@ import { defineConfig } from 'vite'
 const daemon = `https://127.0.0.1:${process.env['SWITCHBOARD_API_PORT'] ?? '7780'}`
 
 // SECURITY INVARIANT: the daemon is accepted by its own certificate and by nothing else, here as everywhere.
-// A token a developer pastes is passed on only to the daemon whose certificate was named; with none named
-// nothing is passed on at all. tools/identity.cs makes one and says where it is.
+// Pin the certificate provisioned by switchboard-installer for switchboard-daemon.
+// Without a certificate, the development server forwards no requests.
 const daemonCertificatePath = process.env['SWITCHBOARD_DAEMON_CERTIFICATE']
 const daemonCertificate = daemonCertificatePath === undefined || daemonCertificatePath === '' ? null : readFileSync(daemonCertificatePath, 'utf8')
 const toDaemon =

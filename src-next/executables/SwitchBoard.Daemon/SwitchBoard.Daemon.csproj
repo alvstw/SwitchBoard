@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>switchboard-daemon</AssemblyName>
+    <RootNamespace>SwitchBoard.Daemon</RootNamespace>
+    <RuntimeIdentifiers>osx-arm64;osx-x64</RuntimeIdentifiers>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Daemon.Tests" />
+    <InternalsVisibleTo Include="SwitchBoard.Cli.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\foundation\SwitchBoard.Transport\SwitchBoard.Transport.csproj" />
+    <ProjectReference Include="..\..\foundation\SwitchBoard.Release\SwitchBoard.Release.csproj" />
+    <ProjectReference Include="..\..\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\..\platform\SwitchBoard.Platform.Abstractions\SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="..\..\modules\Network\SwitchBoard.Network.Contracts\SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="..\..\modules\Network\SwitchBoard.Network.Abstractions\SwitchBoard.Network.Abstractions.csproj" />
+    <ProjectReference Include="..\..\modules\Machine\SwitchBoard.Machine.Contracts\SwitchBoard.Machine.Contracts.csproj" />
+    <ProjectReference Include="..\..\modules\Machine\SwitchBoard.Machine.Abstractions\SwitchBoard.Machine.Abstractions.csproj" />
+    <ProjectReference Include="..\..\composition\SwitchBoard.Composition\SwitchBoard.Composition.csproj" />
+  </ItemGroup>
+</Project>

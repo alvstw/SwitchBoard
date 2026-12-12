@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>switchboard</AssemblyName>
+    <RootNamespace>SwitchBoard.Cli</RootNamespace>
+    <RuntimeIdentifiers>osx-arm64;osx-x64</RuntimeIdentifiers>
+    <PublishAot>true</PublishAot>
+    <IsAotCompatible>true</IsAotCompatible>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Cli.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\foundation\SwitchBoard.Transport\SwitchBoard.Transport.csproj" />
+    <ProjectReference Include="..\..\foundation\SwitchBoard.Release\SwitchBoard.Release.csproj" />
+    <ProjectReference Include="..\..\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\..\modules\Network\SwitchBoard.Network.Contracts\SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="..\..\modules\Machine\SwitchBoard.Machine.Contracts\SwitchBoard.Machine.Contracts.csproj" />
+  </ItemGroup>
+</Project>

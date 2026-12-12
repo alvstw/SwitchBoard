@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>SwitchBoard.Root.MacOS</RootNamespace>
+    <RunsAsRoot>true</RunsAsRoot>
+    <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Root.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\foundation\SwitchBoard.Transport\SwitchBoard.Transport.csproj" />
+    <ProjectReference Include="..\..\modules\Network\SwitchBoard.Network.Contracts\SwitchBoard.Network.Contracts.csproj" />
+  </ItemGroup>
+</Project>

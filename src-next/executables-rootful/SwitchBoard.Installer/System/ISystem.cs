@@ -1,0 +1,40 @@
+namespace SwitchBoard.Installer.System;
+
+public interface ISystem
+{
+    bool IsSandbox { get; }
+    string RootPrefix { get; }
+    IDisposable AcquireLock();
+    void EnsureDirectory(string path, int mode, string owner, string group);
+    void EnsurePrivateFileIfPresent(string path);
+    void PlaceFileAtomically(string path, ReadOnlySpan<byte> content, int mode, string owner, string group);
+    byte[] ReadFileBounded(string path, int maxBytes);
+    bool Exists(string path);
+    bool HasPermissions(string path, int mode, string owner, string group);
+    string? ReadLink(string path);
+    void DeleteFileNoFollow(string path);
+    void DeleteDirectoryRecursive(string path);
+    void SetSymlinkAtomically(string linkPath, string targetPath);
+    void EnsureServiceAccountAndGroup();
+    IReadOnlyList<string> ListOperators();
+    void AddOperator(string user);
+    void RemoveOperator(string user);
+    void InstallScopedSystemTrust(string caPemPath, string caSha256Hex, string policyString);
+    void RemoveScopedSystemTrust(string caSha256Hex);
+    void LoadServiceJob(string plistPath);
+    void UnloadServiceJob(string label, string plistPath);
+    void VerifyEngineConfigOffline(string enginePath, string configPath);
+    void RequestRootLocalUnseal(string localSockPath);
+    void CheckRootStatus(string localSockPath);
+    void CheckDaemonTlsKey(string host, int port, string expectedLeafPublicKeyHash);
+}
+
+internal static class Modes
+{
+    internal const int PrivateDir = 448; // 0700
+    internal const int GroupDir = 488; // 0750
+    internal const int PublicDir = 493; // 0755
+    internal const int PrivateFile = 384; // 0600
+    internal const int GroupFile = 416; // 0640
+    internal const int PublicFile = 420; // 0644
+}

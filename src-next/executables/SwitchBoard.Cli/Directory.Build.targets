@@ -1,0 +1,21 @@
+<Project>
+  <Import Project="../../../Directory.Build.targets" />
+
+  <!-- LibraryImport generates the native calls for descriptor-bound configuration reads. -->
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <!-- Use the SDK's assembly informational version without runtime metadata lookup. -->
+  <Target Name="GenerateCliVersion" BeforeTargets="CoreCompile" DependsOnTargets="GetAssemblyVersion;AddSourceRevisionToInformationalVersion">
+    <PropertyGroup>
+      <_CliVersionSource>$(IntermediateOutputPath)CliVersion.g.cs</_CliVersionSource>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_CliVersionSource)" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="namespace SwitchBoard.Cli%3B internal static class CliVersion { internal const string Value = @&quot;$(InformationalVersion.Replace('&quot;', '&quot;&quot;'))&quot;%3B }" />
+    <ItemGroup>
+      <Compile Include="$(_CliVersionSource)" />
+      <FileWrites Include="$(_CliVersionSource)" />
+    </ItemGroup>
+  </Target>
+</Project>

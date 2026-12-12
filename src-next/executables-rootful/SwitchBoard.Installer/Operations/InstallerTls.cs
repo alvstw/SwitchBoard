@@ -1,0 +1,184 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using SwitchBoard.Installer.Layout;
+using SwitchBoard.Installer.System;
+using SwitchBoard.Installer.Tls;
+using static SwitchBoard.Installer.Layout.InstallerLayout;
+using static SwitchBoard.Installer.Operations.ReleaseStaging;
+
+namespace SwitchBoard.Installer.Operations;
+
+internal sealed class InstallerTls(ISystem system, InstallerLayout layout, InstallerStateStore store, TimeProvider clock)
+{
+    private X509Certificate2 ReadCertificate(string path) =>
+        X509Certificate2.CreateFromPem(Encoding.UTF8.GetString(system.ReadFileBounded(path, 16384)));
+
+    private void LoadKey(ECDsa key, string path)
+    {
+        var bytes = system.ReadFileBounded(path, 4096);
+        var chars = Encoding.UTF8.GetChars(bytes);
+        try
+        {
+            key.ImportFromPem(chars);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            Array.Clear(chars);
+        }
+    }
+
+    private void PlaceKey(string path, ECDsa key, int mode, string group)
+    {
+        var bytes = key.ExportPkcs8PrivateKey();
+        var pem = PemEncoding.WriteUtf8("PRIVATE KEY"u8, bytes);
+        try
+        {
+            system.PlaceFileAtomically(path, pem, mode, RootUser, group);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            CryptographicOperations.ZeroMemory(pem);
+        }
+    }
+
+    // A failed install leaves the fingerprint on disk. Only a committed installation can have a prior opt-out.
+    internal static bool ShouldInstallTrust(bool sandbox, bool noTrust, bool installing, CaTrustRecord? previous) =>
+        !sandbox && !noTrust && (installing || previous is not { InstalledToSystemTrust: false });
+
+    internal void Reconcile(bool noTrust, bool installing)
+    {
+        var record = store.ReadCaTrustRecord();
+        var installTrust = ShouldInstallTrust(system.IsSandbox, noTrust, installing, record);
+        if (record is null)
+        {
+            using var pair = ScopedRootCaGenerator.Generate(clock);
+            Validate(pair.CaCertificate, pair.LeafCertificate, pair.CaKey, pair.LeafKey);
+            PlaceKey(layout.CaKeyPath, pair.CaKey, Modes.PrivateFile, WheelGroup);
+            system.PlaceFileAtomically(layout.CaPemPath, Encoding.UTF8.GetBytes(pair.CaCertificate.ExportCertificatePem()),
+                Modes.PrivateFile, RootUser, WheelGroup);
+            PlaceLeaf(pair);
+            record = new(1, Hash(pair.CaCertificate.RawData), "ssl", DashboardHost, false, clock.GetUtcNow());
+            store.WriteCaTrustRecord(record);
+        }
+        else
+        {
+            using var ca = ReadCertificate(layout.CaPemPath);
+            if (record.CaSha256Hex != Hash(ca.RawData))
+            {
+                throw new InvalidDataException("The recorded CA was replaced.");
+            }
+
+            if (!system.HasPermissions(layout.CaKeyPath, Modes.PrivateFile, RootUser, WheelGroup))
+            {
+                throw new InvalidDataException("Unsafe CA private key permissions. The CA must be replaced.");
+            }
+
+            using var caKey = ECDsa.Create();
+            LoadKey(caKey, layout.CaKeyPath);
+            if (!ScopedRootCaGenerator.Matches(ca, caKey))
+            {
+                throw new InvalidDataException("The CA signing key does not match the recorded CA.");
+            }
+
+            if (!LeafUsable(ca, caKey))
+            {
+                using var pair = ScopedRootCaGenerator.IssueLeaf(ca, caKey, clock.GetUtcNow());
+                Validate(ca, pair.LeafCertificate, caKey, pair.LeafKey);
+                PlaceLeaf(pair);
+            }
+        }
+
+        Observe();
+        if (installTrust)
+        {
+            system.InstallScopedSystemTrust(layout.CaPemPath, record.CaSha256Hex, DashboardHost);
+            store.WriteCaTrustRecord(record with { InstalledToSystemTrust = true, InstalledAtUtc = clock.GetUtcNow() });
+        }
+    }
+
+    private bool LeafUsable(X509Certificate2 ca, ECDsa caKey)
+    {
+        if (!system.Exists(layout.LeafPemPath) || !system.Exists(layout.LeafKeyPath) ||
+            !system.HasPermissions(layout.LeafKeyPath, Modes.GroupFile, RootUser, ServiceUser) ||
+            !system.HasPermissions(layout.LeafPemPath, Modes.GroupFile, RootUser, ServiceUser))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var leaf = ReadCertificate(layout.LeafPemPath);
+            using var key = ECDsa.Create();
+            LoadKey(key, layout.LeafKeyPath);
+            Validate(ca, leaf, caKey, key);
+            return leaf.NotAfter.ToUniversalTime() > clock.GetUtcNow().UtcDateTime.AddDays(14);
+        }
+        catch (Exception e) when (e is CryptographicException or ArgumentException or InvalidDataException or InstallerFailure)
+        {
+            return false;
+        }
+    }
+
+    private void PlaceLeaf(ScopedCertificates pair)
+    {
+        PlaceKey(layout.LeafKeyPath, pair.LeafKey, Modes.GroupFile, ServiceUser);
+        system.PlaceFileAtomically(layout.LeafPemPath, Encoding.UTF8.GetBytes(pair.LeafCertificate.ExportCertificatePem()),
+            Modes.GroupFile, RootUser, ServiceUser);
+    }
+
+    private void Validate(X509Certificate2 ca, X509Certificate2 leaf, ECDsa caKey, ECDsa leafKey)
+    {
+        InstallerStateStore.Require(ScopedRootCaGenerator.ValidateCertificateScope(ca, leaf, clock.GetUtcNow()));
+        if (!ScopedRootCaGenerator.Matches(ca, caKey) || !ScopedRootCaGenerator.Matches(leaf, leafKey))
+        {
+            throw new InvalidDataException("A TLS private key does not match its certificate.");
+        }
+    }
+
+    internal string Observe()
+    {
+        if (!system.HasPermissions(layout.CaKeyPath, Modes.PrivateFile, RootUser, WheelGroup) ||
+            !system.HasPermissions(layout.LeafKeyPath, Modes.GroupFile, RootUser, ServiceUser))
+        {
+            throw new InvalidDataException("Unsafe TLS key permissions.");
+        }
+
+        using var ca = ReadCertificate(layout.CaPemPath);
+        using var leaf = ReadCertificate(layout.LeafPemPath);
+        using var caKey = ECDsa.Create();
+        using var leafKey = ECDsa.Create();
+        LoadKey(caKey, layout.CaKeyPath);
+        LoadKey(leafKey, layout.LeafKeyPath);
+        Validate(ca, leaf, caKey, leafKey);
+        if (store.ReadCaTrustRecord()?.CaSha256Hex != Hash(ca.RawData))
+        {
+            throw new InvalidDataException("CA trust fingerprint mismatch.");
+        }
+
+        return Hash(leaf.PublicKey.ExportSubjectPublicKeyInfo());
+    }
+
+    internal void Remove()
+    {
+        var record = store.ReadCaTrustRecord();
+        if (record is null && system.Exists(layout.CaPemPath))
+        {
+            throw new InvalidDataException("Missing CA trust record. Preserve the CA for recovery.");
+        }
+
+        if (record is { InstalledToSystemTrust: true })
+        {
+            using var ca = ReadCertificate(layout.CaPemPath);
+            if (Hash(ca.RawData) != record.CaSha256Hex)
+            {
+                throw new InvalidDataException("Refusing to remove an unrecorded CA.");
+            }
+
+            system.RemoveScopedSystemTrust(record.CaSha256Hex);
+            store.WriteCaTrustRecord(record with { InstalledToSystemTrust = false });
+        }
+    }
+}

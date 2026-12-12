@@ -1,0 +1,548 @@
+using System.Text;
+using SwitchBoard.Kernel;
+using SwitchBoard.Network.Abstractions;
+using SwitchBoard.Network.Application.Connectivity;
+using SwitchBoard.Network.Contracts.Configuration;
+using SwitchBoard.Network.Domain.Configuration;
+using SwitchBoard.Network.Domain.Engine;
+using SwitchBoard.Network.Internal.Configuration;
+using SwitchBoard.Network.Internal.Engine;
+using SwitchBoard.Platform.Abstractions;
+using SwitchBoard.Platform.Contracts.Access;
+
+namespace SwitchBoard.Network.Application.Configuration;
+
+public sealed partial class NetworkConfigHandlers(
+    INetworkConfigStore store,
+    IEngineConfigCompiler compiler,
+    IMaterializedAssetRepository assets,
+    IRootSupervisorGateway supervisor,
+    NetworkMonitorHost monitor,
+    IEventStreamHub events,
+    TimeProvider clock,
+    string materializedProviderRootPath,
+    IEngineConfigImporter? importer = null)
+{
+    public async ValueTask<Result<NetworkConfigSummaryDto>> GetConfigAsync(
+        GetNetworkConfigQuery query, CancellationToken cancellationToken = default)
+    {
+        var state = await store.GetRevisionStateAsync(cancellationToken);
+        if (state.IsFailure) return state.Error;
+        var active = await store.LoadActiveAsync(cancellationToken);
+        if (active.IsFailure) return active.Error;
+        var current = await store.GetRevisionStateAsync(cancellationToken);
+        if (current.IsFailure) return current.Error;
+        if (state.Value != current.Value) return new ConflictError("Revision changed during the configuration read.");
+        var config = active.Value;
+        string? snapshot = null;
+        if (config is not null && query.CallerPermission == AccessPermission.Administer)
+        {
+            var export = CanonicalConfigJsonCodec.Export(config);
+            if (export.IsFailure) return export.Error;
+            snapshot = export.Value;
+        }
+
+        return new NetworkConfigSummaryDto(state.Value.ActiveRevisionNumber, state.Value.PreviousGoodRevisionNumber,
+            config?.Traffic.Mode, config?.Traffic.GuardMode, config?.Traffic.GuardFaultPolicy,
+            (int?)config?.Traffic.GuardFaultReleaseTimeout.TotalSeconds, config?.Traffic.BlockIpv6WhenEngineIpv6Disabled,
+            config?.Basic.ProxyPort.Value, config?.Basic.Mode, config?.Tunnel.Stack, config?.Dns.ResolutionMode,
+            config?.Exits.Count ?? 0, config?.ProxyProviders.Count ?? 0, config?.ProxyGroups.Count ?? 0,
+            config?.RuleProviders.Count ?? 0, config?.Rules.Count ?? 0, config?.Warnings ?? [], snapshot);
+    }
+
+    public async ValueTask<Result<IReadOnlyList<ConfigRevisionSummaryDto>>> ListRevisionsAsync(
+        ListConfigRevisionsQuery query, CancellationToken cancellationToken = default)
+    {
+        if (query.Limit is < 1 or > 50) return new InvalidValueError("Revision limit must be 1..50.");
+        var state = await store.GetRevisionStateAsync(cancellationToken);
+        if (state.IsFailure) return state.Error;
+        var history = await store.ListRevisionsAsync(query.Limit, cancellationToken);
+        if (history.IsFailure) return history.Error;
+        return history.Value.Select(r => new ConfigRevisionSummaryDto(r.RevisionNumber, r.CompiledSha256Hex,
+            r.RequiresRestart, r.CreatedBy, r.Summary, r.CreatedAtUtc, r.MaterializedOnRoot,
+            r.RevisionNumber == state.Value.ActiveRevisionNumber,
+            r.RevisionNumber == state.Value.PreviousGoodRevisionNumber)).ToArray();
+    }
+
+    public async ValueTask<Result<string>> ExportRedactedAsync(
+        ExportRedactedConfigQuery query, CancellationToken cancellationToken = default)
+    {
+        var active = await store.LoadActiveAsync(cancellationToken);
+        if (active.IsFailure) return active.Error;
+        return active.Value is null
+            ? new NotFoundError("No active configuration.")
+            : CanonicalConfigJsonCodec.Export(active.Value);
+    }
+
+    // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+    // Imported secrets are counted and discarded here; only the secret-free canonical preview is returned.
+    public ValueTask<Result<ConfigImportPreviewDto>> ImportConfigAsync(
+        ImportNetworkConfigCommand command, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (importer is null)
+            return ValueTask.FromResult<Result<ConfigImportPreviewDto>>(
+                new UnavailableError("Configuration importer is not configured."));
+
+        if (string.IsNullOrWhiteSpace(command.RawEngineConfigPayload) ||
+            Encoding.UTF8.GetByteCount(command.RawEngineConfigPayload) > NetworkLimits.MaxCompiledConfigBytes)
+        {
+            return ValueTask.FromResult<Result<ConfigImportPreviewDto>>(new ConfigImportPreviewDto(
+                Valid: false,
+                CanonicalSnapshotJson: null,
+                ExtractedSecretCount: 0,
+                StrippedManagedKeys: [],
+                Warnings: [],
+                Errors: ["Legacy configuration payload must be non-empty and within the 4 MiB limit."]));
+        }
+
+        var imported = importer.Import(command.RawEngineConfigPayload, clock);
+        if (imported.IsFailure)
+        {
+            if (imported.Error.Code is ErrorCode.Unavailable or ErrorCode.Timeout or ErrorCode.Internal)
+                return ValueTask.FromResult<Result<ConfigImportPreviewDto>>(imported.Error);
+
+            return ValueTask.FromResult<Result<ConfigImportPreviewDto>>(new ConfigImportPreviewDto(
+                Valid: false,
+                CanonicalSnapshotJson: null,
+                ExtractedSecretCount: 0,
+                StrippedManagedKeys: [],
+                Warnings: [],
+                Errors: [imported.Error.Message]));
+        }
+
+        var value = imported.Value;
+        var warnings = value.Configuration.Warnings
+            .Concat(value.Warnings)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var exported = CanonicalConfigJsonCodec.Export(value.Configuration);
+        if (exported.IsFailure)
+        {
+            return ValueTask.FromResult<Result<ConfigImportPreviewDto>>(new ConfigImportPreviewDto(
+                Valid: false,
+                CanonicalSnapshotJson: null,
+                ExtractedSecretCount: value.ExtractedSecrets.Count,
+                StrippedManagedKeys: value.StrippedManagedKeys,
+                Warnings: warnings,
+                Errors: [exported.Error.Message]));
+        }
+
+        return ValueTask.FromResult<Result<ConfigImportPreviewDto>>(new ConfigImportPreviewDto(
+            Valid: true,
+            CanonicalSnapshotJson: exported.Value,
+            ExtractedSecretCount: value.ExtractedSecrets.Count,
+            StrippedManagedKeys: value.StrippedManagedKeys,
+            Warnings: warnings,
+            Errors: []));
+    }
+
+    // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+    // Imports legacy configuration and hands extracted secrets directly to staged apply without returning them.
+    public async ValueTask<Result<ConfigApplyResultDto>> ImportAndApplyConfigAsync(
+        ImportAndApplyNetworkConfigCommand command, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (importer is null)
+            return new UnavailableError("Configuration importer is not configured.");
+
+        if (string.IsNullOrWhiteSpace(command.RawEngineConfigPayload) ||
+            Encoding.UTF8.GetByteCount(command.RawEngineConfigPayload) > NetworkLimits.MaxCompiledConfigBytes)
+            return new InvalidValueError("Legacy configuration payload must be non-empty and within the 4 MiB limit.");
+
+        var imported = importer.Import(command.RawEngineConfigPayload, clock);
+        if (imported.IsFailure) return imported.Error;
+
+        var exported = CanonicalConfigJsonCodec.Export(imported.Value.Configuration);
+        if (exported.IsFailure) return exported.Error;
+
+        var secrets = imported.Value.ExtractedSecrets.ToDictionary(
+            static pair => pair.Key.Value,
+            static pair => pair.Value);
+        var apply = new ApplyNetworkConfigCommand(
+            exported.Value,
+            command.Summary,
+            command.Context,
+            secrets,
+            command.ExpectedActiveRevision,
+            command.ClientRequestKey);
+        return await ApplyConfigAsync(apply, cancellationToken);
+    }
+
+    public async ValueTask<Result<ConfigValidationResultDto>> ValidateConfigAsync(
+        ValidateNetworkConfigCommand command, CancellationToken cancellationToken = default)
+    {
+        var parsed = CanonicalConfigJsonCodec.Deserialize(command.CanonicalSnapshotJson);
+        if (parsed.IsFailure) return new ConfigValidationResultDto(false, false, null, [], [parsed.Error.Message]);
+        var config = parsed.Value;
+        var active = await store.LoadActiveAsync(cancellationToken);
+        if (active.IsFailure) return active.Error;
+        var prepared = await PrepareAsync(config, command.NewSecretPayloads, active.Value, cancellationToken);
+        if (prepared.IsFailure)
+        {
+            if (prepared.Error.Code is ErrorCode.Unavailable or ErrorCode.Timeout or ErrorCode.Internal)
+                return prepared.Error;
+            return new ConfigValidationResultDto(false, false, null, config.Warnings, [prepared.Error.Message]);
+        }
+
+        return new ConfigValidationResultDto(true, prepared.Value.Compiled.RequiresProcessRestart,
+            prepared.Value.Digest.Value, config.Warnings, []);
+    }
+
+    private sealed record Candidate(CompiledEngineConfig Compiled, ContentDigest Digest,
+        IReadOnlyList<StoredSecretVersion> NewSecrets, string Snapshot);
+
+    private static IEnumerable<(SecretReference Secret, SecretOwnerKind Kind, Guid Owner)> References(
+        NetworkConfiguration config)
+    {
+        foreach (var exit in config.Exits)
+            if (exit.SecretRef is { } id) yield return (id, SecretOwnerKind.Exit, exit.Id);
+        foreach (var proxy in config.ProxyProviders)
+            if (proxy.RemoteUrlSecretRef is { } id) yield return (id, SecretOwnerKind.ProxyProvider, proxy.Id);
+        foreach (var rule in config.RuleProviders)
+            if (rule.RemoteUrlSecretRef is { } id) yield return (id, SecretOwnerKind.RuleProvider, rule.Id);
+    }
+
+    private async ValueTask<Result<Candidate>> PrepareAsync(NetworkConfiguration config,
+        IReadOnlyDictionary<Guid, string>? supplied, NetworkConfiguration? active, CancellationToken ct)
+    {
+        var snapshot = CanonicalConfigJsonCodec.Export(config);
+        if (snapshot.IsFailure) return snapshot.Error;
+
+        // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+        // Resolve only referenced versions. Rotation is insert-only, bound to one owner at staging.
+        var seen = new HashSet<SecretReference>();
+        var existing = new List<SecretReference>();
+        var versions = new List<StoredSecretVersion>();
+        var resolved = new Dictionary<SecretReference, string>();
+        foreach (var (secret, kind, owner) in References(config))
+        {
+            if (!seen.Add(secret)) return new InvalidValueError("A secret version must have a single owner.");
+            if (supplied is not null && supplied.TryGetValue(secret.Value, out var payload))
+            {
+                if (string.IsNullOrEmpty(payload) || Encoding.UTF8.GetByteCount(payload) > 16_384)
+                    return new InvalidValueError("Invalid secret payload size.");
+                versions.Add(new(secret, kind, owner, payload, clock.GetUtcNow()));
+                resolved.Add(secret, payload);
+            }
+            else
+            {
+                existing.Add(secret);
+            }
+        }
+
+        if (versions.Count != (supplied?.Count ?? 0))
+            return new InvalidValueError("A supplied secret is not referenced by the candidate.");
+        if (existing.Count != 0)
+        {
+            var stored = await store.LoadSecretsForReferencesAsync(existing, ct);
+            if (stored.IsFailure) return stored.Error;
+            foreach (var secret in existing)
+            {
+                if (!stored.Value.TryGetValue(secret, out var payload) || string.IsNullOrEmpty(payload))
+                    return new NotFoundError("A referenced secret version is missing.");
+                resolved.Add(secret, payload);
+            }
+        }
+
+        var compiled = compiler.Compile(config, resolved, active, materializedProviderRootPath);
+        if (compiled.IsFailure) return compiled.Error;
+        var digest = ContentDigest.Create(compiled.Value.PayloadSha256Hex);
+        if (digest.IsFailure) return digest.Error;
+        var required = config.RequiredGeodataKinds.Union(compiled.Value.RequiredGeodataKinds).ToHashSet();
+        if (required.Count != 0)
+        {
+            var installed = await assets.ListByKindAsync(MaterializedAssetKind.Geodata, ct);
+            if (installed.IsFailure) return installed.Error;
+            required.RemoveWhere(kind => installed.Value.Any(asset =>
+                asset.AssetKind == MaterializedAssetKind.Geodata && asset.Name == kind.ToString() && asset.SizeBytes > 0));
+            if (required.Count != 0) return new GeodataRequiredError(required);
+        }
+
+        return new Candidate(compiled.Value, digest.Value, versions, snapshot.Value);
+    }
+
+    public ValueTask<Result<ConfigApplyResultDto>> ApplyConfigAsync(
+        ApplyNetworkConfigCommand command, CancellationToken cancellationToken = default) =>
+        monitor.PlannedAsync(true, ct => ApplyAsync(command, ct), cancellationToken);
+
+    private async ValueTask<Result<ConfigApplyResultDto>> ApplyAsync(ApplyNetworkConfigCommand command, CancellationToken ct)
+    {
+        if (command.Summary is null || command.Summary.Any(char.IsControl) || Encoding.UTF8.GetByteCount(command.Summary) > 256)
+            return new InvalidValueError("Invalid revision summary.");
+        if (string.IsNullOrEmpty(command.CanonicalSnapshotJson)
+            || Encoding.UTF8.GetByteCount(command.CanonicalSnapshotJson) > NetworkLimits.MaxCompiledConfigBytes)
+            return new InvalidValueError("Invalid configuration size.");
+        if (command.SecretChanges is not null && command.NewSecretPayloads is { Count: > 0 })
+            return new InvalidValueError("Use only one secret input format.");
+        if (command.NewSecretPayloads is { } supplied && (supplied.Count >
+            NetworkLimits.MaxExits + NetworkLimits.MaxProxyProviders + NetworkLimits.MaxRuleProviders
+            || supplied.Values.Any(p => string.IsNullOrEmpty(p) || Encoding.UTF8.GetByteCount(p) > 16_384)))
+            return new InvalidValueError("Invalid secret input.");
+        var valid = SecretChanges.Validate(command.SecretChanges ?? []);
+        if (valid.IsFailure) return valid.Error;
+        var actor = command.Context.Actor.Identifier;
+        string? digest = null;
+        if (command.ClientRequestKey is { } key)
+        {
+            digest = ApplyDigest(command);
+            var existing = await ReplayAsync(actor, key, digest, ct);
+            if (existing.IsFailure) return existing.Error;
+            if (existing.Value is { } prior) return prior;
+        }
+        var state = await store.GetRevisionStateAsync(ct);
+        if (state.IsFailure) return state.Error;
+        if (command.ExpectedActiveRevision is { } expectedRevision && expectedRevision != (state.Value.ActiveRevisionNumber ?? 0))
+            return RevisionConflict(state.Value.ActiveRevisionNumber);
+        var active = await store.LoadActiveAsync(ct);
+        if (active.IsFailure) return active.Error;
+        var changes = command.SecretChanges is null ? null : new SecretChanges(active.Value, command.SecretChanges, clock);
+        var parsed = CanonicalConfigJsonCodec.Deserialize(command.CanonicalSnapshotJson, changes is null ? null : changes.Bind);
+        if (parsed.IsFailure) return parsed.Error;
+        var config = parsed.Value;
+        var prepared = await PrepareAsync(config, changes?.Payloads ?? command.NewSecretPayloads, active.Value, ct);
+        if (prepared.IsFailure) return prepared.Error;
+        var candidate = prepared.Value;
+        var compiled = candidate.Compiled;
+        var operationId = EntityId.NewGuidV7(clock);
+
+        // SECURITY INVARIANT: INV-CONFIG-DURABLE-RECONCILE
+        // Only the store allocates revision numbers. A lost reply leaves durable intent for reconciliation.
+        var staged = await store.StageCandidateAsync(operationId, config, candidate.Snapshot, candidate.NewSecrets,
+            candidate.Digest, compiled.RequiresProcessRestart, command.Context.Actor.Identifier, command.Summary,
+            clock.GetUtcNow(), ct);
+        if (staged.IsFailure) return staged.Error;
+        var binding = await BindRequestAsync(operationId, actor, command.ClientRequestKey, digest,
+            staged.Value.ExpectedActiveRevisionNumber, state.Value.ActiveRevisionNumber ?? 0);
+        if (binding.IsFailure) return binding.Error;
+        var revision = staged.Value.CandidateRevisionNumber;
+        var expected = staged.Value.ExpectedActiveRevisionNumber ?? 0;
+        var reply = await supervisor.SubmitRevisionAsync(revision, expected, candidate.Digest.Value,
+            compiled.Payload, compiled.RequiresProcessRestart, ct);
+        var observation = reply.IsSuccess ? reply : await supervisor.GetStatusAsync(ct);
+        if (observation.IsFailure) return reply.Error;
+        var status = observation.Value;
+        var outcome = Observe(status, revision);
+        if (outcome == ConfigApplyOutcome.Pending)
+        {
+            if (reply.IsFailure) return reply.Error;
+            return new ConfigApplyResultDto(operationId, revision, status.ActiveRevision, outcome,
+                compiled.RequiresProcessRestart, "Awaiting supervisor confirmation.", config.Warnings);
+        }
+
+        // A client disconnect cannot undo an observed outcome. Finish the local transaction independently.
+        ct = CancellationToken.None;
+        var committed = outcome == ConfigApplyOutcome.Committed;
+        var complete = await store.CompleteApplyOperationAsync(operationId, outcome, committed ? config : null,
+            Positive(status.ActiveRevision), clock.GetUtcNow(), cancellationToken: ct);
+        if (complete.IsFailure) return complete.Error;
+        var warnings = new List<string>(config.Warnings);
+        if (committed)
+        {
+            await SynchronizeAsync(config, warnings, ct);
+        }
+
+        var pruned = await store.PruneUnreferencedHistoryAndSecretsAsync(ct);
+        if (pruned.IsFailure) warnings.Add("Revision history maintenance failed.");
+        Publish(revision, outcome);
+        return new ConfigApplyResultDto(operationId, revision, status.ActiveRevision, outcome,
+            compiled.RequiresProcessRestart, outcome == ConfigApplyOutcome.RollbackFailed
+                ? "Rollback failed. Verify the active configuration before repair." : null, warnings);
+    }
+
+    private static long? Positive(long value) => value > 0 ? value : null;
+
+    private static long? Previous(SupervisorStatusSnapshot status) =>
+        status.PreviousGoodRevision == status.ActiveRevision ? null : Positive(status.PreviousGoodRevision);
+
+    private static ConfigApplyOutcome Observe(SupervisorStatusSnapshot status, long revision)
+    {
+        if (status.InFlightRevision is not null || status.LastOutcomeName == "Pending"
+            || status.RevisionPhase is not (ConfigRevisionPhase.Idle or ConfigRevisionPhase.Committed
+                or ConfigRevisionPhase.RolledBack or ConfigRevisionPhase.RollbackFailed))
+            return ConfigApplyOutcome.Pending;
+
+        if (status.LastOutcomeCandidateRevision == revision)
+        {
+            switch (status.LastOutcomeName)
+            {
+                case "Rejected": return ConfigApplyOutcome.Rejected;
+                case "RolledBack": return ConfigApplyOutcome.RolledBack;
+                case "RollbackFailed": return ConfigApplyOutcome.RollbackFailed;
+                case "Committed": break;
+                default: return ConfigApplyOutcome.Pending;
+            }
+        }
+
+        return status.ActiveRevision == revision && status.RevisionPhase != ConfigRevisionPhase.RollbackFailed
+            ? ConfigApplyOutcome.Committed : ConfigApplyOutcome.Pending;
+    }
+
+    private async ValueTask SynchronizeAsync(NetworkConfiguration config, List<string> warnings, CancellationToken ct)
+    {
+        var traffic = config.Traffic;
+        var mode = traffic.Mode == TrafficMode.Tun ? traffic.GuardMode : GuardMode.Off;
+        var guard = await supervisor.SetGuardConfigAsync(mode, traffic.GuardFaultPolicy,
+            (int)traffic.GuardFaultReleaseTimeout.TotalSeconds, config.Basic.Ipv6 || traffic.BlockIpv6WhenEngineIpv6Disabled,
+            mode == GuardMode.GuardTunnel ? config.DeriveSessionDnsTarget() : null, ct);
+        if (guard.IsFailure)
+        {
+            warnings.Add("Guard settings were not confirmed. Check guard status before changing traffic.");
+            return;
+        }
+
+        int? shared = config.Basic.ProxyPort.IsEnabled ? config.Basic.ProxyPort.Value : null;
+        var proxy = traffic.Mode == TrafficMode.SystemProxy
+            ? await supervisor.ApplySystemProxyAsync(config.Basic.HttpPort?.Value ?? shared,
+                config.Basic.SocksPort?.Value ?? shared, traffic.SystemProxyBypassHosts, ct)
+            : await supervisor.RestoreSystemProxyAsync(ct);
+        if (proxy.IsFailure) warnings.Add("System proxy settings were not confirmed.");
+    }
+
+    public ValueTask<Result<ConfigApplyResultDto>> RollbackConfigAsync(
+        RollbackNetworkConfigCommand command, CancellationToken cancellationToken = default) =>
+        monitor.PlannedAsync(true, ct => RollbackAsync(command, ct), cancellationToken);
+
+    private async ValueTask<Result<ConfigApplyResultDto>> RollbackAsync(RollbackNetworkConfigCommand command, CancellationToken ct)
+    {
+        var actor = command.Context.Actor.Identifier;
+        string? digest = null;
+        if (command.ClientRequestKey is { } key)
+        {
+            digest = Sha256(FormattableString.Invariant($"rollback|{command.TargetRevision}|{command.ExpectedActiveRevision}"));
+            var existing = await ReplayAsync(actor, key, digest, ct);
+            if (existing.IsFailure) return existing.Error;
+            if (existing.Value is { } prior) return prior;
+        }
+        var state = await store.GetRevisionStateAsync(ct);
+        if (state.IsFailure) return state.Error;
+        if (command.ExpectedActiveRevision is { } expected && expected != (state.Value.ActiveRevisionNumber ?? 0))
+            return RevisionConflict(state.Value.ActiveRevisionNumber);
+        var target = command.TargetRevision ?? state.Value.PreviousGoodRevisionNumber;
+        if (target is not > 0 || target == state.Value.ActiveRevisionNumber)
+            return new ConflictError("No distinct rollback target.");
+        var revision = await store.GetRevisionAsync(target.Value, ct);
+        if (revision.IsFailure) return revision.Error;
+        if (revision.Value is not { MaterializedOnRoot: true } row || row.RevisionNumber != target)
+            return new NotFoundError("Rollback revision is not materialized on the supervisor.");
+        var config = CanonicalConfigJsonCodec.Deserialize(row.CanonicalSnapshotJson);
+        if (config.IsFailure) return config.Error;
+        var operation = EntityId.NewGuidV7(clock);
+        var staged = await store.StageRollbackAsync(operation, target.Value, state.Value.ActiveRevisionNumber,
+            clock.GetUtcNow(), ct);
+        if (staged.IsFailure) return staged.Error;
+        var binding = await BindRequestAsync(operation, actor, command.ClientRequestKey, digest,
+            state.Value.ActiveRevisionNumber, command.ExpectedActiveRevision);
+        if (binding.IsFailure) return binding.Error;
+        var reply = await supervisor.RollbackRevisionAsync(target, ct);
+        var observation = reply.IsSuccess ? reply : await supervisor.GetStatusAsync(ct);
+        if (observation.IsFailure) return reply.Error;
+        var status = observation.Value;
+        if (status.ActiveRevision != target || status.InFlightRevision is not null ||
+            status.RevisionPhase is not (ConfigRevisionPhase.RolledBack or ConfigRevisionPhase.Committed))
+        {
+            if (reply.IsFailure && status.RevisionPhase != ConfigRevisionPhase.RollbackFailed) return reply.Error;
+            var outcome = status.RevisionPhase == ConfigRevisionPhase.RollbackFailed
+                ? ConfigApplyOutcome.RollbackFailed : ConfigApplyOutcome.Pending;
+            if (outcome == ConfigApplyOutcome.RollbackFailed)
+            {
+                var failed = await store.CompleteApplyOperationAsync(operation, outcome, null,
+                    Positive(status.ActiveRevision), clock.GetUtcNow(), cancellationToken: CancellationToken.None);
+                if (failed.IsFailure) return failed.Error;
+            }
+            return new ConfigApplyResultDto(operation, target.Value, status.ActiveRevision, outcome, true, null, []);
+        }
+        ct = CancellationToken.None;
+        var result = await store.ReconcileActiveRevisionAsync(target.Value, config.Value, Previous(status), clock.GetUtcNow(), ct);
+        if (result.IsFailure) return result.Error;
+        var complete = await store.CompleteApplyOperationAsync(operation, ConfigApplyOutcome.RolledBack, null,
+            target.Value, clock.GetUtcNow(), cancellationToken: ct);
+        if (complete.IsFailure) return complete.Error;
+        var warnings = new List<string>(config.Value.Warnings);
+        await SynchronizeAsync(config.Value, warnings, ct);
+        Publish(target.Value, ConfigApplyOutcome.RolledBack);
+        return new ConfigApplyResultDto(operation, target.Value, target.Value, ConfigApplyOutcome.RolledBack, true, null, warnings);
+    }
+
+    public async ValueTask<UnitResult> ReconcileStartupAsync(
+        ReconcileNetworkStartupCommand command, CancellationToken cancellationToken = default)
+    {
+        var result = await monitor.PlannedAsync(true, ReconcileAsync, cancellationToken);
+        return result.IsFailure ? result.Error : UnitResult.Success();
+    }
+
+    private async ValueTask<Result<bool>> ReconcileAsync(CancellationToken ct)
+    {
+        var observation = await supervisor.GetStatusAsync(ct);
+        if (observation.IsFailure) return observation.Error;
+        var status = observation.Value;
+        var pending = await store.ListPendingOperationsAsync(ct);
+        if (pending.IsFailure) return pending.Error;
+
+        // SECURITY INVARIANT: INV-CONFIG-DURABLE-RECONCILE
+        // Never infer refusal from silence or promote a candidate just because it was staged.
+        foreach (var operation in pending.Value)
+        {
+            var revision = operation.CandidateRevisionNumber;
+            var outcome = Observe(status, revision);
+            if (outcome == ConfigApplyOutcome.Pending) continue;
+            NetworkConfiguration? promoted = null;
+            if (outcome == ConfigApplyOutcome.Committed)
+            {
+                var retained = await store.GetRevisionAsync(revision, ct);
+                if (retained.IsFailure) return retained.Error;
+                if (retained.Value is not { } row || row.RevisionNumber != revision)
+                    return new NotFoundError("Pending revision is absent from local history.");
+                // A pending apply creates an unmaterialized candidate. A rollback targets an
+                // already materialized revision and must not be committed as a new candidate.
+                if (row.MaterializedOnRoot)
+                {
+                    outcome = ConfigApplyOutcome.RolledBack;
+                }
+                else
+                {
+                    var snapshot = CanonicalConfigJsonCodec.Deserialize(row.CanonicalSnapshotJson);
+                    if (snapshot.IsFailure) return snapshot.Error;
+                    promoted = snapshot.Value;
+                }
+            }
+
+            var complete = await store.CompleteApplyOperationAsync(operation.OperationId, outcome, promoted,
+                Positive(status.ActiveRevision), clock.GetUtcNow(), cancellationToken: ct);
+            if (complete.IsFailure) return complete.Error;
+            Publish(revision, outcome);
+        }
+
+        if (status.InFlightRevision is not null || status.RevisionPhase == ConfigRevisionPhase.RollbackFailed)
+            return new ConflictError("Supervisor revision is not settled.");
+        var state = await store.GetRevisionStateAsync(ct);
+        if (state.IsFailure) return state.Error;
+        if (state.Value.ActiveRevisionNumber != Positive(status.ActiveRevision)
+            || state.Value.PreviousGoodRevisionNumber != Previous(status))
+        {
+            if (status.ActiveRevision <= 0 || status.RevisionPhase is not (ConfigRevisionPhase.Committed
+                or ConfigRevisionPhase.RolledBack or ConfigRevisionPhase.Idle) || status.LastOutcomeName == "Pending")
+                return new ConflictError("Supervisor active revision cannot be confirmed.");
+            var active = await ReadRevisionAsync(status.ActiveRevision, ct);
+            if (active.IsFailure) return active.Error;
+            var reconciled = await store.ReconcileActiveRevisionAsync(status.ActiveRevision, active.Value,
+                Previous(status), clock.GetUtcNow(), ct);
+            if (reconciled.IsFailure) return reconciled.Error;
+        }
+
+        var prune = await store.PruneUnreferencedHistoryAndSecretsAsync(ct);
+        return prune.IsFailure ? prune.Error : true;
+    }
+
+    private async ValueTask<Result<NetworkConfiguration>> ReadRevisionAsync(long revision, CancellationToken ct)
+    {
+        var stored = await store.GetRevisionAsync(revision, ct);
+        if (stored.IsFailure) return stored.Error;
+        return stored.Value is { } row && row.RevisionNumber == revision
+            ? CanonicalConfigJsonCodec.Deserialize(row.CanonicalSnapshotJson)
+            : new NotFoundError("Supervisor revision is absent from local history.");
+    }
+
+    private void Publish(long revision, ConfigApplyOutcome outcome) =>
+        events.Publish(new("network.config", AccessPermission.Observe, clock.GetUtcNow(), $"Revision {revision} {outcome}."));
+}

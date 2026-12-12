@@ -1,0 +1,97 @@
+using SwitchBoard.Kernel;
+using SwitchBoard.Machine.Contracts.Tampering;
+using SwitchBoard.Machine.Domain.Tampering;
+using SwitchBoard.Machine.MacOS.Files;
+
+namespace SwitchBoard.Machine.MacOS.Tampering;
+
+internal static class WatchedFiles
+{
+    private const int MostBytes = 256 * 1024;
+    private const int MostEntriesPerFolder = 4 * TamperingLimits.MostMembers;
+
+    public static UnitResult ReadHosts(WatchedMembers members, string path) =>
+        BoundedFile.Read(path, MostBytes).Bind(bytes => members.Add("hosts", Fingerprint.Of(bytes)));
+
+    public static UnitResult ReadOptional(WatchedMembers members, string path, string identity)
+    {
+        var read = BoundedFile.Read(path, MostBytes);
+        return read.IsFailure && read.Error is SourceReadError { Fault: ReadFault.NotThere }
+            ? UnitResult.Success()
+            : read.Bind(bytes => members.Add(identity, Fingerprint.Of(bytes)));
+    }
+
+    public static UnitResult ReadFolder(WatchedMembers members, string folder, string scope,
+        string suffix, CancellationToken cancellationToken, bool required = false, bool skipLinks = true,
+        Func<string, Result<Fingerprint>>? whenRefused = null, Func<string, UnitResult>? readSubfolder = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!Path.IsPathFullyQualified(folder))
+        {
+            return new SourceReadError(ReadFault.NotAFolder, "The watched folder has no absolute path.");
+        }
+
+        var check = BoundedFile.IsAFolder(folder);
+        if (check.IsFailure)
+        {
+            return !required && check.Error is SourceReadError { Fault: ReadFault.NotThere } ? UnitResult.Success() : check;
+        }
+
+        // SECURITY INVARIANT: PRES-MACHINE-READERS
+        // Enumerate one level only. Never follow a link to read file contents. A missing directory
+        // is empty, but losing a file or the directory during enumeration invalidates the set.
+        // Required folders were checked above. Only managed preferences request a second, bounded level.
+        var visited = 0;
+        foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (++visited > MostEntriesPerFolder)
+            {
+                return new SourceReadError(ReadFault.TooManyValues, "The folder contains too many entries to scan.");
+            }
+
+            if (entry is DirectoryInfo)
+            {
+                // A link whose target is a directory is returned as a DirectoryInfo on macOS.
+                if (!skipLinks && (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    return new SourceReadError(ReadFault.Link, "The watched folder contains a directory link.");
+                }
+
+                if (readSubfolder is not null)
+                {
+                    var nested = readSubfolder(entry.FullName);
+                    if (nested.IsFailure)
+                    {
+                        return nested;
+                    }
+                }
+
+                continue;
+            }
+
+            if (!entry.Name.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var read = BoundedFile.Read(entry.FullName, MostBytes);
+            if (read.IsFailure && read.Error is SourceReadError failure
+                && (failure.Fault == ReadFault.NotAFile || (skipLinks && failure.Fault == ReadFault.Link)))
+            {
+                continue;
+            }
+
+            var fingerprint = whenRefused is not null && read.IsFailure && read.Error is SourceReadError { Fault: ReadFault.Refused }
+                ? whenRefused(entry.FullName)
+                : read.Map(static bytes => Fingerprint.Of(bytes));
+            var added = fingerprint.Bind(value => members.Add($"{scope}/{entry.Name}", value));
+            if (added.IsFailure)
+            {
+                return added;
+            }
+        }
+
+        return BoundedFile.IsAFolder(folder);
+    }
+}

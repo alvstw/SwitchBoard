@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>SwitchBoard.Machine.Application</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Daemon.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\..\..\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
+    <ProjectReference Include="..\..\..\platform\SwitchBoard.Platform.Abstractions\SwitchBoard.Platform.Abstractions.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Contracts\SwitchBoard.Machine.Contracts.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Abstractions\SwitchBoard.Machine.Abstractions.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Domain\SwitchBoard.Machine.Domain.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="..\SwitchBoard.Machine.Internal\SwitchBoard.Machine.Internal.csproj" PrivateAssets="compile" />
+  </ItemGroup>
+</Project>

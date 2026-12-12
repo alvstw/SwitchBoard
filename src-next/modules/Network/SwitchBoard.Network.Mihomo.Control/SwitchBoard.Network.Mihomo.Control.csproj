@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>SwitchBoard.Network.Mihomo.Control</RootNamespace>
+    <RunsAsRoot>true</RunsAsRoot>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Root.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Network.Contracts\SwitchBoard.Network.Contracts.csproj" />
+    <ProjectReference Include="..\SwitchBoard.Network.Domain\SwitchBoard.Network.Domain.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="..\SwitchBoard.Network.Internal\SwitchBoard.Network.Internal.csproj" PrivateAssets="compile" />
+    <ProjectReference Include="..\SwitchBoard.Network.Mihomo\SwitchBoard.Network.Mihomo.csproj" PrivateAssets="compile" />
+  </ItemGroup>
+</Project>

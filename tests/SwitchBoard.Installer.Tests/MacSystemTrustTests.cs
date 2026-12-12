@@ -42,7 +42,7 @@ public sealed class MacSystemTrustTests
     [Fact]
     public void OnlyAuthorizationDenialGivesConsoleInstructionsAndNeverEchoesDiagnostics()
     {
-        const string message = "macOS denied admin trust authorization (run from an interactive GUI console session or pass --no-trust-ca).";
+        const string message = "macOS denied admin trust authorization (omit --trust-system-ca for headless install and run 'switchboard trust-ca' in a desktop session).";
         Assert.Equal(message, MacSystem.ScopedTrust.AddFailure(1, Denied).Message);
         Assert.Equal(message, MacSystem.ScopedTrust.AddFailure(1, Denied.ToUpperInvariant()).Message);
         Assert.Equal("security add-trusted-cert failed with exit code 7.",
@@ -127,14 +127,26 @@ public sealed class MacSystemTrustTests
         Assert.Throws<IOException>(() => trust.Remove(Fingerprint));
     }
 
-    [Fact]
-    public void RetryCanRequestTrustWithoutOverridingAnOptOutOnUpgrade()
+    [Theory]
+    [InlineData(true, false, null, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, null, true)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, false, null, false)]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, false, true, true)]
+    [InlineData(false, true, null, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(false, true, true, true)]
+    public void OnlyExplicitOptInOrPreviouslyTrustedUpgradeAndRepairInstallSystemTrust(
+        bool installing, bool trustSystemCa, bool? wasTrusted, bool expectedLive)
     {
-        var prior = new CaTrustRecord(1, Fingerprint, "ssl", "switchboard.localhost", false, new FixedTimeProvider().GetUtcNow());
-        Assert.True(InstallerTls.ShouldInstallTrust(false, false, true, prior));
-        Assert.False(InstallerTls.ShouldInstallTrust(false, true, true, prior));
-        Assert.False(InstallerTls.ShouldInstallTrust(true, false, true, prior));
-        Assert.False(InstallerTls.ShouldInstallTrust(false, false, false, prior));
-        Assert.True(InstallerTls.ShouldInstallTrust(false, false, false, prior with { InstalledToSystemTrust = true }));
+        var prior = wasTrusted is { } trusted
+            ? new CaTrustRecord(1, Fingerprint, "ssl", "switchboard.localhost", trusted, new FixedTimeProvider().GetUtcNow())
+            : null;
+        Assert.Equal(expectedLive, InstallerTls.ShouldInstallTrust(false, trustSystemCa, installing, prior));
+        Assert.False(InstallerTls.ShouldInstallTrust(true, trustSystemCa, installing, prior));
     }
 }

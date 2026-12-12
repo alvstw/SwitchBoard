@@ -12,6 +12,11 @@ internal static class CliOutput
     internal static bool IsSingleLine(string? text) =>
         !string.IsNullOrWhiteSpace(text) && !text.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029');
 
+    internal static string TrustResult(UserCaTrustResultDto result, bool json) => json
+        ? JsonSerializer.Serialize(result, CliJsonContext.Default.UserCaTrustResultDto)
+        : $"SSL trust for {result.Host} {(result.Trusted ? "installed" : "removed")} in {result.KeychainPath}.\n" +
+          $"CA SHA-256 {result.CaSha256Hex}";
+
     internal static async Task<int> WriteAsync(CliArguments input, string payload, TextWriter stdout,
         TextWriter stderr, CancellationToken ct)
     {

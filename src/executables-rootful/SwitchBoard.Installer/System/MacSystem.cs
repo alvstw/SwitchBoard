@@ -239,7 +239,7 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
 
         internal static IOException AddFailure(int exitCode, string error) =>
             error.Contains("Unable to obtain authorization", StringComparison.OrdinalIgnoreCase)
-                ? new IOException("macOS denied admin trust authorization (run from an interactive GUI console session or pass --no-trust-ca).")
+                ? new IOException("macOS denied admin trust authorization (omit --trust-system-ca for headless install and run 'switchboard trust-ca' in a desktop session).")
                 : new IOException($"security add-trusted-cert failed with exit code {exitCode}.");
 
         internal static int CountMatches(string output, string fingerprint)

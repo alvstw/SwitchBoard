@@ -14,6 +14,9 @@ internal sealed class InstallerTls(ISystem system, InstallerLayout layout, Insta
     private X509Certificate2 ReadCertificate(string path) =>
         X509Certificate2.CreateFromPem(Encoding.UTF8.GetString(system.ReadFileBounded(path, 16384)));
 
+    // SECURITY INVARIANT: INV-TLS-NAME-CONSTRAINED. Never copy arbitrary bytes from the private CA directory.
+    private static byte[] CertificatePem(X509Certificate2 certificate) => Encoding.UTF8.GetBytes(certificate.ExportCertificatePem());
+
     private void LoadKey(ECDsa key, string path)
     {
         var bytes = system.ReadFileBounded(path, 4096);
@@ -44,21 +47,22 @@ internal sealed class InstallerTls(ISystem system, InstallerLayout layout, Insta
         }
     }
 
-    // A failed install leaves the fingerprint on disk. Only a committed installation can have a prior opt-out.
-    internal static bool ShouldInstallTrust(bool sandbox, bool noTrust, bool installing, CaTrustRecord? previous) =>
-        !sandbox && !noTrust && (installing || previous is not { InstalledToSystemTrust: false });
+    // A failed install can leave a fingerprint. Only upgrades and repairs inherit a recorded opt-in.
+    internal static bool ShouldInstallTrust(bool sandbox, bool trustSystemCa, bool installing, CaTrustRecord? previous) =>
+        !sandbox && (trustSystemCa || (!installing && previous is { InstalledToSystemTrust: true }));
 
-    internal void Reconcile(bool noTrust, bool installing)
+    internal void Reconcile(bool trustSystemCa, bool installing)
     {
         var record = store.ReadCaTrustRecord();
-        var installTrust = ShouldInstallTrust(system.IsSandbox, noTrust, installing, record);
+        var installTrust = ShouldInstallTrust(system.IsSandbox, trustSystemCa, installing, record);
+        byte[] caPem;
         if (record is null)
         {
             using var pair = ScopedRootCaGenerator.Generate(clock);
             Validate(pair.CaCertificate, pair.LeafCertificate, pair.CaKey, pair.LeafKey);
             PlaceKey(layout.CaKeyPath, pair.CaKey, Modes.PrivateFile, WheelGroup);
-            system.PlaceFileAtomically(layout.CaPemPath, Encoding.UTF8.GetBytes(pair.CaCertificate.ExportCertificatePem()),
-                Modes.PrivateFile, RootUser, WheelGroup);
+            caPem = CertificatePem(pair.CaCertificate);
+            system.PlaceFileAtomically(layout.CaPemPath, caPem, Modes.PrivateFile, RootUser, WheelGroup);
             PlaceLeaf(pair);
             record = new(1, Hash(pair.CaCertificate.RawData), "ssl", DashboardHost, false, clock.GetUtcNow());
             store.WriteCaTrustRecord(record);
@@ -83,6 +87,7 @@ internal sealed class InstallerTls(ISystem system, InstallerLayout layout, Insta
                 throw new InvalidDataException("The CA signing key does not match the recorded CA.");
             }
 
+            caPem = CertificatePem(ca);
             if (!LeafUsable(ca, caKey))
             {
                 using var pair = ScopedRootCaGenerator.IssueLeaf(ca, caKey, clock.GetUtcNow());
@@ -91,6 +96,8 @@ internal sealed class InstallerTls(ISystem system, InstallerLayout layout, Insta
             }
         }
 
+        system.EnsureDirectory(layout.TlsPublicDir, Modes.PublicDir, RootUser, WheelGroup);
+        system.PlaceFileAtomically(layout.PublicCaPemPath, caPem, Modes.PublicFile, RootUser, WheelGroup);
         Observe();
         if (installTrust)
         {
@@ -125,8 +132,7 @@ internal sealed class InstallerTls(ISystem system, InstallerLayout layout, Insta
     private void PlaceLeaf(ScopedCertificates pair)
     {
         PlaceKey(layout.LeafKeyPath, pair.LeafKey, Modes.GroupFile, ServiceUser);
-        system.PlaceFileAtomically(layout.LeafPemPath, Encoding.UTF8.GetBytes(pair.LeafCertificate.ExportCertificatePem()),
-            Modes.GroupFile, RootUser, ServiceUser);
+        system.PlaceFileAtomically(layout.LeafPemPath, CertificatePem(pair.LeafCertificate), Modes.GroupFile, RootUser, ServiceUser);
     }
 
     private void Validate(X509Certificate2 ca, X509Certificate2 leaf, ECDsa caKey, ECDsa leafKey)
@@ -153,9 +159,23 @@ internal sealed class InstallerTls(ISystem system, InstallerLayout layout, Insta
         LoadKey(caKey, layout.CaKeyPath);
         LoadKey(leafKey, layout.LeafKeyPath);
         Validate(ca, leaf, caKey, leafKey);
-        if (store.ReadCaTrustRecord()?.CaSha256Hex != Hash(ca.RawData))
+        var record = store.ReadCaTrustRecord();
+        if (record is null || record.CaSha256Hex != Hash(ca.RawData))
         {
             throw new InvalidDataException("CA trust fingerprint mismatch.");
+        }
+
+        if (!system.Exists(layout.PublicCaPemPath) ||
+            !system.HasPermissions(layout.PublicCaPemPath, Modes.PublicFile, RootUser, WheelGroup))
+        {
+            throw new InvalidDataException("Missing public CA or unsafe permissions.");
+        }
+
+        // Exact PEM equality also rejects appended private keys, additional certificates and trailing data.
+        var publicPem = system.ReadFileBounded(layout.PublicCaPemPath, 16384);
+        if (!publicPem.AsSpan().SequenceEqual(CertificatePem(ca)))
+        {
+            throw new InvalidDataException("The public CA does not match the recorded certificate.");
         }
 
         return Hash(leaf.PublicKey.ExportSubjectPublicKeyInfo());

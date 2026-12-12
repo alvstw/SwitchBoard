@@ -24,6 +24,7 @@ internal sealed record AnchorRequest(string DigestSha256Hex);
 internal sealed record IssueRequest(string Label, AccessPermission Permission, DateTimeOffset? ExpiresAtUtc);
 internal sealed record RevokeRequest(Guid TokenId);
 internal sealed record AuditRequest(long AfterSequence, int Limit);
+internal sealed record UserCaTrustResultDto(string Action, string Host, string CaSha256Hex, string KeychainPath, bool Trusted);
 
 // SECURITY INVARIANT: INV-SECRETS-ISOLATED. Configuration, source URIs and one-time
 // credentials must never become diagnostics through an implicit ToString().
@@ -77,6 +78,7 @@ internal sealed record LoginNonce(string Nonce, DateTimeOffset ExpiresAtUtc)
 [JsonSerializable(typeof(IssueRequest))]
 [JsonSerializable(typeof(RevokeRequest))]
 [JsonSerializable(typeof(AuditRequest))]
+[JsonSerializable(typeof(UserCaTrustResultDto))]
 [JsonSerializable(typeof(IssuedToken))]
 [JsonSerializable(typeof(LoginNonce))]
 [JsonSerializable(typeof(PreparedBaselineApprovalDto))]

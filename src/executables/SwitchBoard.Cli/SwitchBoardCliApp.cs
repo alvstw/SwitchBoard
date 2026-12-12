@@ -11,6 +11,10 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
 
     private readonly IIpcTransport _transport = transport ?? new UnixSocketIpcClient();
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly UserKeychainTrustOperations? _caTrust;
+
+    internal SwitchBoardCliApp(IIpcTransport? transport, TimeProvider? clock, UserKeychainTrustOperations caTrust)
+        : this(transport, clock) => _caTrust = caTrust;
 
     public async Task<int> RunAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken ct = default)
     {
@@ -32,6 +36,15 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
             }
 
             ct.ThrowIfCancellationRequested();
+            if (input.TrustAction is { } action)
+            {
+                var trust = _caTrust ?? UserKeychainTrustOperations.ForCurrentUser();
+                var result = await trust.ApplyAsync(action, input.SandboxRoot, _clock, ct);
+                if (result.TryGetError(out var error)) return Fail(error.Message);
+                stdout.WriteLine(CliOutput.TrustResult(result.Value, input.Json));
+                return 0;
+            }
+
             var payload = input.Payload(_clock);
             if (payload.TryGetError(out var invalid)) return Fail(invalid.Message, 2);
             var response = await SendAsync(input.SandboxRoot, input.Socket, input.Kind, payload.Value, ct);

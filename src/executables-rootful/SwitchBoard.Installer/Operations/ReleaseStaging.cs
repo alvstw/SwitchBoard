@@ -17,10 +17,10 @@ public sealed record InstallerOptions(
     string? Version = null,
     string? ManifestPath = null,
     string? SignaturePath = null,
-    bool NoTrustCa = false,
+    bool TrustSystemCa = false,
     bool ResetEngineBinary = false,
     bool NonInteractive = false,
-    string? OperatorUser = null);
+    IReadOnlyList<string>? OperatorUsers = null);
 
 internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, TimeProvider clock, ReleaseTrustRing? ring)
 {

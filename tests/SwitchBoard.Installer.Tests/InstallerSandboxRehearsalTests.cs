@@ -35,7 +35,14 @@ public sealed class InstallerSandboxRehearsalTests
             Assert.Contains(InstallReconcileFsm.PlannedStepsFor(operation)[0].ToString(), plan);
         }
 
-        Assert.Contains("Skip adding System trust", s.Cli(0, "plan", "install", "--no-trust-ca"));
+        foreach (var command in new[] { "install", "upgrade", "repair" })
+        {
+            Assert.Contains("Skip System Keychain trust (headless default; desktop users run 'switchboard trust-ca').",
+                s.Cli(0, "plan", command));
+            Assert.Contains("Scope System TLS trust to ssl switchboard.localhost (--trust-system-ca).",
+                s.Cli(0, "plan", command, "--trust-system-ca"));
+        }
+
         Assert.Empty(s.Files.Operations);
         Assert.False(Directory.Exists(s.Layout.RootPrefix));
     });
@@ -43,9 +50,9 @@ public sealed class InstallerSandboxRehearsalTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void InstallStagesPinnedBinariesScopedTlsAndJobsWithoutChangingTrust(bool noTrust) => Rehearse(s =>
+    public void InstallStagesPinnedBinariesScopedTlsAndJobsWithoutChangingTrust(bool trustSystemCa) => Rehearse(s =>
     {
-        Success(s.Installer.Install(new(Version: "1.0.0", NoTrustCa: noTrust)));
+        Success(s.Installer.Install(new(Version: "1.0.0", TrustSystemCa: trustSystemCa)));
         var layout = s.Layout;
         var state = s.State;
         Assert.Equal(1, state.SchemaVersion);
@@ -79,6 +86,83 @@ public sealed class InstallerSandboxRehearsalTests
         Assert.Contains("CheckDaemonTlsKey switchboard.localhost:7780 " + leafPin, s.Files.Operations);
         Assert.Contains("PlaceFileAtomically 600 root:wheel " + layout.CaKeyPath, s.Files.Operations);
         Assert.Contains("PlaceFileAtomically 640 root:_switchboard " + layout.LeafKeyPath, s.Files.Operations);
+    });
+
+    [Fact]
+    public void PublicCaIsOnlyTheRecordedCertificateAndPrivateFilesStayPrivate() => Rehearse(s =>
+    {
+        s.Install();
+        var layout = s.Layout;
+        Assert.Equal(layout.BaseDir + "/tls/public/ca.pem", layout.PublicCaPemPath);
+        Assert.Contains("EnsureDirectory 755 root:wheel " + layout.TlsPublicDir, s.Files.Operations);
+        Assert.Contains("PlaceFileAtomically 644 root:wheel " + layout.PublicCaPemPath, s.Files.Operations);
+        Assert.Equal((UnixFileMode)Modes.PublicDir, File.GetUnixFileMode(layout.TlsPublicDir));
+        Assert.Equal((UnixFileMode)Modes.PublicFile, File.GetUnixFileMode(layout.PublicCaPemPath));
+        Assert.Equal((UnixFileMode)Modes.PrivateDir, File.GetUnixFileMode(layout.TlsCaDir));
+        Assert.Equal((UnixFileMode)Modes.PrivateFile, File.GetUnixFileMode(layout.CaKeyPath));
+        Assert.Equal((UnixFileMode)Modes.PrivateFile, File.GetUnixFileMode(layout.CaPemPath));
+        Assert.Equal(Hash(layout.CaPemPath), Hash(layout.PublicCaPemPath));
+        var pem = File.ReadAllText(layout.PublicCaPemPath);
+        Assert.DoesNotContain("PRIVATE KEY", pem);
+        using var certificate = X509Certificate2.CreateFromPem(pem);
+        Assert.Equal(s.Trust.CaSha256Hex, Convert.ToHexStringLower(certificate.GetCertHash(HashAlgorithmName.SHA256)));
+    });
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("permissions")]
+    [InlineData("different-certificate")]
+    [InlineData("appended-key")]
+    [InlineData("extra-bytes")]
+    public void ObserveRejectsPublicCaDriftAndRepairRestoresOnlyTheCertificate(string drift) => Rehearse(s =>
+    {
+        s.Install();
+        var layout = s.Layout;
+        var path = layout.PublicCaPemPath;
+        var original = File.ReadAllBytes(layout.CaPemPath);
+        var tls = new InstallerTls(s.Files, layout, s.Store, Clock);
+        var leaf = tls.Observe();
+        switch (drift)
+        {
+            case "missing":
+                File.Delete(path);
+                Directory.Delete(layout.TlsPublicDir);
+                break;
+            case "permissions":
+                File.SetUnixFileMode(path, (UnixFileMode)Modes.PrivateFile);
+                break;
+            case "different-certificate":
+                File.WriteAllBytes(path, File.ReadAllBytes(layout.LeafPemPath));
+                break;
+            case "appended-key":
+                const string marker = "\n-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----";
+                File.AppendAllText(path, marker);
+                File.AppendAllText(layout.CaPemPath, marker);
+                break;
+            case "extra-bytes":
+                File.AppendAllText(path, "\n");
+                break;
+            default:
+                throw new ArgumentException(nameof(drift));
+        }
+
+        Assert.Throws<InvalidDataException>(() => tls.Observe());
+        Success(s.Installer.Repair(new()));
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Equal((UnixFileMode)Modes.PublicFile, File.GetUnixFileMode(path));
+        Assert.Equal(leaf, tls.Observe());
+    });
+
+    [Fact]
+    public void UpgradePublishesTheExistingCaForAnInstallationWithoutAPublicCopy() => Rehearse(s =>
+    {
+        s.Install();
+        var original = s.Trust;
+        File.Delete(s.Layout.PublicCaPemPath);
+        Directory.Delete(s.Layout.TlsPublicDir);
+        Success(s.Installer.Upgrade(new(Version: "1.1.0")));
+        Assert.Equal(original, s.Trust);
+        Assert.Equal(Hash(s.Layout.CaPemPath), Hash(s.Layout.PublicCaPemPath));
     });
 
     // SECURITY INVARIANT: INV-STATE-LEAST-PRIVILEGE
@@ -446,7 +530,7 @@ public sealed class InstallerSandboxRehearsalTests
     [Fact]
     public void CliParsesAndPersistsOperatorsPolicyAndOnlyCorrectlyPinnedEngineChanges() => Rehearse(s =>
     {
-        s.Cli(0, "install", "--no-trust-ca", "--release-version", "1.0.0");
+        Assert.Empty(s.Cli(0, "install", "--release-version", "1.0.0"));
         Assert.False(s.Trust.InstalledToSystemTrust);
         Assert.Empty(s.Cli(0, "ops", "list"));
         s.Cli(0, "ops", "add", "test.user");
@@ -473,6 +557,55 @@ public sealed class InstallerSandboxRehearsalTests
         s.Cli(0, "upgrade", "--release-version", "1.1.0", "--reset-engine-binary");
         s.AssertSelection("1.1.0", EngineBinarySource.Bundled);
         Assert.Equal(InstallerOrchestrator.Preserved, s.Cli(0, "uninstall"));
+    });
+
+    [Fact]
+    public void InstallerAcceptsRepeatedOperatorsOnlyOnInstallAndRejectsInvalidListsBeforeGrantingAccess() => Rehearse(s =>
+    {
+        s.Cli(2, "upgrade", "--operator", "operator1");
+        s.Cli(2, "repair", "--operator", "operator1");
+        s.Cli(2, "install", "--operator");
+        s.Cli(2, "install", "--operator", " ");
+        s.Cli(2, "install", "--operator", "--trust-system-ca");
+        s.Cli(2, "install", "--trust-system-ca", "--trust-system-ca");
+        s.Cli(1, "install", "--operator", "operator1", "--operator", "../bad");
+        Assert.Empty(s.Cli(0, "ops", "list"));
+        Assert.Empty(s.Cli(0, "install", "--operator", "operator1", "--operator", "root", "--trust-system-ca",
+            "--operator", "operator2", "--operator", "operator1"));
+        Assert.Equal("operator1\noperator2", s.Cli(0, "ops", "list"));
+        Assert.False(s.Trust.InstalledToSystemTrust);
+    });
+
+    [Fact]
+    public void OnlyLiveInstallsWithoutExplicitOperatorsUseANonRootSudoUser()
+    {
+        Assert.Equal("admin", Assert.Single(Program.InstallOperators([], false, "admin")));
+        Assert.Equal("work", Assert.Single(Program.InstallOperators(["work"], false, "admin")));
+        Assert.Empty(Program.InstallOperators([], true, "admin"));
+        Assert.Empty(Program.InstallOperators([], false, "root"));
+        Assert.Empty(Program.InstallOperators([], false, " "));
+        Assert.Empty(Program.InstallOperators([], false, null));
+    }
+
+    [Fact]
+    public void LivePolicyUsesTheCompanionFeedAndSandboxPolicyStaysOffline()
+    {
+        var now = Clock.GetUtcNow();
+        var live = InstallerOrchestrator.DefaultPolicyFor(isSandbox: false, now);
+        Assert.Equal("https://alvstw.github.io/SwitchBoard-releases", live.FeedBaseUrl);
+        Assert.Equal(ReleaseChannel.Stable, live.Channel);
+        Assert.Equal(UpdateMode.DownloadAndNotify, live.Mode);
+        Assert.Equal(now, live.UpdatedAtUtc);
+        Assert.Null(InstallerOrchestrator.DefaultPolicyFor(isSandbox: true, now).FeedBaseUrl);
+    }
+
+    [Fact]
+    public void RepairRecreatesMissingSandboxPolicyWithoutEnablingTheFeed() => Rehearse(s =>
+    {
+        s.Install();
+        File.Delete(s.Layout.UpdatePolicyPath);
+        Success(s.Installer.Repair(new()));
+        Assert.Equal(UpdatePolicy.CreateDefault(Clock.GetUtcNow()), s.Store.ReadUpdatePolicy());
     });
 
     [Fact]

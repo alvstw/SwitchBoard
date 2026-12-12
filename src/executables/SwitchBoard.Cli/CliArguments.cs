@@ -11,8 +11,8 @@ namespace SwitchBoard.Cli;
 
 internal sealed class CliArguments
 {
-    private sealed record Command(string Words, IpcCommandKind Kind, string Operands = "", string Options = "",
-        IpcSocketKind Socket = IpcSocketKind.DaemonControl)
+    private sealed record Command(string Words, IpcCommandKind? Kind, string Operands = "", string Options = "",
+        IpcSocketKind Socket = IpcSocketKind.DaemonControl, string Description = "")
     {
         internal string Usage => string.Join(' ', new[] { Words, Operands, Options }.Where(s => s.Length > 0));
     }
@@ -22,6 +22,8 @@ internal sealed class CliArguments
     [
         new("status", EngineGetStatus),
         new("ui", UiIssueLoginNonce, Options: "[--no-open] [--port N]"),
+        new("trust-ca", null, Description: "Trust the CA for switchboard.localhost in your login keychain."),
+        new("untrust-ca", null, Description: "Remove the SwitchBoard CA and its trust settings for your account."),
         new("unseal", GuardUnseal, Socket: Root),
         new("root status", RootGetStatus, Socket: Root),
         new("root engine restart", EngineRestart, Socket: Root),
@@ -72,7 +74,8 @@ internal sealed class CliArguments
     private string[] _operands = [];
     internal IpcCommandKind Kind => _command.Kind == ConfigImport && _options.ContainsKey("--apply")
         ? ConfigImportApply
-        : _command.Kind;
+        : _command.Kind ?? throw new InvalidOperationException("Local commands have no IPC payload.");
+    internal string? TrustAction => _command.Kind is null ? _command.Words : null;
     internal IpcSocketKind Socket => _command.Socket;
     internal bool Json => _options.ContainsKey("--json");
     internal bool NoOpen => _options.ContainsKey("--no-open");
@@ -129,7 +132,8 @@ internal sealed class CliArguments
                 prefix.StartsWith(c.Words + " ", StringComparison.Ordinal)).ToArray();
             if (matched.Length == 0) return new InvalidValueError("Unknown command. Run switchboard --help.");
             input.Help = "switchboard [--sandbox-root DIR] [--json] COMMAND\n" +
-                string.Join('\n', matched.Select(c => "  " + c.Usage)) + "\n  --help, -h    --version";
+                string.Join('\n', matched.Select(c => ("  " + c.Usage + "  " + c.Description).TrimEnd())) +
+                "\n  --help, -h    --version";
             return input;
         }
 

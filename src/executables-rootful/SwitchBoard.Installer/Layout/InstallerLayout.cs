@@ -36,8 +36,10 @@ public sealed class InstallerLayout
     public string EngineSocketPath => RunEngineDir + "/mihomo.sock";
     public string DataDir => BaseDir + "/data";
     public string TlsCaDir => BaseDir + "/tls/ca";
+    public string TlsPublicDir => BaseDir + "/tls/public";
     public string TlsLeafDir => BaseDir + "/tls/leaf";
     public string CaPemPath => TlsCaDir + "/ca.pem";
+    public string PublicCaPemPath => TlsPublicDir + "/ca.pem";
     public string CaKeyPath => TlsCaDir + "/ca.key";
     public string LeafPemPath => TlsLeafDir + "/leaf.pem";
     public string LeafKeyPath => TlsLeafDir + "/leaf.key";

@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>SwitchBoard.Release</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
+  </ItemGroup>
+</Project>

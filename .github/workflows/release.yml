@@ -1,21 +1,25 @@
 name: Release
 
-# A version is released by the release tool, tools/release.cs, and this workflow is one place that tool can be
-# run: it decides nothing itself. Nothing starts it by itself. It is started by hand, from the Actions page, on
-# a ref:
-#
-# - on a tag v<version> that names no release, it builds that version's release from the tag, on a clean Mac,
-#   verifies it by installing and using it in a sandbox, and publishes it with its SHA-256. That is the second
-#   of the two ways a version is released, and the only one that puts files on GitHub: the files of a GitHub
-#   release are built here and nowhere else. A version released where it was tagged is refused here, by the
-#   tool. No earlier release is fetched: an upgrade is proven where the tag is made, and the tag says so.
-# - on a branch it is a rehearsal: the same checks, the same build, and the same verification of the branch as
-#   it is, as a dev build named by its time of building, left as an artifact of the run. Nothing is tagged
-#   and nothing is published.
-#
-# Started, it holds to everything: a step that fails stops the run, and no step may fail quietly.
 on:
   workflow_dispatch:
+    inputs:
+      oldest_upgradable:
+        description: 'Oldest version eligible for upgrade (e.g. 1.0.0). Leave blank only for the first release to use the tag version.'
+        type: string
+        required: false
+      channel_sequence:
+        description: 'Required for tags. Positive integer greater than the previous sequence for this channel (start at 1).'
+        type: string
+        required: false
+      channel_ttl_hours:
+        description: 'Channel lifetime in hours from manifest publication time'
+        type: string
+        default: '168'
+        required: false
+      release_notes:
+        description: 'Short plain-text release summary without repository instructions'
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -25,103 +29,319 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DOTNET_NOLOGO: "true"
-  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  TZ: UTC
+  OLDEST: ${{ inputs.oldest_upgradable }}
+  SEQUENCE: ${{ inputs.channel_sequence }}
+  TTL: ${{ inputs.channel_ttl_hours }}
+  NOTES: ${{ inputs.release_notes }}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   test:
-    name: Test
     uses: ./.github/workflows/ci.yml
 
-  # Builds and verifies. It runs what the packages and the engine bring with them, so its token can only read.
   build:
-    name: Build and verify
     needs: test
     runs-on: macos-26
     timeout-minutes: 90
-    outputs:
-      sha256: ${{ steps.bundle.outputs.sha256 }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - rid: osx-arm64
+            engine_arch: arm64
+            engine_sha256: 1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c
+            engine_bin_sha256: a55a9073f9b7b1fa596a82c034d2dae3407ec34732102b6e42c5513ce3033f34
+          - rid: osx-x64
+            engine_arch: amd64
+            engine_sha256: 089b033be801ff365b6558851115238b443b237433aa0841bc3fa41ad75a3927
+            engine_bin_sha256: 47e7907accf265c611d7a16ff1e922b25c080bb18f42de7d51f6714ac52065f9
+    env:
+      RID: ${{ matrix.rid }}
+      ENGINE_SHA256: ${{ matrix.engine_sha256 }}
     steps:
-      # All of the history's tags come with it: the release tool places the version among them, and reads
-      # what a tag says.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      # No cache of packages here: a release is built from what the lock files name, fetched for this build.
+      - name: Select the tagged version or a branch rehearsal
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            number='(0|[1-9][0-9]{0,8})'
+            pattern="^v$number[.]$number[.]$number(-(alpha|beta)[.][1-9][0-9]{0,8})?$"
+            [[ "$GITHUB_REF_NAME" =~ $pattern ]] || { echo 'Expected a publishable v<version> tag.' >&2; exit 1; }
+            [[ "$SEQUENCE" =~ ^[1-9][0-9]*$ && "$TTL" =~ ^[1-9][0-9]*$ ]] ||
+              { echo 'Supply positive channel_sequence and channel_ttl_hours.' >&2; exit 1; }
+            version="${GITHUB_REF_NAME#v}"
+            case "$version" in
+              *-alpha.*) channel=Alpha ;;
+              *-beta.*) channel=Beta ;;
+              *) channel=Stable ;;
+            esac
+          else
+            [[ "$GITHUB_REF_TYPE" == branch ]]
+            version=1.0.0-alpha.1
+            channel=Alpha
+          fi
+          printf 'VERSION=%s\nCHANNEL=%s\n' "$version" "$channel" >> "$GITHUB_ENV"
+
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
           global-json-file: global.json
+          cache: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: dashboard/.node-version
+          package-manager-cache: false
 
-      - name: What the tree says
-        run: dotnet run --file tools/release.cs -- status
+      # The four executable projects lock both RIDs. A solution-wide -r would also change library lock graphs.
+      - name: Restore locked dependencies for ${{ matrix.rid }}
+        run: dotnet restore SwitchBoard.slnx --locked-mode --no-http-cache
 
-      # The tool holds the engine to the SHA-256 written in it, before it unpacks a byte.
-      - name: Fetch the engine a release is verified against
-        run: dotnet run --file tools/release.cs -- engine --into ${{ runner.temp }}/engine
+      - name: Authenticate the compressed engine and its executable
+        env:
+          ENGINE_ARCH: ${{ matrix.engine_arch }}
+          ENGINE_BIN_SHA256: ${{ matrix.engine_bin_sha256 }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          archive="mihomo-darwin-$ENGINE_ARCH-v1.19.34.gz"
+          curl --fail --location --proto '=https' --retry 3 --max-time 180 --output "$archive" \
+            "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/$archive"
+          printf '%s  %s\n' "$ENGINE_SHA256" "$archive" | shasum -a 256 -c -
+          gzip -dc "$archive" > mihomo
+          printf '%s  mihomo\n' "$ENGINE_BIN_SHA256" | shasum -a 256 -c -
 
-      # SECURITY INVARIANT: what is published has been seen to work. The release tool keeps a release only after
-      # unzipping it, installing it into a sandbox with its own installer, and using every program in it.
-      - name: Build the version's release from its tag, and verify it
-        id: bundle
-        if: github.ref_type == 'tag'
-        run: dotnet run --file tools/release.cs -- bundle --keep --engine-binary ${{ runner.temp }}/engine/mihomo
+      - name: Package the four Native AOT programs, engine and dashboard
+        run: |
+          set -euo pipefail
+          dotnet run --file tools/release.cs -- package-bundle \
+            --version "$VERSION" --channel "$CHANNEL" --oldest-upgradable "${OLDEST:-$VERSION}" \
+            --rid "$RID" --engine-binary "$RUNNER_TEMP/mihomo" --engine-archive-sha256 "$ENGINE_SHA256" \
+            --out-dir "$RUNNER_TEMP/release-$RID" --notes "${NOTES:-SwitchBoard $VERSION}"
 
-      - name: Build a dev build of the branch as it is, and verify it
-        if: github.ref_type != 'tag'
-        run: dotnet run --file tools/release.cs -- adhoc --engine-binary ${{ runner.temp }}/engine/mihomo
+      # SECURITY INVARIANT: what is published has been seen to work. Exercise the packaged native programs
+      # on Apple silicon. Both architectures undergo Mach-O, engine, dashboard and zip checks in package-bundle.
+      - name: Rehearse the unpacked Apple silicon release
+        if: matrix.rid == 'osx-arm64'
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/unpacked"
+          cd "$RUNNER_TEMP/unpacked"
+          unzip -q "$RUNNER_TEMP/release-$RID/switchboard-$VERSION-$RID.zip"
+          ./bin/switchboard-installer --sandbox-root "$RUNNER_TEMP/sandbox" plan install
+          ./bin/switchboard-installer --help
+          ./bin/switchboard --version
+          ./bin/switchboard-root --version
+          ./bin/switchboard-daemon --help
 
-      # What the tool kept, where it kept it: the version's release, or, of a branch, the dev build under dev/.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release
-          path: local/releases
+          name: release-${{ matrix.rid }}
+          path: ${{ runner.temp }}/release-${{ matrix.rid }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
 
-  # Publishes what was built. This is the one job whose token can write. Of what the repository itself runs,
-  # one step receives it: 'publish', after the tool was built without it. GitHub's pinned actions receive the
-  # job's token as they always do, including checkout and the artifact download.
   publish:
-    name: Publish
     if: github.ref_type == 'tag'
     needs: build
     runs-on: macos-26
     timeout-minutes: 30
+    environment: release-signing
+    # Tags share one Pages branch. Keep the sequence check and fast-forward push together.
+    concurrency:
+      group: companion-release-publication
+      cancel-in-progress: false
     permissions:
-      contents: write
+      contents: read
+    env:
+      COMPANION: alvstw/SwitchBoard-releases
+      DOWNLOAD_BASE: https://github.com/alvstw/SwitchBoard-releases/releases/download
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
         with:
           global-json-file: global.json
+          cache: false
 
-      # Put where the release tool keeps releases, which is where it looks for the version's.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release
-          path: local/releases
+          name: release-osx-arm64
+          path: ${{ runner.temp }}/release-osx-arm64
 
-      # This builds the release tool, with no token in its environment.
-      - name: What the tree says
-        run: dotnet run --file tools/release.cs -- status
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-osx-x64
+          path: ${{ runner.temp }}/release-osx-x64
+
+      - name: Merge matching manifests and check each downloaded zip before signing
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/publish"
+          mkdir "$out"
+          dotnet run --file tools/release.cs -- merge-manifests \
+            --arm64-manifest "$RUNNER_TEMP/release-osx-arm64/release-manifest.json" \
+            --x64-manifest "$RUNNER_TEMP/release-osx-x64/release-manifest.json" \
+            --out-manifest "$out/release-manifest.json"
+          cd "$out"
+          version=$(jq -er '.version' release-manifest.json)
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          jq -e --arg oldest "${OLDEST:-$version}" --arg notes "${NOTES:-SwitchBoard $version}" \
+            '.oldestUpgradable == $oldest and .releaseNotesSummary == $notes' release-manifest.json
+          channel=$(jq -er '({ "1":"stable", "2":"beta", "3":"alpha" })[.channel|tostring]' release-manifest.json)
+          for rid in osx-arm64 osx-x64; do
+            zip="switchboard-$version-$rid.zip"
+            cp "$RUNNER_TEMP/release-$rid/$zip" "$zip"
+            digest=$(jq -er --arg zip "$zip" --argjson size "$(stat -f %z "$zip")" \
+              '.artifacts[] | select(.zipFileName == $zip and .zipSizeBytes == $size) | .zipSha256Hex' release-manifest.json)
+            printf '%s  %s\n' "$digest" "$zip" | shasum -a 256 -c -
+          done
+          printf 'OUT=%s\nVERSION=%s\nCHANNEL=%s\n' "$out" "$version" "$channel" >> "$GITHUB_ENV"
+
+      - name: Materialize the environment signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SWITCHBOARD_RELEASE_SIGNING_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/signing"
+          printf '%s\n' "${SIGNING_KEY:?Missing signing key}" > "$RUNNER_TEMP/signing/private.pem"
+          chmod 0600 "$RUNNER_TEMP/signing/private.pem"
+
+      - name: Sign the release and generate the external channel
+        env:
+          KEY_ID: ${{ vars.SWITCHBOARD_RELEASE_SIGNING_KEY_ID || 'sb-rel-2026-01' }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/signing/private.pem"
+          dotnet run --no-build --file tools/release.cs -- sign-manifest --manifest "$OUT/release-manifest.json" \
+            --private-key-pem "$key" --key-id "$KEY_ID" --out-sig "$OUT/release-manifest.sig"
+          dotnet run --no-build --file tools/release.cs -- generate-channel --manifest "$OUT/release-manifest.json" \
+            --private-key-pem "$key" --key-id "$KEY_ID" --download-url-base "$DOWNLOAD_BASE" \
+            --sequence "$SEQUENCE" --ttl-hours "$TTL" --out-dir "$OUT"
+
+      - name: Remove the signing key
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/signing/private.pem"
+          if [[ -d "$RUNNER_TEMP/signing" ]]; then rmdir "$RUNNER_TEMP/signing"; fi
+
+      - name: Authenticate both signed documents with the installed trust pins
+        run: |
+          set -euo pipefail
+          dotnet run --no-build --file tools/release.cs -- verify-manifest --compiled-trust \
+            --manifest "$OUT/release-manifest.json" --signature "$OUT/release-manifest.sig"
+          dotnet run --no-build --file tools/release.cs -- verify-manifest --compiled-trust \
+            --manifest "$OUT/channels/$CHANNEL.json" --signature "$OUT/channels/$CHANNEL.sig" \
+            --required-download-prefix "$DOWNLOAD_BASE/"
+          cd "$OUT"
+          shasum -a 256 "switchboard-$VERSION-osx-arm64.zip" "switchboard-$VERSION-osx-x64.zip" \
+            release-manifest.json release-manifest.sig > SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS.txt
 
       # SECURITY INVARIANT: of what the repository itself runs, one step receives the token that can write.
-      # This step runs the built tool without building or restoring. The tool holds the zip to the hash its
-      # build job wrote after verification, its own manifest, and the tag here and on GitHub. It makes a draft,
-      # checks the uploaded assets, then makes it public. Only gh inherits the token; the tool never reads it.
-      - name: Publish the release
+      # Keep it out of the release tool, the git remote and every build. Publish only the checked draft.
+      - name: Publish the immutable companion release and advance its Pages channel
         env:
-          GH_TOKEN: ${{ github.token }}
-          SWITCHBOARD_RELEASE_SHA256: ${{ needs.build.outputs.sha256 }}
-        run: dotnet run --no-build --file tools/release.cs -- publish
+          GH_TOKEN: ${{ secrets.COMPANION_RELEASES_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          export -n GH_TOKEN
+          companion() { GH_TOKEN="${GH_TOKEN:?Missing companion token}" gh "$@"; }
+          pages="$RUNNER_TEMP/pages"
+          feed="channels/$CHANNEL"
+          tag="v$VERSION"
+
+          # Prepare an index from the public branch without checking out any companion files.
+          git init -q -b gh-pages "$pages"
+          pages_git() { git -C "$pages" "$@"; }
+          pages_git remote add origin "https://github.com/$COMPANION.git"
+          previous=$(pages_git ls-remote --heads origin refs/heads/gh-pages)
+          if [[ -n "$previous" ]]; then
+            pages_git fetch --no-tags --depth=1 origin refs/heads/gh-pages
+            pages_git reset --soft FETCH_HEAD
+            pages_git read-tree HEAD
+            existing=$(pages_git ls-tree --name-only HEAD -- "$feed.json" "$feed.sig")
+            if [[ -n "$existing" ]]; then
+              pages_git show "HEAD:$feed.json" > "$RUNNER_TEMP/previous.json"
+              pages_git cat-file -e "HEAD:$feed.sig"
+              python3 - "$RUNNER_TEMP/previous.json" "$SEQUENCE" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as source:
+              prior = json.load(source)["manifestSequence"]
+          if type(prior) is not int or not 0 < prior < int(sys.argv[2]):
+              sys.exit("Channel sequence must increase.")
+          PY
+            fi
+          fi
+          touch "$OUT/.nojekyll"
+          for path in .nojekyll "$feed.json" "$feed.sig"; do
+            blob=$(pages_git hash-object -w --stdin < "$OUT/$path")
+            pages_git update-index --add --cacheinfo "100644,$blob,$path"
+          done
+          pages_git -c user.name='SwitchBoard Releases' -c user.email='releases@users.noreply.github.com' \
+            commit -m "Publish $CHANNEL channel for $tag"
+          for path in "$feed.json" "$feed.sig"; do
+            pages_git show "HEAD:$path" | cmp - "$OUT/$path"
+          done
+
+          # Fail before draft creation if the companion does not enforce immutability.
+          companion api "repos/$COMPANION/immutable-releases" | jq -e '.enabled == true'
+          companion api --paginate "repos/$COMPANION/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/tags"
+          if [[ -z "$OLDEST" && -s "$RUNNER_TEMP/tags" ]]; then
+            echo 'Specify oldest_upgradable for subsequent releases.' >&2
+            exit 1
+          fi
+          if grep -Fxq "$tag" "$RUNNER_TEMP/tags"; then
+            echo 'This version already has a release or draft. Inspect it before retrying.' >&2
+            exit 1
+          fi
+
+          cd "$OUT"
+          prerelease=false
+          if [[ "$CHANNEL" != stable ]]; then prerelease=true; fi
+          files=("switchboard-$VERSION-osx-arm64.zip" "switchboard-$VERSION-osx-x64.zip"
+                 release-manifest.json release-manifest.sig SHA256SUMS.txt)
+          companion release create "$tag" --repo "$COMPANION" --draft --prerelease="$prerelease" \
+            --title "SwitchBoard $VERSION" --notes "${NOTES:-SwitchBoard $VERSION}" "${files[@]}"
+          id=$(companion release view "$tag" --repo "$COMPANION" --json databaseId --jq .databaseId)
+          [[ "$id" =~ ^[1-9][0-9]*$ ]]
+          release="repos/$COMPANION/releases/$id"
+          check_assets() {
+            companion api "$release" > "$RUNNER_TEMP/metadata.json"
+            jq -e --arg tag "$tag" --argjson draft "$1" --argjson pre "$prerelease" \
+              '.tag_name == $tag and .draft == $draft and .prerelease == $pre and
+               ($draft or .immutable == true) and (.assets | length == 5)' "$RUNNER_TEMP/metadata.json"
+            for file in "${files[@]}"; do
+              sha=$(shasum -a 256 "$file")
+              jq -e --arg name "$file" --arg digest "sha256:${sha%% *}" --argjson size "$(stat -f %z "$file")" \
+                'any(.assets[]; .name == $name and .state == "uploaded" and .size == $size and .digest == $digest)' \
+                "$RUNNER_TEMP/metadata.json"
+            done
+          }
+          check_assets true
+          companion api --method PATCH "$release" -F draft=false --silent
+          check_assets false
+
+          cd "$GITHUB_WORKSPACE"
+          dotnet run --no-build --file tools/release.cs -- verify-manifest --compiled-trust \
+            --manifest "$OUT/$feed.json" --signature "$OUT/$feed.sig" --required-download-prefix "$DOWNLOAD_BASE/"
+          GH_TOKEN="$GH_TOKEN" git -C "$pages" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push origin HEAD:refs/heads/gh-pages
+          remote=$(pages_git ls-remote --heads origin refs/heads/gh-pages)
+          [[ "${remote%%[[:space:]]*}" == "$(pages_git rev-parse HEAD)" ]]

@@ -21,8 +21,10 @@ const int SignatureLimit = 4096;
 const string Usage = """
     Usage: dotnet run --file tools/release.cs -- COMMAND [OPTIONS]
 
+      merge-manifests --arm64-manifest FILE --x64-manifest FILE --out-manifest FILE
       sign-manifest --manifest FILE --private-key-pem FILE --key-id ID --out-sig FILE
-      verify-manifest --manifest FILE --signature FILE --public-key-pem FILE [--required-download-prefix URL]
+      verify-manifest --manifest FILE --signature FILE (--compiled-trust | --public-key-pem FILE)
+                      [--required-download-prefix URL]
       generate-channel --manifest FILE --download-url-base URL --sequence N --ttl-hours H
                        --private-key-pem FILE --key-id ID --out-dir DIR
       package-bundle --version VERSION --channel Stable|Beta|Alpha --oldest-upgradable VERSION
@@ -32,7 +34,8 @@ const string Usage = """
 
     Local files only. Use fresh output paths. No uploads, tags or version file changes.
     generate-channel verifies the adjacent .sig with the supplied signing key and ID.
-    Use https://github.com/OWNER/REPO/releases/download as the base. TTL starts at publication.
+    Use https://github.com/alvstw/SwitchBoard-releases/releases/download as the base.
+    TTL starts at publication. Use --compiled-trust to check the installer’s signing pins.
     package-bundle publishes one RID per directory, offline. Restore for that RID first.
     Supply the SHA-256 of the original .gz and its extracted executable. If the named
     upstream archive is beside the executable its bytes are checked as well.
@@ -55,10 +58,21 @@ if (args.Length == 0)
 try
 {
     var options = new Dictionary<string, string>(StringComparer.Ordinal);
-    for (var i = 1; i < args.Length; i += 2)
+    for (var i = 1; i < args.Length; i++)
     {
-        if (!args[i].StartsWith("--", StringComparison.Ordinal) || i + 1 >= args.Length ||
-            string.IsNullOrWhiteSpace(args[i + 1]) || !options.TryAdd(args[i][2..], args[i + 1]))
+        var option = args[i];
+        if (option == "--compiled-trust")
+        {
+            if (!options.TryAdd("compiled-trust", "true"))
+            {
+                throw new ArgumentException("Specify --compiled-trust once.");
+            }
+
+            continue;
+        }
+
+        if (!option.StartsWith("--", StringComparison.Ordinal) || ++i >= args.Length ||
+            string.IsNullOrWhiteSpace(args[i]) || !options.TryAdd(option[2..], args[i]))
         {
             throw new ArgumentException("Expected unique --name value pairs.");
         }
@@ -70,6 +84,10 @@ try
             Check(["out-dir"]);
             GenerateKeys(options["out-dir"]);
             break;
+        case "merge-manifests":
+            Check(["arm64-manifest", "x64-manifest", "out-manifest"]);
+            MergeManifests(options["arm64-manifest"], options["x64-manifest"], options["out-manifest"]);
+            break;
         case "sign-manifest":
             Check(["manifest", "private-key-pem", "key-id", "out-sig"]);
             using (var key = OpenPrivateKey(options["private-key-pem"]))
@@ -80,14 +98,17 @@ try
             }
             break;
         case "verify-manifest":
-            Check(["manifest", "signature", "public-key-pem"], ["required-download-prefix"]);
+            Check(["manifest", "signature"], ["compiled-trust", "public-key-pem", "required-download-prefix"]);
+            if (options.ContainsKey("compiled-trust") == options.ContainsKey("public-key-pem"))
+            {
+                throw new ArgumentException("Specify exactly one of --compiled-trust or --public-key-pem.");
+            }
+
             var sidecar = Read(options["signature"], SignatureLimit);
-            // The caller pins the SPKI. This command has no separate key-ID option.
-            var document = JsonSerializer.Deserialize(sidecar, ReleaseJsonContext.Default.ReleaseSignatureDocument)
-                ?? throw new InvalidDataException("Missing signature document.");
-            var publicKey = Require(ReleaseSigningPublicKey.CreateFromPem(document.KeyId,
-                Encoding.UTF8.GetString(Read(options["public-key-pem"], PemLimit))));
-            var verified = Verify(Read(options["manifest"], ManifestLimit), sidecar, publicKey,
+            var ring = options.TryGetValue("public-key-pem", out var pem)
+                ? ReadPublicKeyRing(sidecar, pem)
+                : Require(PinnedReleaseTrust.CreateCompiledTrustRing());
+            var verified = Verify(Read(options["manifest"], ManifestLimit), sidecar, ring,
                 options.GetValueOrDefault("required-download-prefix"));
             Console.WriteLine($"Verified {verified.Version} ({verified.Channel}), {verified.Artifacts.Count} artifact(s).");
             break;
@@ -244,10 +265,21 @@ static ECDsa OpenPrivateKey(string path)
     }
 }
 
-// SECURITY INVARIANT: INV-SIGNED-RELEASES. Verify the same bounded snapshot that supplies the parsed fields.
-static ReleaseManifest Verify(byte[] bytes, byte[] signature, ReleaseSigningPublicKey publicKey, string? prefix = null)
+static ReleaseTrustRing ReadPublicKeyRing(byte[] signature, string path)
 {
-    var ring = Require(ReleaseTrustRing.Create(publicKey));
+    // Only an explicit rehearsal key can take its identifier from the sidecar.
+    var document = JsonSerializer.Deserialize(signature, ReleaseJsonContext.Default.ReleaseSignatureDocument)
+        ?? throw new InvalidDataException("Missing signature document.");
+    return Require(PinnedReleaseTrust.CreatePinnedTrustRing(document.KeyId, Encoding.UTF8.GetString(Read(path, PemLimit))));
+}
+
+static ReleaseTrustRing SigningRing(string id, ECDsa key) =>
+    Require(ReleaseSigningPublicKey.CreateFromSpkiDer(id, key.ExportSubjectPublicKeyInfo())
+        .Bind(publicKey => ReleaseTrustRing.Create(publicKey)));
+
+// SECURITY INVARIANT: INV-SIGNED-RELEASES. Verify the same bounded snapshot that supplies the parsed fields.
+static ReleaseManifest Verify(byte[] bytes, byte[] signature, ReleaseTrustRing ring, string? prefix = null)
+{
     var manifest = Require(ReleaseSignatureVerifier.VerifyManifest(bytes, signature, ring));
     var freshness = manifest.ValidateChannelFreshness(TimeProvider.System.GetUtcNow(), requiredDownloadUrlPrefix: prefix);
     if (freshness.IsFailure)
@@ -262,20 +294,66 @@ static byte[] Sign(byte[] bytes, string id, ECDsa key)
 {
     // ECDSA-P384-SHA384, 96-byte IEEE P1363. Never reserialize caller-supplied bytes.
     var signature = Require(ReleaseSignatureVerifier.SignManifestForTooling(bytes, id, key));
-    Verify(bytes, signature, Require(ReleaseSigningPublicKey.CreateFromSpkiDer(id, key.ExportSubjectPublicKeyInfo())));
+    Verify(bytes, signature, SigningRing(id, key));
     return signature;
 }
 
 static byte[] Serialize(ReleaseManifestDocument manifest) =>
     JsonSerializer.SerializeToUtf8Bytes(manifest, ReleaseJsonContext.Default.ReleaseManifestDocument);
 
+static void MergeManifests(string arm64Path, string x64Path, string output)
+{
+    var arm = ReadBundle(arm64Path, "osx-arm64");
+    var intel = ReadBundle(x64Path, "osx-x64");
+    if (arm.Version != intel.Version || arm.Channel != intel.Channel ||
+        arm.OldestUpgradable != intel.OldestUpgradable || arm.ReleaseNotesSummary != intel.ReleaseNotesSummary)
+    {
+        throw new InvalidDataException("Release versions, channels, oldest upgradable versions and notes must match.");
+    }
+
+    // SECURITY INVARIANT: INV-SIGNED-RELEASES. Both bundles must carry the same validated dashboard.
+    if (arm.Artifacts[0].DashboardAssets is not { } assets ||
+        intel.Artifacts[0].DashboardAssets is not { } other || !assets.SequenceEqual(other))
+    {
+        throw new InvalidDataException("Both bundles must include identical dashboard asset manifests.");
+    }
+
+    var bytes = Serialize(new ReleaseManifestDocument(1, arm.Version, arm.Channel, arm.OldestUpgradable,
+        TimeProvider.System.GetUtcNow(), [arm.Artifacts[0], intel.Artifacts[0]], arm.ReleaseNotesSummary));
+    Require(ReleaseManifest.ParseAndValidate(bytes));
+    var temporary = $"{output}.{Guid.NewGuid():N}.tmp";
+    try
+    {
+        WriteNew(temporary, bytes);
+        File.Move(temporary, output);
+    }
+    finally
+    {
+        File.Delete(temporary);
+    }
+
+    Console.WriteLine($"Merged {arm.Version} ({arm.Channel}) for osx-arm64 and osx-x64.");
+
+    static ReleaseManifestDocument ReadBundle(string path, string rid)
+    {
+        // ParseAndValidate requires schema 1 and validates each supplied dashboard entry.
+        var document = Require(ReleaseManifest.ParseAndValidate(Read(path, ManifestLimit))).Document;
+        if (document.Artifacts is not [var artifact] || artifact.RuntimeIdentifier != rid ||
+            document.ManifestSequence is not null || document.ExpiresAtUtc is not null || artifact.DownloadUrl is not null)
+        {
+            throw new InvalidDataException($"Expected a single {rid} bundle manifest without channel metadata.");
+        }
+
+        return document;
+    }
+}
+
 static void GenerateChannel(Dictionary<string, string> options)
 {
     var path = options["manifest"];
     var id = options["key-id"];
     using var key = OpenPrivateKey(options["private-key-pem"]);
-    var publicKey = Require(ReleaseSigningPublicKey.CreateFromSpkiDer(id, key.ExportSubjectPublicKeyInfo()));
-    var source = Verify(Read(path, ManifestLimit), Read(Path.ChangeExtension(path, ".sig"), SignatureLimit), publicKey);
+    var source = Verify(Read(path, ManifestLimit), Read(Path.ChangeExtension(path, ".sig"), SignatureLimit), SigningRing(id, key));
     if (!long.TryParse(options["sequence"], NumberStyles.None, CultureInfo.InvariantCulture, out var sequence) ||
         sequence <= 0 || !int.TryParse(options["ttl-hours"], NumberStyles.None, CultureInfo.InvariantCulture, out var hours) ||
         hours <= 0)

@@ -29,11 +29,11 @@ public sealed class DetachedUpdaterVerifierTests : IDisposable
     }
 
     [Fact]
-    public void UnconfiguredProductionRingRefusesEvenAValidSandboxSignature()
+    public void CompiledProductionRingRefusesEvenAValidSandboxSignature()
     {
         var bytes = Manifest();
         var signature = Sign(bytes);
-        Assert.IsType<SecurityViolationError>(PinnedReleaseTrust.CreateCompiledTrustRing().Error);
+        Assert.True(PinnedReleaseTrust.CreateCompiledTrustRing().IsSuccess);
         Assert.IsType<SecurityViolationError>(Verifier(null).Verify(bytes, signature, Rid).Error);
         Assert.True(Verifier(_ring).Verify(bytes, signature, Rid).IsSuccess);
     }

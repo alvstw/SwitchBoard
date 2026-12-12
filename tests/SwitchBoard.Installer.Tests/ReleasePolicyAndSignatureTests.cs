@@ -209,11 +209,15 @@ public sealed class ReleasePolicyAndSignatureTests
         ReleaseSignatureVerifier.SignManifestForTooling(bytes, id, key).Value;
 
     [Fact]
-    public void UnconfiguredProductionTrustFailsClosed()
+    public void CompiledProductionTrustPinsActiveKeyAndCompanionOrigins()
     {
-        Assert.False(PinnedReleaseTrust.IsConfigured);
-        var error = Assert.IsType<SecurityViolationError>(PinnedReleaseTrust.CreateCompiledTrustRing().Error);
-        Assert.Equal(error, Assert.Throws<InstallerFailure>(() => new MacSystem().ReadTrustRing()).Error);
+        Assert.True(PinnedReleaseTrust.IsConfigured);
+        var ring = PinnedReleaseTrust.CreateCompiledTrustRing();
+        Assert.True(ring.IsSuccess);
+        Assert.Equal("sb-rel-2026-01", ring.Value.ActiveKey.KeyId);
+        Assert.Equal(ring.Value.ActiveKey.KeyId, new MacSystem().ReadTrustRing().ActiveKey.KeyId);
+        Assert.Equal("https://alvstw.github.io/SwitchBoard-releases", PinnedReleaseTrust.DefaultFeedBaseUrl);
+        Assert.Equal("https://github.com/alvstw/SwitchBoard-releases/releases/download/", PinnedReleaseTrust.DefaultDownloadUrlPrefix);
     }
 
     [Fact]

@@ -1,3 +1,5 @@
+using SwitchBoard.Release;
+
 namespace SwitchBoard.Composition;
 
 public sealed record SwitchBoardRuntimeOptions(
@@ -9,7 +11,7 @@ public sealed record SwitchBoardRuntimeOptions(
     TimeSpan? PosturePerSourceDeadline = null,
     bool EnableBackgroundPolling = true,
     string StateDirectoryPath = "/Library/Application Support/SwitchBoard/state",
-    string? RequiredDownloadUrlPrefix = null)
+    string? RequiredDownloadUrlPrefix = PinnedReleaseTrust.DefaultDownloadUrlPrefix)
 {
     public static SwitchBoardRuntimeOptions ForSandboxRoot(
         string sandboxRoot, TimeProvider? clock = null, bool enableBackgroundPolling = false)

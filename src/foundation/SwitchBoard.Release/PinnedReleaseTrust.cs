@@ -4,9 +4,18 @@ namespace SwitchBoard.Release;
 
 public static class PinnedReleaseTrust
 {
-    // Phase 4 supplies the production P-384 SPKI public keys at build time.
-    private const string? ActiveKeyId = null;
-    private const string? ActivePublicKeyPem = null;
+    public const string DefaultFeedBaseUrl = "https://alvstw.github.io/SwitchBoard-releases";
+    public const string DefaultDownloadUrlPrefix = "https://github.com/alvstw/SwitchBoard-releases/releases/download/";
+
+    // ADR-012 / ADR-014: compiled P-384 SPKI public trust pin for SwitchBoard releases (no private key material).
+    private const string ActiveKeyId = "sb-rel-2026-01";
+    private const string ActivePublicKeyPem = """
+        -----BEGIN PUBLIC KEY-----
+        MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEMJXSt7tseXwVAQMxLlNx1HCigwOiQ7XH
+        v2XMuMcld0lo3KXbry0pdyAHY27miMiLtSNpYTtGfd24oAg41UoWm0deOrW8eflQ
+        ksv4TyuhiKUxo2yC87HT5dvq9wyw3cJ3
+        -----END PUBLIC KEY-----
+        """;
     private const string? NextKeyId = null;
     private const string? NextPublicKeyPem = null;
 

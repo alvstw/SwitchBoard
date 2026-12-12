@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -6,6 +7,8 @@ using System.Text.Unicode;
 using SwitchBoard.Kernel;
 
 namespace SwitchBoard.Release;
+
+public sealed record ReleaseAssetRecord(string RelativePath, long SizeBytes, string Sha256Hex);
 
 public sealed record ReleaseArtifactRecord(
     string RuntimeIdentifier,
@@ -20,7 +23,34 @@ public sealed record ReleaseArtifactRecord(
     string EngineArchiveSha256Hex,
     string EngineBinarySha256Hex,
     long EngineBinarySizeBytes,
-    string? DownloadUrl = null);
+    string? DownloadUrl = null,
+    IReadOnlyList<ReleaseAssetRecord>? DashboardAssets = null)
+{
+    // Keep signed entries immutable and preserve artifact equality when a retained release is read back.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ReleaseAssetRecord>? DashboardAssets
+    {
+        get;
+        init => field = value is null ? null : new AssetList(value);
+    } = DashboardAssets is null ? null : new AssetList(DashboardAssets);
+
+    private sealed class AssetList(IReadOnlyList<ReleaseAssetRecord> assets)
+        : ReadOnlyCollection<ReleaseAssetRecord>(assets.ToArray())
+    {
+        public override bool Equals(object? obj) => obj is AssetList other && this.SequenceEqual(other);
+
+        public override int GetHashCode()
+        {
+            var hash = new HashCode();
+            foreach (var asset in this)
+            {
+                hash.Add(asset);
+            }
+
+            return hash.ToHashCode();
+        }
+    }
+}
 
 public sealed record ReleaseManifestDocument(
     int SchemaVersion,
@@ -44,6 +74,7 @@ public sealed record ReleaseSignatureDocument(int SchemaVersion, string Algorith
     RespectRequiredConstructorParameters = true,
     RespectNullableAnnotations = true,
     Converters = new[] { typeof(ReleaseUtcConverter) })]
+[JsonSerializable(typeof(ReleaseAssetRecord))]
 [JsonSerializable(typeof(ReleaseArtifactRecord))]
 [JsonSerializable(typeof(ReleaseManifestDocument))]
 [JsonSerializable(typeof(ReleaseSignatureDocument))]
@@ -124,6 +155,7 @@ internal static class ReleaseJson
 public sealed class ReleaseManifest
 {
     internal const int MaxBytes = 256 * 1024;
+    public const int MaxAssetBytes = 8 * 1024 * 1024;
 
     private ReleaseManifest(ReleaseManifestDocument document, ReleaseVersion version, ReleaseVersion oldestUpgradable)
     {
@@ -212,6 +244,12 @@ public sealed class ReleaseManifest
             {
                 return new InvalidValueError("Every artifact digest must contain 64 lowercase hexadecimal digits.");
             }
+
+            if (artifact.DashboardAssets is { } assets && !IsValidDashboardBundle(assets))
+            {
+                return new InvalidValueError("Expected 1 to 256 distinct, bounded dashboard assets with SHA-256 digests, including dashboard/index.html.");
+            }
+
             if (artifact.DownloadUrl is not null && !IsAllowedGitHubReleaseDownloadUrl(artifact.DownloadUrl, version, artifact.ZipFileName))
             {
                 return new InvalidValueError("The artifact download URL must be a clean HTTPS GitHub release download URL matching the version and zip file name.");
@@ -219,6 +257,32 @@ public sealed class ReleaseManifest
         }
 
         return new ReleaseManifest(document, version, oldest);
+    }
+
+    // SECURITY INVARIANT: INV-SIGNED-RELEASES. Only named, bounded static files may enter a dashboard bundle.
+    public static bool IsValidDashboardBundle(IReadOnlyList<ReleaseAssetRecord> assets)
+    {
+        if (assets.Count is < 1 or > 256)
+        {
+            return false;
+        }
+
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var asset in assets)
+        {
+            if (asset is null || asset.SizeBytes is < 1 or > MaxAssetBytes || !ReleaseFields.IsSha256(asset.Sha256Hex) ||
+                asset.RelativePath is not { } path || !path.StartsWith("dashboard/", StringComparison.Ordinal) ||
+                path.Contains("//", StringComparison.Ordinal) || path.Contains("/.", StringComparison.Ordinal) ||
+                path.Contains("..", StringComparison.Ordinal) ||
+                !path.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.') ||
+                Path.GetExtension(path) is not (".html" or ".js" or ".mjs" or ".css" or ".svg" or ".png" or
+                    ".ico" or ".woff2" or ".json" or ".txt") || !paths.Add(path))
+            {
+                return false;
+            }
+        }
+
+        return paths.Contains("dashboard/index.html");
     }
 
     // SECURITY INVARIANT: INV-SIGNED-RELEASES. Reject expired channel manifests, sequence rollbacks, and unapproved download origins.

@@ -26,7 +26,9 @@ internal sealed record LoginRequest(string Nonce)
 internal sealed record EmptyRequest;
 internal sealed record IssueTokenRequest(string Label, AccessPermission Permission, DateTimeOffset? ExpiresAtUtc = null);
 internal sealed record RevokeTokenRequest(Guid TokenId);
-internal sealed record ValidateConfigRequest(string CanonicalSnapshotJson, IReadOnlyDictionary<Guid, string>? NewSecretPayloads = null)
+internal sealed record ValidateConfigRequest(string CanonicalSnapshotJson,
+    IReadOnlyDictionary<Guid, string>? NewSecretPayloads = null,
+    IReadOnlyList<SecretChangeDto>? SecretChanges = null)
 {
     public override string ToString() => "ValidateConfigRequest([REDACTED])";
 }

@@ -104,7 +104,7 @@ public sealed partial class RoutingHandlers(
         var request = command.Request;
         if (request is null) return new InvalidValueError("Route trace request is required.");
         if (request is { BaseRevision: null, DraftCanonicalSnapshotJson: { } standalone })
-            return CanonicalConfigJsonCodec.Deserialize(standalone).Bind(config => RouteTracer.Trace(config, request, null));
+            return ParseTraceDraft(standalone).Bind(config => RouteTracer.Trace(config, request, null));
         var state = await store.GetRevisionStateAsync(cancellationToken);
         if (state.IsFailure) return state.Error;
         var revision = state.Value.ActiveRevisionNumber;
@@ -112,7 +112,7 @@ public sealed partial class RoutingHandlers(
             return new ConflictError($"Base revision changed. currentActiveRevision={revision ?? 0}.");
         if (request.DraftCanonicalSnapshotJson is { } draft)
         {
-            var parsed = CanonicalConfigJsonCodec.Deserialize(draft);
+            var parsed = ParseTraceDraft(draft);
             return parsed.IsFailure ? parsed.Error : RouteTracer.Trace(parsed.Value, request, revision);
         }
 
@@ -135,6 +135,24 @@ public sealed partial class RoutingHandlers(
         return await supervisor.TestSingleExitDelayAsync(exit.Value, url.Value,
             TimeSpan.FromMilliseconds(command.TimeoutMilliseconds), cancellationToken);
     }
+
+    private Result<NetworkConfiguration> ParseTraceDraft(string json) =>
+        CanonicalConfigJsonCodec.Deserialize(json, snapshot =>
+        {
+            // Draft route tracing never resolves credentials or persists state; bind remote providers
+            // without a secret slot to ephemeral placeholders so public snapshots trace accurately.
+            for (var i = 0; i < snapshot.ProxyProviders.Length; i++)
+            {
+                if (snapshot.ProxyProviders[i] is { SourceKind: ProviderSourceKind.Remote, SecretId: null } provider)
+                    snapshot.ProxyProviders[i] = provider with { SecretId = SecretReference.New(clock).Value };
+            }
+            for (var i = 0; i < snapshot.RuleProviders.Length; i++)
+            {
+                if (snapshot.RuleProviders[i] is { SourceKind: ProviderSourceKind.Remote, SecretId: null } provider)
+                    snapshot.RuleProviders[i] = provider with { SecretId = SecretReference.New(clock).Value };
+            }
+            return UnitResult.Success();
+        });
 
     internal static bool ValidName(string value) =>
         ProxyName.Create(value).TryGetValue(out var proxy) && proxy.Value == value && value != "."

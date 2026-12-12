@@ -159,6 +159,28 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
                 PlaceBinary(dir + "/" + name, bytes, pin);
             }
 
+            if (target.Artifact.DashboardAssets is { } assets)
+            {
+                RequireDashboardBundle(assets);
+                var source = Source(options);
+                var directories = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var asset in assets)
+                {
+                    var name = asset.RelativePath;
+                    for (var slash = name.IndexOf('/'); slash >= 0; slash = name.IndexOf('/', slash + 1))
+                    {
+                        var parent = dir + "/" + name[..slash];
+                        if (directories.Add(parent))
+                        {
+                            system.EnsureDirectory(parent, Modes.PublicDir, RootUser, WheelGroup);
+                        }
+                    }
+
+                    var bytes = ReadAsset(source + "/" + name, asset);
+                    PlaceAsset(dir + "/" + name, bytes, asset);
+                }
+            }
+
             if (target.Engine.Source == EngineBinarySource.AdminOverride)
             {
                 PlaceBinary(EnginePath(target), system.ReadFileBounded(EnginePath(previous!), MaxBinary),
@@ -172,6 +194,36 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
             system.DeleteDirectoryRecursive(dir);
             throw;
         }
+    }
+
+    // SECURITY INVARIANT: INV-SIGNED-RELEASES. Recheck the entire allowlist before using any path,
+    // including when the records came from installed state instead of the manifest parser.
+    private static void RequireDashboardBundle(IReadOnlyList<ReleaseAssetRecord> assets)
+    {
+        // DarwinFiles removes at most 64 levels below BaseDir. Allow for releases/<version> and the file.
+        const int maxSeparators = 64 - 3;
+        if (!ReleaseManifest.IsValidDashboardBundle(assets) ||
+            assets.Any(asset => asset.RelativePath.Count(c => c == '/') > maxSeparators))
+        {
+            throw new InstallerFailure(new SecurityViolationError("Invalid dashboard asset list."));
+        }
+    }
+
+    private byte[] ReadAsset(string path, ReleaseAssetRecord asset)
+    {
+        var bytes = system.ReadFileBounded(path, ReleaseManifest.MaxAssetBytes);
+        if (bytes.Length != asset.SizeBytes || Hash(bytes) != asset.Sha256Hex)
+        {
+            throw new InstallerFailure(new SecurityViolationError("Dashboard asset size or digest mismatch."));
+        }
+
+        return bytes;
+    }
+
+    private void PlaceAsset(string path, byte[] bytes, ReleaseAssetRecord asset)
+    {
+        system.PlaceFileAtomically(path, bytes, Modes.PublicFile, RootUser, WheelGroup);
+        ReadAsset(path, asset);
     }
 
     // SECURITY INVARIANT: INV-ENGINE-PINNED. Hash the bounded snapshot and the placed executable.
@@ -227,6 +279,26 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
         if (release.Engine.Source == EngineBinarySource.AdminOverride)
         {
             CheckInstalled(EnginePath(release), release.Engine.PinnedSha256Hex);
+        }
+
+        if (artifact.DashboardAssets is { } assets)
+        {
+            RequireDashboardBundle(assets);
+            var dir = DirectoryOf(release);
+            foreach (var asset in assets)
+            {
+                var path = dir + "/" + asset.RelativePath;
+                var bytes = ReadAsset(path, asset);
+                if (!system.HasPermissions(path, Modes.PublicFile, RootUser, WheelGroup))
+                {
+                    if (!repairPermissions)
+                    {
+                        throw new IOException("Unexpected dashboard asset permissions. Run repair.");
+                    }
+
+                    PlaceAsset(path, bytes, asset);
+                }
+            }
         }
 
         byte[] CheckInstalled(string path, string pin)

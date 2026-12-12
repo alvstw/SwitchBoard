@@ -67,9 +67,11 @@ public sealed class InstallerStateStore(ISystem system, InstallerLayout layout)
         }
     }
 
+    private const int MaxStateBytes = 256 * 1024;
+
     private T? Read<T>(string path, JsonTypeInfo<T> type) where T : class =>
         system.Exists(path)
-            ? JsonSerializer.Deserialize(system.ReadFileBounded(path, 32 * 1024), type)
+            ? JsonSerializer.Deserialize(system.ReadFileBounded(path, MaxStateBytes), type)
                 ?? throw new InvalidDataException("Empty installer state.")
             : null;
 
@@ -82,7 +84,7 @@ public sealed class InstallerStateStore(ISystem system, InstallerLayout layout)
         var daemonReadable = path == layout.UpdatePolicyPath || path == layout.ReleaseStatePath;
         system.PlaceFileAtomically(path, bytes, daemonReadable ? Modes.GroupFile : Modes.PrivateFile,
             InstallerLayout.RootUser, daemonReadable ? InstallerLayout.DaemonGroup : InstallerLayout.WheelGroup);
-        if (!system.ReadFileBounded(path, 32 * 1024).AsSpan().SequenceEqual(bytes))
+        if (!system.ReadFileBounded(path, MaxStateBytes).AsSpan().SequenceEqual(bytes))
         {
             throw new IOException("Installer state readback failed.");
         }

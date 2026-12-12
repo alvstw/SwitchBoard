@@ -31,6 +31,8 @@ if (AppContext.GetData("EntryPointFilePath") is not string file ||
     ("Format", () => Dotnet("format", Solution, "--verify-no-changes", "--no-restore")),
     ("Source hygiene", () => CheckSources(Path.Combine(repository, "src"))),
     ("Release notice", () => CheckNotice(Path.Combine(repository, Notice))),
+    ("Dashboard install", () => Npm("ci", "--no-audit", "--no-fund")),
+    ("Dashboard check", () => Npm("run", "check")),
 ];
 
 var results = new List<(string Name, TimeSpan Time, bool Passed)>();
@@ -78,6 +80,27 @@ void Dotnet(params string[] arguments)
     if (process.ExitCode != 0)
     {
         throw new IOException($"dotnet {arguments[0]} exited with {process.ExitCode}.");
+    }
+}
+
+void Npm(params string[] arguments)
+{
+    Console.WriteLine($"    npm {string.Join(' ', arguments)}");
+    var start = new ProcessStartInfo("npm")
+    {
+        WorkingDirectory = Path.Combine(repository, "dashboard"),
+        UseShellExecute = false,
+    };
+    foreach (var argument in arguments)
+    {
+        start.ArgumentList.Add(argument);
+    }
+
+    using var process = Process.Start(start) ?? throw new IOException("Could not start npm.");
+    process.WaitForExit();
+    if (process.ExitCode != 0)
+    {
+        throw new IOException($"npm {arguments[0]} exited with {process.ExitCode}.");
     }
 }
 

@@ -350,6 +350,7 @@ static void Package(Dictionary<string, string> options)
         Directory.CreateDirectory(Path.Combine(stage, "bin"));
         Directory.CreateDirectory(Path.Combine(stage, "engine"));
         Directory.CreateDirectory(Path.Combine(stage, "documents"));
+        Directory.CreateDirectory(Path.Combine(stage, "dashboard"));
         const string engineName = "engine/mihomo";
         var binary = Path.GetFullPath(options["engine-binary"]);
         var archive = Path.Combine(Path.GetDirectoryName(binary)!, engine.ArchiveFileName);
@@ -397,8 +398,9 @@ static void Package(Dictionary<string, string> options)
         Publish("executables-rootful", "Root", root);
         Publish("executables", "Cli", cli);
         Publish("executables", "Daemon", daemon);
+        var dashboardNames = BuildAndStageDashboard(repository, stage);
 
-        string[] names = [cli, daemon, installer, root, notes, notice, engineName];
+        string[] names = [cli, daemon, installer, root, notes, notice, engineName, .. dashboardNames];
         var files = names.ToDictionary(name => name, name => Digest(Path.Combine(stage, name)));
         if (files[engineName] != engineDigest)
         {
@@ -409,9 +411,13 @@ static void Package(Dictionary<string, string> options)
         CreateZip(temporaryZip, stage, names);
         var zip = Digest(temporaryZip);
         VerifyZip(temporaryZip, files);
+        var dashboardAssets = dashboardNames
+            .Select(name => new ReleaseAssetRecord(name, files[name].Size, files[name].Hash))
+            .ToArray();
         var artifact = new ReleaseArtifactRecord(rid, zipName, zip.Size, zip.Hash,
             files[installer].Hash, files[root].Hash, files[daemon].Hash, files[cli].Hash,
-            engine.Version, engine.ArchiveSha256Hex, engineDigest.Hash, engineDigest.Size);
+            engine.Version, engine.ArchiveSha256Hex, engineDigest.Hash, engineDigest.Size,
+            DashboardAssets: dashboardAssets);
         var bytes = Serialize(new ReleaseManifestDocument(1, version.ToString(), version.NaturalChannel,
             oldest.ToString(), TimeProvider.System.GetUtcNow(), [artifact], summary));
         Require(ReleaseManifest.ParseAndValidate(bytes));
@@ -477,6 +483,77 @@ static void Package(Dictionary<string, string> options)
     }
 }
 
+static string[] BuildAndStageDashboard(string repository, string stage)
+{
+    var dashboardDir = Path.Combine(repository, "dashboard");
+    if (!File.Exists(Path.Combine(dashboardDir, "package.json")))
+    {
+        throw new InvalidDataException("Cannot locate dashboard/package.json.");
+    }
+
+    if (!Directory.Exists(Path.Combine(dashboardDir, "node_modules")))
+    {
+        RunNpm(dashboardDir, "ci", "--no-audit", "--no-fund");
+    }
+
+    RunNpm(dashboardDir, "run", "build");
+    var distDir = Path.Combine(dashboardDir, "dist");
+    if (!Directory.Exists(distDir))
+    {
+        throw new InvalidDataException("Dashboard build did not produce dashboard/dist.");
+    }
+
+    var names = new List<string>();
+    CollectDashboardFiles(distDir, distDir, stage, names);
+    names.Sort(StringComparer.Ordinal);
+    if (!names.Contains("dashboard/index.html", StringComparer.Ordinal))
+    {
+        throw new InvalidDataException("Dashboard build did not produce dashboard/index.html.");
+    }
+
+    return [.. names];
+
+    static void CollectDashboardFiles(string rootDist, string currentDir, string stage, List<string> names)
+    {
+        foreach (var entry in Directory.EnumerateFileSystemEntries(currentDir).OrderBy(static path => path, StringComparer.Ordinal))
+        {
+            var attributes = File.GetAttributes(entry);
+            if (attributes.HasFlag(FileAttributes.ReparsePoint))
+            {
+                throw new InvalidDataException($"Refusing symbolic link in dashboard build output: {entry}");
+            }
+
+            if (attributes.HasFlag(FileAttributes.Directory))
+            {
+                CollectDashboardFiles(rootDist, entry, stage, names);
+                continue;
+            }
+
+            var relative = "dashboard/" + Path.GetRelativePath(rootDist, entry).Replace('\\', '/');
+            var destination = Path.Combine(stage, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Copy(entry, destination);
+            names.Add(relative);
+        }
+    }
+
+    static void RunNpm(string workingDirectory, params string[] arguments)
+    {
+        var start = new ProcessStartInfo("npm") { WorkingDirectory = workingDirectory, UseShellExecute = false };
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using var process = Process.Start(start) ?? throw new IOException("Could not start npm.");
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+        {
+            throw new IOException($"npm {string.Join(' ', arguments)} exited with {process.ExitCode}.");
+        }
+    }
+}
+
 static (long Size, string Hash) Digest(string path)
 {
     using var file = File.OpenRead(path);
@@ -490,8 +567,10 @@ static void CreateZip(string path, string stage, string[] names)
     {
         var entry = zip.CreateEntry(name, CompressionLevel.Optimal);
         entry.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        // Regular file, mode 0644 for documents and 0755 for executables.
-        entry.ExternalAttributes = (name.StartsWith("documents/", StringComparison.Ordinal) ? 0x81A4 : 0x81ED) << 16;
+        // Regular file, mode 0644 for documents and dashboard assets, and 0755 for executables.
+        var readOnlyFile = name.StartsWith("documents/", StringComparison.Ordinal) ||
+            name.StartsWith("dashboard/", StringComparison.Ordinal);
+        entry.ExternalAttributes = (readOnlyFile ? 0x81A4 : 0x81ED) << 16;
         using var source = File.OpenRead(Path.Combine(stage, name));
         using var destination = entry.Open();
         source.CopyTo(destination);

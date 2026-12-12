@@ -172,12 +172,18 @@ public sealed partial class NetworkConfigHandlers(
     public async ValueTask<Result<ConfigValidationResultDto>> ValidateConfigAsync(
         ValidateNetworkConfigCommand command, CancellationToken cancellationToken = default)
     {
-        var parsed = CanonicalConfigJsonCodec.Deserialize(command.CanonicalSnapshotJson);
-        if (parsed.IsFailure) return new ConfigValidationResultDto(false, false, null, [], [parsed.Error.Message]);
-        var config = parsed.Value;
+        if (command.SecretChanges is not null && command.NewSecretPayloads is { Count: > 0 })
+            return new ConfigValidationResultDto(false, false, null, [], ["Use only one secret input format."]);
+        var validChanges = SecretChanges.Validate(command.SecretChanges ?? []);
+        if (validChanges.IsFailure)
+            return new ConfigValidationResultDto(false, false, null, [], [validChanges.Error.Message]);
         var active = await store.LoadActiveAsync(cancellationToken);
         if (active.IsFailure) return active.Error;
-        var prepared = await PrepareAsync(config, command.NewSecretPayloads, active.Value, cancellationToken);
+        var changes = command.SecretChanges is null ? null : new SecretChanges(active.Value, command.SecretChanges, clock);
+        var parsed = CanonicalConfigJsonCodec.Deserialize(command.CanonicalSnapshotJson, changes is null ? null : changes.Bind);
+        if (parsed.IsFailure) return new ConfigValidationResultDto(false, false, null, [], [parsed.Error.Message]);
+        var config = parsed.Value;
+        var prepared = await PrepareAsync(config, changes?.Payloads ?? command.NewSecretPayloads, active.Value, cancellationToken);
         if (prepared.IsFailure)
         {
             if (prepared.Error.Code is ErrorCode.Unavailable or ErrorCode.Timeout or ErrorCode.Internal)

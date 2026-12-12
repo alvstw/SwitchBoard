@@ -49,12 +49,87 @@ extracted SwitchBoard directory run `shasum -a 256 engine/mihomo` and
 
 ## .NET and macOS
 
-All 33 SwitchBoard Next source assemblies have zero third-party NuGet
-dependencies. They use .NET 11 (including ASP.NET Core for the daemon)
-and macOS system libraries. The installer, Root and command-line program
-include .NET runtime code compiled with Native AOT. The daemon requires
-the .NET 11 and ASP.NET Core 11 shared runtimes. See also the
-[.NET runtime notices](https://github.com/dotnet/runtime/blob/release/11.0/THIRD-PARTY-NOTICES.TXT).
+All 33 SwitchBoard source assemblies have zero third-party NuGet dependencies.
+They use .NET 11 (including ASP.NET Core for the daemon) and macOS system
+libraries. All four executables (`switchboard-installer`, `switchboard-root`,
+`switchboard-daemon`, and `switchboard`) include .NET runtime code compiled
+with Native AOT and require no preinstalled .NET runtime on macOS. See also
+the [.NET runtime notices](https://github.com/dotnet/runtime/blob/release/11.0/THIRD-PARTY-NOTICES.TXT).
+
+## Dashboard static assets
+
+The bundled dashboard (`dashboard/`) is built from the following open-source
+browser packages and font:
+
+- **React and React DOM** (`react`, `react-dom`) — MIT License, Copyright (c) Meta Platforms, Inc. and affiliates.
+- **Base UI** (`@base-ui/react`) — MIT License, Copyright (c) Material-UI SAS.
+- **Tailwind CSS** (`tailwindcss`) — MIT License, Copyright (c) Tailwind Labs, Inc.
+- **Space Grotesk** (`space-grotesk-latin.woff2`) — SIL Open Font License, Version 1.1, Copyright (c) 2018 Florian Karsten (https://github.com/floriankarsten/space-grotesk).
+
+```text
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or promote products
+derived from this software without explicit written permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this License, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADE MARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+OF OR IN CONNECTION WITH THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
 
 ```text
 The MIT License (MIT)

@@ -532,6 +532,47 @@ public sealed class Phase3TamperingAndUpdatesTests
     }
 
     [Fact]
+    public async Task AdministratorValidateAcceptsPublicHasSecretSnapshotWithSecretChanges()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        var admin = await app.IssueAsync(Administer);
+        var preview = await app.JsonAsync(Post, Import, admin, new { rawEngineConfigPayload = Legacy });
+        var snapshot = preview.GetProperty("canonicalSnapshotJson").GetString()!;
+        var exits = JsonElement.Parse(snapshot).GetProperty("exits").EnumerateArray().ToArray();
+        var changes = exits.Select(exit => new
+        {
+            ownerKind = "Exit",
+            ownerId = exit.GetProperty("id").GetString()!,
+            action = "Replace",
+            payloadJson = exit.GetProperty("name").GetString() == "ss-one"
+                ? "{\"password\":\"validated-password\"}"
+                : "{\"uuid\":\"01960000-0000-7000-8000-000000000002\"}",
+        }).ToArray();
+
+        var validated = await app.JsonAsync(Post, "/v1/network/config/validate", admin, new
+        {
+            canonicalSnapshotJson = snapshot,
+            secretChanges = changes,
+        });
+        Assert.True(validated.GetProperty("valid").GetBoolean());
+        Assert.Empty(validated.GetProperty("errors").EnumerateArray());
+
+        var missingCredentials = await app.JsonAsync(Post, "/v1/network/config/validate", admin, new
+        {
+            canonicalSnapshotJson = snapshot,
+        });
+        Assert.False(missingCredentials.GetProperty("valid").GetBoolean());
+        Assert.NotEmpty(missingCredentials.GetProperty("errors").EnumerateArray());
+
+        var traced = await app.JsonAsync(Post, "/v1/network/routing/trace", admin, new
+        {
+            input = "example.com",
+            draftCanonicalSnapshotJson = snapshot,
+        });
+        Assert.Equal("Matched", traced.GetProperty("outcome").GetString());
+    }
+
+    [Fact]
     public async Task AdministratorImportReturnsValidationErrorsForAForbiddenListener()
     {
         await using var app = await DaemonSandbox.StartAsync();

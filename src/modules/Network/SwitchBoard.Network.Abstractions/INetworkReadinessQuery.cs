@@ -65,7 +65,8 @@ public sealed record ListConfigRevisionsQuery(int Limit = 50)
 
 public sealed record ValidateNetworkConfigCommand(
     string CanonicalSnapshotJson,
-    IReadOnlyDictionary<Guid, string>? NewSecretPayloads = null)
+    IReadOnlyDictionary<Guid, string>? NewSecretPayloads = null,
+    IReadOnlyList<SecretChangeDto>? SecretChanges = null)
     : ICommand<Result<ConfigValidationResultDto>>
 {
     public override string ToString() => "ValidateNetworkConfigCommand([REDACTED])";

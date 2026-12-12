@@ -10,7 +10,7 @@ namespace SwitchBoard.Composition.Updates;
 internal sealed record ReleaseFeedState(UpdatePolicy Policy, ReleaseVersion? Installed = null,
     long? LastManifestSequence = null, Error? Error = null)
 {
-    private const int MaxFileBytes = 64 * 1024;
+    private const int MaxFileBytes = 256 * 1024;
 
     internal static ReleaseFeedState Read(string directory, DateTimeOffset now)
     {
@@ -49,7 +49,7 @@ internal sealed record ReleaseFeedState(UpdatePolicy Policy, ReleaseVersion? Ins
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException)
         {
-            return new(policy, Error: new ValidationFailedError("The update policy or release state is invalid or exceeds 64 KiB."));
+            return new(policy, Error: new ValidationFailedError("The update policy or release state is invalid or exceeds 256 KiB."));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

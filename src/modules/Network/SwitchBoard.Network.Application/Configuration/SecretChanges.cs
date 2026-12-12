@@ -43,7 +43,7 @@ internal sealed class SecretChanges(NetworkConfiguration? active, IReadOnlyList<
             {
                 if (submitted.HasValue && submitted != previous)
                     return new InvalidValueError("Secret reference does not belong to the active owner.");
-                return previous;
+                return previous is null && !optional ? new InvalidValueError("This owner requires a secret.") : previous;
             }
             switch (change.Action)
             {

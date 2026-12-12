@@ -6,6 +6,7 @@ using SwitchBoard.Kernel;
 using SwitchBoard.Kernel.Fsm;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Contracts.Connectivity;
+using SwitchBoard.Network.Contracts.Routing;
 using SwitchBoard.Platform.Abstractions;
 using SwitchBoard.Platform.Contracts.Access;
 
@@ -130,9 +131,30 @@ internal sealed class HttpProjection(AccessPermission permission, StreamWatermar
     // codec's empty slot and let Network bind the owner against the active revision and secret changes.
     internal static ApplyConfigRequest Candidate(ApplyConfigRequest input)
     {
-        if (!input.CanonicalSnapshotJson.Contains("hasSecret", StringComparison.Ordinal)) return input;
+        var (snapshot, projected) = ProjectCandidateSnapshot(input.CanonicalSnapshotJson);
+        return projected ? input with { CanonicalSnapshotJson = snapshot, SecretChanges = input.SecretChanges ?? [] }
+            : input;
+    }
+
+    internal static ValidateConfigRequest Candidate(ValidateConfigRequest input)
+    {
+        var (snapshot, projected) = ProjectCandidateSnapshot(input.CanonicalSnapshotJson);
+        return projected ? input with { CanonicalSnapshotJson = snapshot, SecretChanges = input.SecretChanges ?? [] }
+            : input;
+    }
+
+    internal static RouteTraceRequestDto Candidate(RouteTraceRequestDto input)
+    {
+        if (input.DraftCanonicalSnapshotJson is not { } draft) return input;
+        var (snapshot, projected) = ProjectCandidateSnapshot(draft);
+        return projected ? input with { DraftCanonicalSnapshotJson = snapshot } : input;
+    }
+
+    private static (string Snapshot, bool Projected) ProjectCandidateSnapshot(string canonicalSnapshotJson)
+    {
+        if (!canonicalSnapshotJson.Contains("hasSecret", StringComparison.Ordinal)) return (canonicalSnapshotJson, false);
         var options = new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 32 };
-        if (JsonNode.Parse(input.CanonicalSnapshotJson, documentOptions: options) is not JsonObject root)
+        if (JsonNode.Parse(canonicalSnapshotJson, documentOptions: options) is not JsonObject root)
             throw new JsonException();
         var projected = false;
         foreach (var fields in Owners(root))
@@ -143,8 +165,7 @@ internal sealed class HttpProjection(AccessPermission permission, StreamWatermar
             fields["secretId"] = null;
             projected = true;
         }
-        return projected ? input with { CanonicalSnapshotJson = root.ToJsonString(), SecretChanges = input.SecretChanges ?? [] }
-            : input;
+        return projected ? (root.ToJsonString(), true) : (canonicalSnapshotJson, false);
     }
 
     private static IEnumerable<JsonObject> Owners(JsonObject root)

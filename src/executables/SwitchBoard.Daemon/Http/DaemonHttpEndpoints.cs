@@ -90,8 +90,11 @@ internal sealed class DaemonHttpEndpoints(WebApplication app, SwitchBoardRuntime
             return await r.Send(r.RollbackCommand(body with { ClientRequestKey = key }), result => Accepted(http, result));
         }, acceptsBody: true);
         Body<ValidateConfigRequest>("POST", "/v1/network/config/validate", Administer, (r, body) =>
-            r.Send(new ValidateNetworkConfigCommand(body.CanonicalSnapshotJson, body.NewSecretPayloads),
-                HttpProjection.Validation), large: true);
+        {
+            var candidate = HttpProjection.Candidate(body);
+            return r.Send(new ValidateNetworkConfigCommand(candidate.CanonicalSnapshotJson,
+                candidate.NewSecretPayloads, candidate.SecretChanges), HttpProjection.Validation);
+        }, large: true);
         Map("POST", "/v1/network/config/export", Administer, async r =>
             (await r.Export()).Map(HttpProjection.PublicSnapshot));
         Body<ImportConfigRequest>("POST", "/v1/network/config/import", Administer, (r, body) =>
@@ -106,7 +109,7 @@ internal sealed class DaemonHttpEndpoints(WebApplication app, SwitchBoardRuntime
         Map("GET", "/v1/network/routing/map", Observe, (r, http) =>
             r.Send(new GetRoutingMapQuery(r.Permission, Query(http, "cursor"), Limit(http, 200)), Projection(r).Snapshot));
         Body<RouteTraceRequestDto>("POST", "/v1/network/routing/trace", Administer, (r, body) =>
-            r.Send(new TraceRouteCommand(body)), large: true);
+            r.Send(new TraceRouteCommand(HttpProjection.Candidate(body))), large: true);
         Map("GET", "/v1/network/routing/groups", Observe, r => r.Send(new ListProxyGroupsQuery()));
         Map("PUT", "/v1/network/routing/groups/{group}/select", Operate, async (r, http) =>
         {

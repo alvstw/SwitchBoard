@@ -57,12 +57,12 @@ jobs:
         include:
           - rid: osx-arm64
             engine_arch: arm64
-            engine_sha256: 1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c
-            engine_bin_sha256: a55a9073f9b7b1fa596a82c034d2dae3407ec34732102b6e42c5513ce3033f34
+            engine_sha256: 82964a173f0c8741e22cf361dd9b78da1e8840c02ec0a1af6b5aa849a684aed7
+            engine_bin_sha256: 059cdc6ea7b10b4fdbf61be6541160a833a095f53ba1618aec3363a8c37c0f05
           - rid: osx-x64
             engine_arch: amd64
-            engine_sha256: 089b033be801ff365b6558851115238b443b237433aa0841bc3fa41ad75a3927
-            engine_bin_sha256: 47e7907accf265c611d7a16ff1e922b25c080bb18f42de7d51f6714ac52065f9
+            engine_sha256: ead02f9ad65da4d19419a28010c5b08196af80a7861bf947a8eb58682879c0b1
+            engine_bin_sha256: 83649fde02efe951e6256e67b657ee69784984480fe9c98710fc599a2ece1c7d
     env:
       RID: ${{ matrix.rid }}
       ENGINE_SHA256: ${{ matrix.engine_sha256 }}
@@ -114,9 +114,9 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          archive="mihomo-darwin-$ENGINE_ARCH-v1.19.34.gz"
+          archive="mihomo-darwin-$ENGINE_ARCH-v1.19.35.gz"
           curl --fail --location --proto '=https' --retry 3 --max-time 180 --output "$archive" \
-            "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/$archive"
+            "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/$archive"
           printf '%s  %s\n' "$ENGINE_SHA256" "$archive" | shasum -a 256 -c -
           gzip -dc "$archive" > mihomo
           printf '%s  mihomo\n' "$ENGINE_BIN_SHA256" | shasum -a 256 -c -

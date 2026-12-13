@@ -9,41 +9,41 @@ using SwitchBoard.Network.Internal.Engine;
 namespace SwitchBoard.Network.Mihomo;
 
 /// <summary>
-/// Pinned official upstream <c>mihomo v1.19.34</c> release catalog and dual-digest Mach-O binary pin verifier.
+/// Pinned official upstream <c>mihomo v1.19.35</c> release catalog and dual-digest Mach-O binary pin verifier.
 /// </summary>
 // SECURITY INVARIANT: INV-ENGINE-PINNED
 // Release builds, tests, and SwitchBoard.Root binary verification pin strictly to this exact mihomo release.
 public sealed class MihomoReleaseCatalog : IEngineBinaryCatalog
 {
-    public const string PinnedVersion = "v1.19.34";
+    public const string PinnedVersion = "v1.19.35";
 
-    public const string ReleasePageUrl = "https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.34";
+    public const string ReleasePageUrl = "https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35";
 
     public const string LicenseSpdx = "GPL-3.0";
 
     public const string Arm64RuntimeIdentifier = "osx-arm64";
 
-    public const string Arm64ArchiveFileName = "mihomo-darwin-arm64-v1.19.34.gz";
+    public const string Arm64ArchiveFileName = "mihomo-darwin-arm64-v1.19.35.gz";
 
-    public const long Arm64ArchiveSizeBytes = 20_649_699L;
+    public const long Arm64ArchiveSizeBytes = 20_665_854L;
 
-    public const string Arm64ArchiveSha256Hex = "1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c";
+    public const string Arm64ArchiveSha256Hex = "82964a173f0c8741e22cf361dd9b78da1e8840c02ec0a1af6b5aa849a684aed7";
 
     public const string Arm64DownloadUrl =
-        "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-darwin-arm64-v1.19.34.gz";
+        "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-darwin-arm64-v1.19.35.gz";
 
     public const string X64RuntimeIdentifier = "osx-x64";
 
-    public const string X64ArchiveFileName = "mihomo-darwin-amd64-v1.19.34.gz";
+    public const string X64ArchiveFileName = "mihomo-darwin-amd64-v1.19.35.gz";
 
-    public const long X64ArchiveSizeBytes = 22_185_002L;
+    public const long X64ArchiveSizeBytes = 22_200_322L;
 
-    public const string X64ArchiveSha256Hex = "089b033be801ff365b6558851115238b443b237433aa0841bc3fa41ad75a3927";
+    public const string X64ArchiveSha256Hex = "ead02f9ad65da4d19419a28010c5b08196af80a7861bf947a8eb58682879c0b1";
 
     public const string X64DownloadUrl =
-        "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-darwin-amd64-v1.19.34.gz";
+        "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-darwin-amd64-v1.19.35.gz";
 
-    public static readonly DateTimeOffset PublishedAtUtc = new(2026, 11, 11, 7, 1, 35, TimeSpan.Zero);
+    public static readonly DateTimeOffset PublishedAtUtc = new(2026, 12, 12, 9, 47, 27, TimeSpan.Zero);
 
     public static EngineReleaseDescriptor Arm64 { get; } = new(
         PinnedVersion,
@@ -154,7 +154,7 @@ public sealed class MihomoReleaseCatalog : IEngineBinaryCatalog
         pin is not null && ValidatePinMetadata(pin).IsSuccess;
 
     // SECURITY INVARIANT: INV-ENGINE-PINNED
-    // Verifies that the pin matches the compiled-in v1.19.34 archive digest for the architecture and that the
+    // Verifies that the pin matches the compiled-in v1.19.35 archive digest for the architecture and that the
     // observed executable SHA-256 and positive byte length match the pinned extracted Mach-O digest in constant time.
     public static UnitResult VerifyBinaryPin(
         EngineBinaryPin pin,

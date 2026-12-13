@@ -438,11 +438,11 @@ static void Package(Dictionary<string, string> options)
         }
 
         // SECURITY INVARIANT: INV-ENGINE-PINNED. These independent executable pins were measured after
-        // authenticating and decompressing the two catalogue archives for mihomo v1.19.34.
+        // authenticating and decompressing the two catalogue archives for mihomo v1.19.35.
         var expected = rid == "osx-arm64"
-            ? (56_698_738L, "a55a9073f9b7b1fa596a82c034d2dae3407ec34732102b6e42c5513ce3033f34")
-            : (60_782_304L, "47e7907accf265c611d7a16ff1e922b25c080bb18f42de7d51f6714ac52065f9");
-        if (engine.Version != "v1.19.34" || new FileInfo(binary).Length != expected.Item1)
+            ? (56_733_090L, "059cdc6ea7b10b4fdbf61be6541160a833a095f53ba1618aec3363a8c37c0f05")
+            : (60_832_800L, "83649fde02efe951e6256e67b657ee69784984480fe9c98710fc599a2ece1c7d");
+        if (engine.Version != "v1.19.35" || new FileInfo(binary).Length != expected.Item1)
         {
             throw new InvalidDataException("Unexpected engine version or executable size.");
         }

@@ -127,45 +127,58 @@ internal sealed class HttpProjection(AccessPermission permission, StreamWatermar
         return root.ToJsonString();
     }
 
-    // hasSecret is an observation, never authority to assign or remove a credential. Restore the
-    // codec's empty slot and let Network bind the owner against the active revision and secret changes.
+    // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+    // HTTPS never accepts raw secretId values or newSecretPayloads. Every candidate snapshot is parsed
+    // unconditionally and bound strictly through owner-scoped secretChanges against the active revision.
     internal static ApplyConfigRequest Candidate(ApplyConfigRequest input)
     {
-        var (snapshot, projected) = ProjectCandidateSnapshot(input.CanonicalSnapshotJson);
-        return projected ? input with { CanonicalSnapshotJson = snapshot, SecretChanges = input.SecretChanges ?? [] }
-            : input;
+        if (input.NewSecretPayloads is not null) throw new JsonException();
+        var snapshot = ProjectCandidateSnapshot(input.CanonicalSnapshotJson);
+        return input with
+        {
+            CanonicalSnapshotJson = snapshot,
+            NewSecretPayloads = null,
+            SecretChanges = input.SecretChanges ?? [],
+        };
     }
 
     internal static ValidateConfigRequest Candidate(ValidateConfigRequest input)
     {
-        var (snapshot, projected) = ProjectCandidateSnapshot(input.CanonicalSnapshotJson);
-        return projected ? input with { CanonicalSnapshotJson = snapshot, SecretChanges = input.SecretChanges ?? [] }
-            : input;
+        if (input.NewSecretPayloads is not null) throw new JsonException();
+        var snapshot = ProjectCandidateSnapshot(input.CanonicalSnapshotJson);
+        return input with
+        {
+            CanonicalSnapshotJson = snapshot,
+            NewSecretPayloads = null,
+            SecretChanges = input.SecretChanges ?? [],
+        };
     }
 
     internal static RouteTraceRequestDto Candidate(RouteTraceRequestDto input)
     {
         if (input.DraftCanonicalSnapshotJson is not { } draft) return input;
-        var (snapshot, projected) = ProjectCandidateSnapshot(draft);
-        return projected ? input with { DraftCanonicalSnapshotJson = snapshot } : input;
+        return input with { DraftCanonicalSnapshotJson = ProjectCandidateSnapshot(draft) };
     }
 
-    private static (string Snapshot, bool Projected) ProjectCandidateSnapshot(string canonicalSnapshotJson)
+    private static string ProjectCandidateSnapshot(string canonicalSnapshotJson)
     {
-        if (!canonicalSnapshotJson.Contains("hasSecret", StringComparison.Ordinal)) return (canonicalSnapshotJson, false);
         var options = new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 32 };
         if (JsonNode.Parse(canonicalSnapshotJson, documentOptions: options) is not JsonObject root)
             throw new JsonException();
-        var projected = false;
+        var changed = false;
         foreach (var fields in Owners(root))
         {
-            if (!fields.Remove("hasSecret", out var presence)) continue;
-            if (presence?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False)
-                || fields.ContainsKey("secretId")) throw new JsonException();
-            fields["secretId"] = null;
-            projected = true;
+            var hasSecretIdKey = fields.TryGetPropertyValue("secretId", out var secretIdNode);
+            if (secretIdNode is not null) throw new JsonException();
+            if (fields.Remove("hasSecret", out var presence))
+            {
+                if (presence?.GetValueKind() is not (JsonValueKind.True or JsonValueKind.False) || hasSecretIdKey)
+                    throw new JsonException();
+                fields["secretId"] = null;
+                changed = true;
+            }
         }
-        return projected ? (root.ToJsonString(), true) : (canonicalSnapshotJson, false);
+        return changed ? root.ToJsonString() : canonicalSnapshotJson;
     }
 
     private static IEnumerable<JsonObject> Owners(JsonObject root)

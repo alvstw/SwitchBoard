@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using SwitchBoard.Kernel;
 using SwitchBoard.Root.MacOS.Native;
 using SwitchBoard.Transport;
@@ -138,12 +139,24 @@ public sealed class BoundedUdsServer(
             }
 
             var bytes = new byte[length];
-            await stream.ReadExactlyAsync(bytes, input.Token);
-            if (!IpcFraming.DecodeRequestPayload(bytes, socketKind).TryGetValue(out var request) ||
-                !IpcSocketPolicy.IsAllowed(socketKind, request.Command))
+            IpcRequestFrame request;
+            try
             {
-                await ReplyAsync(stream, Failure("invalid", ErrorCode.ProtocolViolation, "Request refused."), stop);
-                return;
+                await stream.ReadExactlyAsync(bytes, input.Token);
+                if (!IpcFraming.DecodeRequestPayload(bytes, socketKind).TryGetValue(out var decodedRequest) ||
+                    !IpcSocketPolicy.IsAllowed(socketKind, decodedRequest.Command))
+                {
+                    await ReplyAsync(stream, Failure("invalid", ErrorCode.ProtocolViolation, "Request refused."), stop);
+                    return;
+                }
+
+                request = decodedRequest;
+            }
+            finally
+            {
+                // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+                // Zero the raw IPC receive buffer immediately so submitted exit secrets do not linger in Root RAM.
+                CryptographicOperations.ZeroMemory(bytes);
             }
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);

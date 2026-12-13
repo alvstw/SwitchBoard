@@ -32,7 +32,7 @@ internal sealed class DaemonRequest(IMessageBus bus, ControlActionContext contex
         Send(new IssueAccessTokenCommand(input.Label, input.Permission, input.ExpiresAtUtc, context));
 
     internal ValueTask<Result<string>> Validate(ValidateConfigRequest input) =>
-        Send(new ValidateNetworkConfigCommand(input.CanonicalSnapshotJson, input.NewSecretPayloads));
+        Send(new ValidateNetworkConfigCommand(input.CanonicalSnapshotJson, input.NewSecretPayloads, input.SecretChanges));
 
     internal ApplyNetworkConfigCommand ApplyCommand(ApplyConfigRequest input) =>
         new(input.CanonicalSnapshotJson, input.Summary, context, input.NewSecretPayloads, input.ExpectedActiveRevision,

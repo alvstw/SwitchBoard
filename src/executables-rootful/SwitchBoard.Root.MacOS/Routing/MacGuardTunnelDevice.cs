@@ -9,13 +9,6 @@ namespace SwitchBoard.Root.MacOS.Routing;
 /// <summary>The supervisor serializes installation, engine teardown and disposal of this handle.</summary>
 public sealed class MacGuardTunnelDevice : IGuardTunnelHandle
 {
-    private static readonly string[] GuardV4 =
-    [
-        "1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5",
-        "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/1",
-    ];
-    private static readonly string[] GuardV6 = ["2000::/3", "fc00::/7"];
-
     private readonly GuardDrainLoop _drain;
     private readonly RoutePrefix[] _guard;
     private readonly List<RouteEntry> _engine = [];
@@ -65,18 +58,40 @@ public sealed class MacGuardTunnelDevice : IGuardTunnelHandle
     }
 
     // SECURITY INVARIANT: INV-GUARD-ROUTES-DISJOINT
+    // Guard route geometry comes from the single domain policy (GuardRoutePolicy); this OS adapter
+    // validates uniqueness, non-zero prefixes, and address-family consistency without duplicating route lists.
     public static IGuardTunnelHandle Open(bool blockIpv6, IReadOnlyList<RoutePrefix> guardRoutes, Action<long>? onDropped = null)
     {
-        var expected = blockIpv6 ? GuardV4.Concat(GuardV6).ToArray() : GuardV4;
-        if (guardRoutes.Count != expected.Length)
+        ArgumentNullException.ThrowIfNull(guardRoutes);
+        if (guardRoutes.Count is 0 or > 64)
         {
-            throw new ArgumentException("Incomplete guard route set.", nameof(guardRoutes));
+            throw new ArgumentException("Guard route set must contain 1..64 prefixes.", nameof(guardRoutes));
         }
 
         var guard = guardRoutes.ToArray();
-        if (!expected.ToHashSet(StringComparer.Ordinal).SetEquals(guard.Select(p => p.Cidr)))
+        var seen = new HashSet<RoutePrefix>();
+        var sawIpv4 = false;
+        var sawIpv6 = false;
+        foreach (var prefix in guard)
         {
-            throw new ArgumentException("Unexpected guard route set.", nameof(guardRoutes));
+            if (prefix is null || !seen.Add(prefix) || prefix.ValidateNonZeroRoute().IsFailure)
+            {
+                throw new ArgumentException("Guard route set contains a duplicate or forbidden zero-network prefix.", nameof(guardRoutes));
+            }
+
+            if (prefix.IsIpv6)
+            {
+                sawIpv6 = true;
+            }
+            else
+            {
+                sawIpv4 = true;
+            }
+        }
+
+        if (!sawIpv4 || sawIpv6 != blockIpv6)
+        {
+            throw new ArgumentException("Guard route address families do not match the requested IPv6 policy.", nameof(guardRoutes));
         }
 
         var fd = OpenSocket(32, 2, 2); // PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL
@@ -239,6 +254,17 @@ public sealed class MacGuardTunnelDevice : IGuardTunnelHandle
             RemoveEngineSplitRoutes();
             throw;
         }
+    }
+
+    public bool VerifyEngineSplitRoutes()
+    {
+        if (_fd < 0 || _engine.Count == 0)
+        {
+            return false;
+        }
+
+        var snapshot = PfRouteTable.Snapshot();
+        return _engine.All(route => PfRouteTable.Contains(snapshot, route));
     }
 
     public void RemoveEngineSplitRoutes()

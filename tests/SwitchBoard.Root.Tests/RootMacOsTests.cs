@@ -2,8 +2,10 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using SwitchBoard.Kernel;
+using SwitchBoard.Root.MacOS.Dns;
 using SwitchBoard.Root.MacOS.Ipc;
 using SwitchBoard.Root.MacOS.Native;
+using SwitchBoard.Root.MacOS.Network;
 using SwitchBoard.Root.MacOS.Routing;
 using SwitchBoard.Transport;
 
@@ -115,6 +117,180 @@ public sealed class RootMacOsTests
             offset += expected.Length;
         }
     }
+
+    [Fact]
+    public void ParsePrimaryGatewaysExtractsNonTunnelIpv4AndScopedIpv6LinkLocalAndSkipsTunnelOrScopedRoutes()
+    {
+        var buffer = new List<byte>();
+
+        // 1. Scoped IPv4 default route (RTF_IFSCOPE = 0x1000000) must be ignored.
+        buffer.AddRange(BuildDumpRecord(ifIndex: 4, flags: 0x1000003,
+            Ipv4SockAddr("0.0.0.0"), Ipv4SockAddr("198.51.100.99"), Ipv4SockAddr("0.0.0.0")));
+
+        // 2. Guard tunnel default route (ifIndex == guardIfIndex) must be ignored.
+        buffer.AddRange(BuildDumpRecord(ifIndex: 42, flags: 0x3,
+            Ipv4SockAddr("0.0.0.0"), Ipv4SockAddr("198.51.100.42"), Ipv4SockAddr("0.0.0.0")));
+
+        // 3. Engine tunnel default route (ifIndex == engineIfIndex) must be ignored.
+        buffer.AddRange(BuildDumpRecord(ifIndex: 43, flags: 0x3,
+            Ipv4SockAddr("0.0.0.0"), Ipv4SockAddr("198.51.100.43"), Ipv4SockAddr("0.0.0.0")));
+
+        // 4. Primary non-tunnel IPv4 default route on en0 (ifIndex 6).
+        buffer.AddRange(BuildDumpRecord(ifIndex: 6, flags: 0x3,
+            Ipv4SockAddr("0.0.0.0"), Ipv4SockAddr("192.0.2.1"), [0, 0, 0, 0]));
+
+        // 5. Primary IPv6 default route with XNU-embedded link-local scope (fe80:0006::1).
+        var linkLocalHop = Ipv6SockAddr("fe80::1");
+        linkLocalHop[10] = 0x00;
+        linkLocalHop[11] = 0x06;
+        buffer.AddRange(BuildDumpRecord(ifIndex: 6, flags: 0x3,
+            Ipv6SockAddr("::"), linkLocalHop, [0, 0, 0, 0]));
+
+        var gateways = PfRouteTable.ParsePrimaryGateways(
+            buffer.ToArray(),
+            guardIfIndex: 42,
+            engineIfIndex: 43,
+            resolveInterfaceName: idx => idx == 6 ? "en0" : null);
+        Assert.Equal("192.0.2.1", gateways.Ipv4Gateway);
+        Assert.Equal("fe80::1%6", gateways.Ipv6Gateway);
+    }
+
+    [Fact]
+    public void VerifyEngineTunnelInterfaceRejectsSpoofedInvalidOrAbsentKernelInterfaces()
+    {
+        Assert.IsType<SecurityViolationError>(
+            MacNetworkAdapter.VerifyEngineTunnelInterfaceCore("lo0", "utun42", "198.18.0.1").Error);
+        Assert.IsType<SecurityViolationError>(
+            MacNetworkAdapter.VerifyEngineTunnelInterfaceCore("utun42", "utun42", "198.18.0.1").Error);
+        Assert.IsType<InvalidValueError>(
+            MacNetworkAdapter.VerifyEngineTunnelInterfaceCore("utun43", "utun42", "not-an-ip").Error);
+        Assert.IsType<UnavailableError>(
+            MacNetworkAdapter.VerifyEngineTunnelInterfaceCore("utun9999", "utun42", "198.18.0.1").Error);
+    }
+
+    [Fact]
+    public void VerifyEngineProxyListenersConfirmsProcessSocketOwnershipOnLoopback()
+    {
+        using var bound = new TcpListener(IPAddress.Loopback, 0);
+        bound.Start();
+        var boundPort = ((IPEndPoint)bound.LocalEndpoint).Port;
+
+        int unboundPort;
+        using (var probe = new TcpListener(IPAddress.Loopback, 0))
+        {
+            probe.Start();
+            unboundPort = ((IPEndPoint)probe.LocalEndpoint).Port;
+        }
+
+        var selfPid = Environment.ProcessId;
+        Assert.True(MacNetworkAdapter.VerifyEngineProxyListenersCore(selfPid, boundPort, boundPort).IsSuccess);
+        Assert.True(MacNetworkAdapter.VerifyEngineProxyListenersCore(selfPid, boundPort, null).IsSuccess);
+        Assert.True(MacNetworkAdapter.VerifyEngineProxyListenersCore(selfPid, null, null).IsSuccess);
+        Assert.IsType<UnavailableError>(MacNetworkAdapter.VerifyEngineProxyListenersCore(selfPid, unboundPort, null).Error);
+        Assert.IsType<UnavailableError>(MacNetworkAdapter.VerifyEngineProxyListenersCore(selfPid, boundPort, unboundPort).Error);
+        Assert.IsType<SecurityViolationError>(MacNetworkAdapter.VerifyEngineProxyListenersCore(0, boundPort, null).Error);
+        Assert.IsType<InvalidValueError>(MacNetworkAdapter.VerifyEngineProxyListenersCore(selfPid, 70_000, null).Error);
+        Assert.True(MacNetworkAdapter.VerifyEngineProxyListenersCore(1, boundPort, null).IsFailure);
+    }
+
+    [Theory]
+    [InlineData("en0", true)]
+    [InlineData("en12", true)]
+    [InlineData("vlan0", true)]
+    [InlineData("bond0", true)]
+    [InlineData("utun0", false)]
+    [InlineData("utun9", false)]
+    [InlineData("lo0", false)]
+    [InlineData("ipsec0", false)]
+    [InlineData("ppp0", false)]
+    [InlineData("bridge0", false)]
+    [InlineData("awdl0", false)]
+    [InlineData("llw0", false)]
+    [InlineData("anpi0", false)]
+    [InlineData("ap1", false)]
+    [InlineData("nan0", false)]
+    [InlineData("gif0", false)]
+    [InlineData("stf0", false)]
+    [InlineData("en01", false)]
+    [InlineData("en", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void IsPhysicalInterfaceNameAllowsOnlyPhysicalMacOsUplinks(string? name, bool expected) =>
+        Assert.Equal(expected, PfRouteTable.IsPhysicalInterfaceName(name));
+
+    [Fact]
+    public void ParsePrimaryGatewaysSkipsVirtualAndVpnInterfacesBeforeSelectingPhysicalUplink()
+    {
+        var names = new Dictionary<ushort, string>
+        {
+            [1] = "lo0",
+            [2] = "utun9",
+            [3] = "ipsec0",
+            [4] = "ppp0",
+            [5] = "bridge0",
+            [6] = "en0",
+        };
+        var buffer = new List<byte>();
+        foreach (var virtualIndex in new ushort[] { 1, 2, 3, 4, 5 })
+        {
+            buffer.AddRange(BuildDumpRecord(ifIndex: virtualIndex, flags: 0x3,
+                Ipv4SockAddr("0.0.0.0"), Ipv4SockAddr($"198.51.100.{virtualIndex}"), [0, 0, 0, 0]));
+            buffer.AddRange(BuildDumpRecord(ifIndex: virtualIndex, flags: 0x3,
+                Ipv6SockAddr("::"), Ipv6SockAddr($"2001:db8::{virtualIndex}"), [0, 0, 0, 0]));
+        }
+
+        buffer.AddRange(BuildDumpRecord(ifIndex: 6, flags: 0x3,
+            Ipv4SockAddr("0.0.0.0"), Ipv4SockAddr("192.0.2.1"), [0, 0, 0, 0]));
+        buffer.AddRange(BuildDumpRecord(ifIndex: 6, flags: 0x3,
+            Ipv6SockAddr("::"), Ipv6SockAddr("2001:db8::1"), [0, 0, 0, 0]));
+
+        var gateways = PfRouteTable.ParsePrimaryGateways(
+            buffer.ToArray(),
+            guardIfIndex: 42,
+            engineIfIndex: 43,
+            resolveInterfaceName: idx => names.GetValueOrDefault(idx));
+        Assert.Equal("192.0.2.1", gateways.Ipv4Gateway);
+        Assert.Equal("2001:db8::1", gateways.Ipv6Gateway);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1", true)]
+    [InlineData("198.18.0.2", true)]
+    [InlineData("127.0.0.2", false)]
+    [InlineData("0.0.0.0", false)]
+    [InlineData("224.0.0.1", false)]
+    [InlineData("::1", false)]
+    [InlineData(" 127.0.0.1", false)]
+    public void SessionDnsTargetValidationAllowsLoopbackAndUnicastOnly(string target, bool allowed)
+    {
+        Assert.Equal(allowed, MacSessionDnsController.IsValidDnsTarget(target));
+        if (!allowed)
+        {
+            Assert.Throws<ArgumentException>(() => MacSessionDnsController.Open(target));
+        }
+    }
+
+    private static byte[] BuildDumpRecord(ushort ifIndex, int flags, byte[] dst, byte[] gw, byte[] mask)
+    {
+        var total = 92 + dst.Length + gw.Length + mask.Length;
+        var record = new byte[total];
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(0), (ushort)total);
+        record[2] = 5; // RTM_VERSION
+        record[3] = 4; // RTM_GET
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(4), ifIndex);
+        BinaryPrimitives.WriteInt32LittleEndian(record.AsSpan(8), flags);
+        BinaryPrimitives.WriteInt32LittleEndian(record.AsSpan(12), 0x7); // RTA_DST | RTA_GATEWAY | RTA_NETMASK
+        dst.CopyTo(record, 92);
+        gw.CopyTo(record, 92 + dst.Length);
+        mask.CopyTo(record, 92 + dst.Length + gw.Length);
+        return record;
+    }
+
+    private static byte[] Ipv4SockAddr(string ip) =>
+        [16, 2, 0, 0, .. IPAddress.Parse(ip).GetAddressBytes(), 0, 0, 0, 0, 0, 0, 0, 0];
+
+    private static byte[] Ipv6SockAddr(string ip) =>
+        [28, 30, 0, 0, 0, 0, 0, 0, .. IPAddress.Parse(ip).GetAddressBytes(), 0, 0, 0, 0];
 
     [Fact]
     public async Task DrainIgnoresTimeoutsReportsPacketDeltasAndFlushesAtStop()

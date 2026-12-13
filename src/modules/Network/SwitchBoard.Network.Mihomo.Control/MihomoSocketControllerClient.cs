@@ -14,6 +14,8 @@ public interface IRootEngineController : IEngineControllerGateway
 {
     ValueTask<UnitResult> HotReloadActiveConfigAsync(string expectedActiveConfigPath, CancellationToken cancellationToken = default);
 
+    ValueTask<Result<string?>> GetTunnelDeviceAsync(CancellationToken cancellationToken = default);
+
     async ValueTask<Result<IReadOnlyList<ProxyGroupSnapshot>>> GetProxyGroupSnapshotsAsync(
         CancellationToken cancellationToken = default)
     {
@@ -34,6 +36,7 @@ public sealed record ProxyGroupSnapshot(string Name, string Type, string? Select
 public sealed class MihomoSocketControllerClient : IRootEngineController, IDisposable
 {
     private const int SmallResponse = 16 * 1024;
+    private const int ConfigsResponse = 64 * 1024;
     private const int ProxyResponse = 1024 * 1024;
     private static readonly MihomoControlJsonContext Json = MihomoControlJsonContext.Default;
     private static readonly UnavailableError Unavailable = new("The engine controller did not return a valid response.");
@@ -194,6 +197,41 @@ public sealed class MihomoSocketControllerClient : IRootEngineController, IDispo
         return await PutAsync("/configs?force=true", body, false, cancellationToken);
     }
 
+    // SECURITY INVARIANT: INV-ROOT-CONTROLLER-ISOLATED & INV-GUARD-ROUTES-DISJOINT
+    // Read-only 6th allowlisted controller call: extracts strictly tun.enable and tun.device (utun0..utun9999)
+    // and discards all other fields so Root can kernel-verify the engine tunnel before installing /(k+1) split routes.
+    public async ValueTask<Result<string?>> GetTunnelDeviceAsync(CancellationToken cancellationToken = default)
+    {
+        var result = await GetAsync("/configs", Json.ConfigsTunResponse, ConfigsResponse, _requestTimeout, cancellationToken);
+        if (!result.TryGetValue(out var response))
+        {
+            return result.Error;
+        }
+
+        if (response.Tun is null || response.Tun.Enable != true)
+        {
+            return Result.Success<string?>(null);
+        }
+
+        return IsValidUtunName(response.Tun.Device) ? Result.Success<string?>(response.Tun.Device) : Unavailable;
+    }
+
+    private static bool IsValidUtunName(string? value)
+    {
+        if (value is null || value.Length is < 5 or > 8 || !value.StartsWith("utun", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var suffix = value.AsSpan(4);
+        if (suffix.Length > 1 && suffix[0] == '0')
+        {
+            return false;
+        }
+
+        return !suffix.ContainsAnyExceptInRange('0', '9');
+    }
+
     public void Dispose() => _client.Dispose();
 
     private static bool ValidName(string value) =>
@@ -283,7 +321,7 @@ public sealed class MihomoSocketControllerClient : IRootEngineController, IDispo
             var result = JsonSerializer.Deserialize(bytes, type);
             return result is null ? Unavailable : result;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return Unavailable;
         }
@@ -308,6 +346,9 @@ public sealed class MihomoSocketControllerClient : IRootEngineController, IDispo
                     {
                         throw new JsonException();
                     }
+                    break;
+                case JsonTokenType.String:
+                    _ = reader.GetString();
                     break;
             }
         }

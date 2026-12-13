@@ -5,7 +5,7 @@ using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Internal.Configuration;
 using SwitchBoard.Network.Mihomo;
-using SwitchBoard.Network.Mihomo.Compiler;
+using SwitchBoard.Network.Mihomo.Importer;
 
 namespace SwitchBoard.Network.Tests;
 

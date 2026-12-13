@@ -99,10 +99,10 @@ public sealed record NetworkCidr : IComparable<NetworkCidr>
     public bool IsPrivateNonLinkLocal() => CidrAlgebra.IsPrivateNonLinkLocal(this);
 
     /// <summary>
-    /// Derives the <c>.1</c> host address inside an IPv4 CIDR while preserving the prefix length
-    /// (e.g. <c>198.18.0.0/16</c> -&gt; <c>198.18.0.1/16</c>), or <see langword="null"/> for IPv6 or prefixes &gt; /29.
+    /// Derives the <c>.1</c> host IPv4 address inside an IPv4 CIDR
+    /// (e.g. <c>198.18.0.0/16</c> -&gt; <c>198.18.0.1</c>), or <see langword="null"/> for IPv6 or prefixes &gt; /29.
     /// </summary>
-    public string? DeriveHostOneCidr()
+    public string? DeriveHostOneIp()
     {
         if (!IsIpv4 || PrefixLength > 29)
         {
@@ -112,8 +112,15 @@ public sealed record NetworkCidr : IComparable<NetworkCidr>
         var host = (uint)(FirstAddress + 1);
         Span<byte> bytes = stackalloc byte[4];
         BinaryPrimitives.WriteUInt32BigEndian(bytes, host);
-        return $"{new IPAddress(bytes)}/{PrefixLength.ToString(CultureInfo.InvariantCulture)}";
+        return new IPAddress(bytes).ToString();
     }
+
+    /// <summary>
+    /// Derives the <c>.1</c> host address inside an IPv4 CIDR while preserving the prefix length
+    /// (e.g. <c>198.18.0.0/16</c> -&gt; <c>198.18.0.1/16</c>), or <see langword="null"/> for IPv6 or prefixes &gt; /29.
+    /// </summary>
+    public string? DeriveHostOneCidr() =>
+        DeriveHostOneIp() is { } ip ? $"{ip}/{PrefixLength.ToString(CultureInfo.InvariantCulture)}" : null;
 
     /// <summary>
     /// Derives the <c>.2</c> host IPv4 address inside an IPv4 CIDR (e.g. <c>198.18.0.0/16</c> -&gt; <c>198.18.0.2</c>),

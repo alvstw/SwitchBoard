@@ -8,15 +8,19 @@ namespace SwitchBoard.Root.MacOS.Dns;
 
 public static class MacSessionDnsController
 {
+    internal static bool IsValidDnsTarget(string? dnsTargetIpv4) =>
+        IPAddress.TryParse(dnsTargetIpv4, out var address)
+        && address.AddressFamily == AddressFamily.InterNetwork
+        && address.ToString() == dnsTargetIpv4
+        && (dnsTargetIpv4 == "127.0.0.1" || address.GetAddressBytes()[0] is not (0 or 127 or >= 224));
+
     // SECURITY INVARIANT: INV-GUARD-SELFHEAL
     // Only a unique session key is added. No primary service or persistent DNS preference is changed.
     public static ISessionDnsHandle Open(string dnsTargetIpv4)
     {
-        if (!IPAddress.TryParse(dnsTargetIpv4, out var address) ||
-            address.AddressFamily != AddressFamily.InterNetwork || address.ToString() != dnsTargetIpv4 ||
-            address.GetAddressBytes()[0] is 0 or 127 or >= 224)
+        if (!IsValidDnsTarget(dnsTargetIpv4))
         {
-            throw new ArgumentException("Expected a unicast IPv4 literal.", nameof(dnsTargetIpv4));
+            throw new ArgumentException("Expected 127.0.0.1 or a unicast IPv4 literal.", nameof(dnsTargetIpv4));
         }
 
         var scope = new CoreFoundationScope();

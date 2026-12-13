@@ -82,6 +82,15 @@ public static class NetworkGuardFsm
     public static readonly TimeSpan MaxFaultReleaseTimeout = TimeSpan.FromSeconds(3600);
     public static readonly TimeSpan DefaultFaultReleaseTimeout = TimeSpan.FromSeconds(30);
 
+    public static bool IsValidConfiguration(
+        GuardMode mode,
+        GuardFaultPolicy faultPolicy,
+        TimeSpan faultReleaseTimeout) =>
+        Enum.IsDefined(mode)
+        && Enum.IsDefined(faultPolicy)
+        && faultReleaseTimeout >= MinFaultReleaseTimeout
+        && faultReleaseTimeout <= MaxFaultReleaseTimeout;
+
     // SECURITY INVARIANT: INV-GUARD-SELFHEAL
     // UnsealRequested and EmergencyUnseal are unconditionally accepted from EVERY phase (including Open and Unsealing),
     // increment OperationId to invalidate stale Activating callbacks, and tear down the guard tunnel, session DNS,
@@ -131,16 +140,27 @@ public static class NetworkGuardFsm
         return (state.Phase, evt) switch
         {
             (GuardPhase.Open or GuardPhase.FaultedOpen, ConfigureGuard cfg)
-                when Enum.IsDefined(cfg.Mode)
-                     && Enum.IsDefined(cfg.FaultPolicy)
-                     && cfg.FaultReleaseTimeout >= MinFaultReleaseTimeout
-                     && cfg.FaultReleaseTimeout <= MaxFaultReleaseTimeout => Accept(
+                when IsValidConfiguration(cfg.Mode, cfg.FaultPolicy, cfg.FaultReleaseTimeout) => Accept(
                 state with
                 {
                     ConfiguredMode = cfg.Mode,
                     FaultPolicy = cfg.FaultPolicy,
                     FaultReleaseTimeout = cfg.FaultReleaseTimeout,
                     BlockIpv6 = cfg.BlockIpv6,
+                },
+                fromName,
+                eventName,
+                clock,
+                [new PublishGuardStatusEffect()]),
+
+            (GuardPhase.GuardTunnelActive, ConfigureGuard cfg)
+                when IsValidConfiguration(cfg.Mode, cfg.FaultPolicy, cfg.FaultReleaseTimeout)
+                     && cfg.Mode == state.ConfiguredMode
+                     && cfg.BlockIpv6 == state.BlockIpv6 => Accept(
+                state with
+                {
+                    FaultPolicy = cfg.FaultPolicy,
+                    FaultReleaseTimeout = cfg.FaultReleaseTimeout,
                 },
                 fromName,
                 eventName,

@@ -18,6 +18,7 @@ using SwitchBoard.Platform.Contracts.Access;
 using SwitchBoard.Platform.Persistence;
 using SwitchBoard.Release;
 using static System.Net.Http.HttpMethod;
+using static System.Net.HttpStatusCode;
 using static SwitchBoard.Platform.Contracts.Access.AccessPermission;
 
 namespace SwitchBoard.Daemon.Tests;
@@ -570,6 +571,34 @@ public sealed class Phase3TamperingAndUpdatesTests
             draftCanonicalSnapshotJson = snapshot,
         });
         Assert.Equal("Matched", traced.GetProperty("outcome").GetString());
+
+        // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+        // HTTPS validate and apply reject raw secretId (even without hasSecret) and reject newSecretPayloads.
+        var rawSecretIdSnapshot = snapshot.Replace("\"hasSecret\":true", "\"secretId\":\"01960000-0000-7000-8000-000000000099\"", StringComparison.Ordinal);
+        await app.JsonAsync(Post, "/v1/network/config/validate", admin, new
+        {
+            canonicalSnapshotJson = rawSecretIdSnapshot,
+        }, BadRequest);
+        await app.JsonAsync(Put, "/v1/network/config", admin, new
+        {
+            clientRequestKey = "raw-secret-id",
+            expectedActiveRevision = 0,
+            summary = "Raw secretId refused",
+            canonicalSnapshotJson = rawSecretIdSnapshot,
+        }, BadRequest);
+        await app.JsonAsync(Post, "/v1/network/config/validate", admin, new
+        {
+            canonicalSnapshotJson = snapshot,
+            newSecretPayloads = new Dictionary<string, string> { ["01960000-0000-7000-8000-000000000099"] = "pw" },
+        }, BadRequest);
+        await app.JsonAsync(Put, "/v1/network/config", admin, new
+        {
+            clientRequestKey = "raw-payloads",
+            expectedActiveRevision = 0,
+            summary = "Raw payloads refused",
+            canonicalSnapshotJson = snapshot,
+            newSecretPayloads = new Dictionary<string, string> { ["01960000-0000-7000-8000-000000000099"] = "pw" },
+        }, BadRequest);
     }
 
     [Fact]

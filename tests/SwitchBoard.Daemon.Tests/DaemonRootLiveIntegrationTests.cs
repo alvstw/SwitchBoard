@@ -1,6 +1,7 @@
 using SwitchBoard.Kernel;
 using SwitchBoard.Network.Mihomo.Control;
 using SwitchBoard.Root.MacOS.Dns;
+using SwitchBoard.Root.MacOS.Network;
 using SwitchBoard.Root.MacOS.Routing;
 using SwitchBoard.Root.MacOS.SystemProxy;
 using SwitchBoard.Root.Runtime;
@@ -19,6 +20,8 @@ public sealed class DaemonRootLiveIntegrationTests
         var status = await app.JsonAsync(HttpMethod.Get, "/v1/network/status", op);
         Assert.True(status.GetProperty("supervisorReachable").GetBoolean());
         await app.ConfigureAsync(admin);
+        Assert.Equal("utun43", app.Engine.LastInstalledSplitInterface);
+        Assert.Equal(16, app.Engine.LastInstalledSplitRouteCount);
 
         const string routing = "/v1/network/routing";
         var groups = await app.JsonAsync(HttpMethod.Get, routing + "/groups", op);
@@ -89,6 +92,8 @@ internal sealed class TestEngine : IRootRuntimeServices, IRootEngineController
     public bool ReadBackAfterSelect { get; private set; }
     public int Restores { get; private set; }
     public int Observations { get; private set; }
+    public string? LastInstalledSplitInterface { get; private set; }
+    public int LastInstalledSplitRouteCount { get; private set; }
     public IRootEngineController Controller => this;
     public event Action<long, int>? EngineProcessExited;
 
@@ -144,8 +149,18 @@ internal sealed class TestEngine : IRootRuntimeServices, IRootEngineController
     public ValueTask<Result<int>> TestSingleExitDelayAsync(string exitName, string testUrl, TimeSpan timeout,
         CancellationToken cancellationToken) => throw new NotSupportedException();
 
+    public ValueTask<Result<string?>> GetTunnelDeviceAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromResult(Result.Success<string?>("utun43"));
+    public UnitResult VerifyEngineTunnelInterface(string engineInterfaceName, string guardInterfaceName, string expectedIpv4Address) =>
+        string.Equals(engineInterfaceName, guardInterfaceName, StringComparison.Ordinal)
+            ? new SecurityViolationError("Engine interface collides with guard tunnel.")
+            : UnitResult.Success();
+    public UnitResult VerifyEngineProxyListeners(int enginePid, int? httpPort, int? socksPort) => UnitResult.Success();
+    public Result<PrimaryGateways> ReadPrimaryGateways(string? guardInterfaceName, string? engineInterfaceName) =>
+        new PrimaryGateways("192.0.2.1", "2001:db8::1");
+
     public Result<IGuardTunnelHandle> OpenGuardTunnel(bool blockIpv6, IReadOnlyList<RoutePrefix> guardRoutes, Action<long> onDropped) =>
-        new Tunnel();
+        new Tunnel(this);
     public Result<ISessionDnsHandle> OpenSessionDns(string dnsTargetIpv4) => new Dns();
 
     private sealed class Dns : ISessionDnsHandle
@@ -154,7 +169,7 @@ internal sealed class TestEngine : IRootRuntimeServices, IRootEngineController
         public void Dispose() { }
     }
 
-    private sealed class Tunnel : IGuardTunnelHandle
+    private sealed class Tunnel(TestEngine owner) : IGuardTunnelHandle
     {
         public string InterfaceName => "utun42";
         public uint InterfaceIndex => 42;
@@ -162,8 +177,12 @@ internal sealed class TestEngine : IRootRuntimeServices, IRootEngineController
         public bool IsDraining { get; private set; } = true;
         public void Dispose() => IsDraining = false;
         public void InstallEngineSplitRoutes(string engineInterfaceName, IReadOnlyList<RoutePrefix> engineRoutes,
-            IReadOnlyList<RoutePrefix> excludeRoutes, string? primaryIpv4Gateway, string? primaryIpv6Gateway) =>
-            throw new NotSupportedException();
-        public void RemoveEngineSplitRoutes() => throw new NotSupportedException();
+            IReadOnlyList<RoutePrefix> excludeRoutes, string? primaryIpv4Gateway, string? primaryIpv6Gateway)
+        {
+            owner.LastInstalledSplitInterface = engineInterfaceName;
+            owner.LastInstalledSplitRouteCount = engineRoutes.Count;
+        }
+        public bool VerifyEngineSplitRoutes() => owner.LastInstalledSplitInterface is not null;
+        public void RemoveEngineSplitRoutes() { }
     }
 }

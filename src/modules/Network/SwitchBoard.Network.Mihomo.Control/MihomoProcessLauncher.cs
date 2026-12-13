@@ -85,7 +85,8 @@ public sealed class MihomoProcessLauncher : IEngineProcessRunner
             {
                 // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG
                 var bytes = EngineFiles.ReadConfiguration(_activeConfig);
-                var providers = Path.Combine(Path.GetDirectoryName(_activeConfig)!, "providers");
+                var engineDir = Path.GetDirectoryName(_activeConfig)!;
+                var providers = Path.Combine(engineDir, "providers");
                 if (MihomoConfigVerifier.VerifyYaml(bytes, providers).IsFailure)
                 {
                     return new ValidationFailedError("The active configuration failed structural verification.");
@@ -99,10 +100,16 @@ public sealed class MihomoProcessLauncher : IEngineProcessRunner
                     using var file = EngineFiles.OpenRegular(Path.Combine(_home, asset), 64 * 1024 * 1024);
                 }
 
-                // SECURITY INVARIANT: INV-ROOT-CONTROLLER-ISOLATED
+                // SECURITY INVARIANT: INV-ROOT-CONTROLLER-ISOLATED & INV-ROOT-CLOSED-CONFIG
                 // The unauthenticated engine socket is safe only inside the supervisor's private directory.
+                // Pin mihomo's SAFE_PATHS allowlist strictly to engine/providers, engine/active.yaml, and engine/revisions
+                // so hot-reloads and file providers work without ever opening arbitrary host paths.
                 EngineFiles.EnsurePrivateDirectory(Path.GetDirectoryName(_socket)!);
                 var start = EngineProcess.Create(engine.Path, _home);
+                start.Environment["SAFE_PATHS"] = EngineFiles.FormatSafePaths(
+                    providers,
+                    Path.Combine(engineDir, "active.yaml"),
+                    Path.Combine(engineDir, "revisions"));
                 start.ArgumentList.Add("-d");
                 start.ArgumentList.Add(_home);
                 start.ArgumentList.Add("-f");

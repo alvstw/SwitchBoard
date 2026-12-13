@@ -1,6 +1,10 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
+using System.Text;
 using System.Text.Json;
+using SwitchBoard.Kernel;
 using SwitchBoard.Platform.Abstractions;
 using SwitchBoard.Platform.Contracts.Access;
 using SwitchBoard.Transport;
@@ -242,6 +246,31 @@ public sealed class DaemonHttpAndSseTests
         await FrameAsync(reader, "session.revoked");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         Assert.Null(await reader.ReadLineAsync(timeout.Token));
+    }
+
+    [Fact]
+    public async Task ControlSocketRejectsEscapedUnpairedSurrogateAndShutsDownCleanly()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        await socket.ConnectAsync(new UnixDomainSocketEndPoint(app.ControlSocketPath), deadline.Token);
+        using var stream = new NetworkStream(socket);
+
+        var body = Encoding.UTF8.GetBytes("{\"\\uD800\":1}");
+        var frame = new byte[IpcSocketPolicy.FrameHeaderBytes + body.Length];
+        BinaryPrimitives.WriteUInt32BigEndian(frame, (uint)body.Length);
+        body.CopyTo(frame.AsSpan(IpcSocketPolicy.FrameHeaderBytes));
+        await stream.WriteAsync(frame, deadline.Token);
+
+        var header = new byte[IpcSocketPolicy.FrameHeaderBytes];
+        await stream.ReadExactlyAsync(header, deadline.Token);
+        var replyLength = IpcFraming.ReadPayloadLength(header, IpcSocketKind.DaemonControl).Value;
+        var replyBytes = new byte[replyLength];
+        await stream.ReadExactlyAsync(replyBytes, deadline.Token);
+        var reply = IpcFraming.DecodeResponsePayload(replyBytes, IpcSocketKind.DaemonControl).Value;
+        Assert.False(reply.Ok);
+        Assert.Equal(ErrorCode.ProtocolViolation, reply.Error?.Code);
     }
 
     private static async Task FrameAsync(StreamReader reader, string kind, string? id = null)

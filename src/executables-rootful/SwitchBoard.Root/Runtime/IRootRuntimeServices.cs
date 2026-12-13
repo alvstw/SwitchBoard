@@ -1,6 +1,7 @@
 using SwitchBoard.Kernel;
 using SwitchBoard.Network.Mihomo.Control;
 using SwitchBoard.Root.MacOS.Dns;
+using SwitchBoard.Root.MacOS.Network;
 using SwitchBoard.Root.MacOS.Routing;
 using SwitchBoard.Root.MacOS.SystemProxy;
 
@@ -9,6 +10,9 @@ namespace SwitchBoard.Root.Runtime;
 public interface IRootRuntimeServices
 {
     Result<IGuardTunnelHandle> OpenGuardTunnel(bool blockIpv6, IReadOnlyList<RoutePrefix> guardRoutes, Action<long> onDropped);
+    UnitResult VerifyEngineTunnelInterface(string engineInterfaceName, string guardInterfaceName, string expectedIpv4Address);
+    UnitResult VerifyEngineProxyListeners(int enginePid, int? httpPort, int? socksPort);
+    Result<PrimaryGateways> ReadPrimaryGateways(string? guardInterfaceName, string? engineInterfaceName);
     Result<ISessionDnsHandle> OpenSessionDns(string dnsTargetIpv4);
     UnitResult ApplySystemProxy(int? httpPort, int? socksPort, IReadOnlyList<string> bypassHosts, long generation);
     Result<SystemProxyRestoreReport> RestoreSystemProxy();

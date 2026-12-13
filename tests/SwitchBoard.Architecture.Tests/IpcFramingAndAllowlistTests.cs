@@ -202,6 +202,33 @@ public sealed class IpcFramingAndAllowlistTests
         Assert.Equal(ErrorCode.ProtocolViolation, decoded.Error.Code);
     }
 
+    [Theory]
+    [InlineData("{\"\\uD800\":1}")]
+    [InlineData("{\"\\uDC00\":1}")]
+    [InlineData("{\"protocolVersion\":1,\"command\":13,\"requestId\":\"\\uD800\"}")]
+    [InlineData("{\"protocolVersion\":1,\"command\":13,\"requestId\":\"req-1\",\"payloadJson\":\"{\\\"a\\\":\\\"\\uD800\\\"}\"}")]
+    public void DecodeRequest_RejectsEscapedUnpairedSurrogatesWithoutThrowing(string json)
+    {
+        var framed = FramePayload(Encoding.UTF8.GetBytes(json));
+
+        var decoded = IpcFraming.DecodeRequest(framed, IpcSocketKind.RootLocal);
+        Assert.True(decoded.IsFailure);
+        Assert.Equal(ErrorCode.ProtocolViolation, decoded.Error.Code);
+    }
+
+    [Theory]
+    [InlineData("{\"\\uD800\":1}")]
+    [InlineData("{\"protocolVersion\":1,\"requestId\":\"\\uD800\",\"ok\":true}")]
+    [InlineData("{\"protocolVersion\":1,\"requestId\":\"req-1\",\"ok\":true,\"payloadJson\":\"\\uDC00\"}")]
+    public void DecodeResponse_RejectsEscapedUnpairedSurrogatesWithoutThrowing(string json)
+    {
+        var framed = FramePayload(Encoding.UTF8.GetBytes(json));
+
+        var decoded = IpcFraming.DecodeResponse(framed, IpcSocketKind.RootDaemon);
+        Assert.True(decoded.IsFailure);
+        Assert.Equal(ErrorCode.ProtocolViolation, decoded.Error.Code);
+    }
+
     private static byte[] FramePayload(byte[] payload)
     {
         var framed = new byte[4 + payload.Length];

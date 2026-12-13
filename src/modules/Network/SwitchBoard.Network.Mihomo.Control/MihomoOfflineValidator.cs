@@ -63,12 +63,18 @@ public sealed class MihomoOfflineValidator(TimeProvider? timeProvider = null) : 
 
                 // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
                 // -d is disposable. Make every required local asset available there before starting the engine.
-                foreach (var asset in RequiredAssets(yaml))
+                foreach (var asset in MihomoGeodataCatalog.RequiredAssets(yaml))
                 {
                     try
                     {
-                        await using var source = EngineFiles.OpenRegular(Path.Combine(geodataDirectory, asset), AssetLimit);
-                        await using var destination = CreatePrivateFile(Path.Combine(home, asset));
+                        var sourcePath = Path.Combine(geodataDirectory, asset.StoredFileName);
+                        if (!File.Exists(sourcePath) && asset.EngineFileName != asset.StoredFileName)
+                        {
+                            sourcePath = Path.Combine(geodataDirectory, asset.EngineFileName);
+                        }
+
+                        await using var source = EngineFiles.OpenRegular(sourcePath, AssetLimit);
+                        await using var destination = CreatePrivateFile(Path.Combine(home, asset.EngineFileName));
                         await CopyAssetAsync(source, destination, cancellationToken);
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
@@ -84,6 +90,9 @@ public sealed class MihomoOfflineValidator(TimeProvider? timeProvider = null) : 
                 }
 
                 var start = EngineProcess.Create("/usr/bin/sandbox-exec", home);
+                // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG
+                // Allow mihomo -t to read only verified local file providers under expectedProviderRootPath.
+                start.Environment["SAFE_PATHS"] = EngineFiles.FormatSafePaths(expectedProviderRootPath);
                 start.ArgumentList.Add("-p");
                 start.ArgumentList.Add("(version 1)(allow default)(deny network*)(deny process-fork)(deny file-write*)" +
                     $"(allow file-write* (subpath \"{home}\"))");
@@ -145,70 +154,8 @@ public sealed class MihomoOfflineValidator(TimeProvider? timeProvider = null) : 
         }
     }
 
-    internal static IReadOnlyList<string> RequiredAssets(string yaml)
-    {
-        var dataMode = false;
-        var geoIp = false;
-        var geoSite = false;
-        var asn = false;
-        using var lines = new StringReader(yaml);
-        while (lines.ReadLine() is { } raw)
-        {
-            var line = raw.AsSpan().Trim();
-            if (line.StartsWith("- ", StringComparison.Ordinal))
-            {
-                // Includes nested conditions in AND / OR / NOT rules.
-                geoIp |= line.Contains("GEOIP,", StringComparison.OrdinalIgnoreCase);
-                geoSite |= line.Contains("GEOSITE,", StringComparison.OrdinalIgnoreCase)
-                    || line.Contains("geosite:", StringComparison.OrdinalIgnoreCase);
-                asn |= line.Contains("IP-ASN,", StringComparison.OrdinalIgnoreCase);
-                continue;
-            }
-
-            var colon = line.IndexOf(':');
-            if (colon < 0)
-            {
-                continue;
-            }
-
-            var key = line[..colon].Trim().Trim("\"'");
-            var value = line[(colon + 1)..];
-            var comment = value.IndexOf('#');
-            value = (comment < 0 ? value : value[..comment]).Trim().Trim("\"'");
-            var enabled = value.Equals("true", StringComparison.OrdinalIgnoreCase)
-                || value.Equals("yes", StringComparison.OrdinalIgnoreCase) || value.Equals("on", StringComparison.OrdinalIgnoreCase);
-            if (key.SequenceEqual("geodata-mode"))
-            {
-                dataMode = enabled;
-            }
-            else if (key.SequenceEqual("geoip"))
-            {
-                geoIp |= enabled;
-            }
-            else if (key.SequenceEqual("geosite"))
-            {
-                geoSite |= !value.SequenceEqual("[]");
-            }
-        }
-
-        var assets = new List<string>(3);
-        if (geoIp || dataMode)
-        {
-            assets.Add(dataMode ? "geoip.dat" : "country.mmdb");
-        }
-
-        if (geoSite)
-        {
-            assets.Add("geosite.dat");
-        }
-
-        if (asn)
-        {
-            assets.Add("GeoLite2-ASN.mmdb");
-        }
-
-        return assets;
-    }
+    internal static IReadOnlyList<string> RequiredAssets(string yaml) =>
+        MihomoGeodataCatalog.RequiredAssets(yaml).Select(static asset => asset.EngineFileName).ToArray();
 
     // No lines accumulated or text decoded. Terminate a validator that floods either pipe.
     private static async Task DiscardAsync(Stream stream, CancellationTokenSource stop)

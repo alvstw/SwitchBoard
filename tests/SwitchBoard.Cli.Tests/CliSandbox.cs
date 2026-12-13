@@ -18,6 +18,7 @@ using SwitchBoard.Root.Layout;
 using SwitchBoard.Root.MacOS.Dns;
 using SwitchBoard.Root.MacOS.Ipc;
 using SwitchBoard.Root.MacOS.Native;
+using SwitchBoard.Root.MacOS.Network;
 using SwitchBoard.Root.MacOS.Routing;
 using SwitchBoard.Root.MacOS.SystemProxy;
 using SwitchBoard.Root.Runtime;
@@ -184,6 +185,12 @@ internal sealed class CliSandbox : IAsyncDisposable
         public UnitResult ApplySystemProxy(int? httpPort, int? socksPort, IReadOnlyList<string> bypassHosts, long generation) =>
             throw new NotSupportedException();
         public Result<IGuardTunnelHandle> OpenGuardTunnel(bool blockIpv6, IReadOnlyList<RoutePrefix> guardRoutes, Action<long> onDropped) =>
+            throw new NotSupportedException();
+        public UnitResult VerifyEngineTunnelInterface(string engineInterfaceName, string guardInterfaceName, string expectedIpv4Address) =>
+            throw new NotSupportedException();
+        public UnitResult VerifyEngineProxyListeners(int enginePid, int? httpPort, int? socksPort) =>
+            throw new NotSupportedException();
+        public Result<PrimaryGateways> ReadPrimaryGateways(string? guardInterfaceName, string? engineInterfaceName) =>
             throw new NotSupportedException();
         public Result<ISessionDnsHandle> OpenSessionDns(string dnsTargetIpv4) => throw new NotSupportedException();
     }

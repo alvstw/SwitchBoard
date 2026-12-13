@@ -2,7 +2,7 @@ using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
 
-namespace SwitchBoard.Network.Mihomo.Compiler;
+namespace SwitchBoard.Network.Mihomo.Importer;
 
 /// <summary>Consumes the compiler's rule syntax once, without splitting nested expressions on commas.</summary>
 internal ref struct LegacyRule

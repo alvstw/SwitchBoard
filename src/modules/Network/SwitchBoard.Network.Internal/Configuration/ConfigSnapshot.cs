@@ -1,9 +1,9 @@
 using System.Text.Json;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
-using static SwitchBoard.Network.Persistence.StoredValue;
+using static SwitchBoard.Network.Internal.Configuration.CanonicalConfigJsonCodec;
 
-namespace SwitchBoard.Network.Persistence;
+namespace SwitchBoard.Network.Internal.Configuration;
 
 internal sealed record ConfigSnapshot(
     Guid ConfigId, int SchemaVersion, TrafficFields Traffic, BasicFields Basic, ProfileFields Profile,
@@ -19,6 +19,7 @@ internal sealed record ConfigSnapshot(
         {
             throw new InvalidDataException("Replace provider URLs with secret references before staging.");
         }
+
         var traffic = c.Traffic;
         var basic = c.Basic;
         var tunnel = c.Tunnel;
@@ -61,15 +62,20 @@ internal sealed record ConfigSnapshot(
 
     internal NetworkConfiguration Restore()
     {
-        if (Exits.Any(x => x is null) || ProxyProviders.Any(x => x is null)
-            || RuleProviders.Any(x => x is null) || ProxyGroups.Any(x => x is null)
-            || Rules.Any(x => x is null) || Sniffer.Protocols.Any(x => x is null)
+        if (Exits.Any(x => x is null) || ProxyProviders.Any(x => x is null) || RuleProviders.Any(x => x is null)
+            || ProxyGroups.Any(x => x is null) || Rules.Any(x => x is null) || Sniffer.Protocols.Any(x => x is null)
             || Exits.Length > NetworkLimits.MaxExits || ProxyProviders.Length > NetworkLimits.MaxProxyProviders
             || ProxyGroups.Length > NetworkLimits.MaxProxyGroups || RuleProviders.Length > NetworkLimits.MaxRuleProviders
-            || Rules.Length > NetworkLimits.MaxRules)
+            || Rules.Length > NetworkLimits.MaxRules
+            || Traffic.GuardFaultReleaseTimeout.Ticks % TimeSpan.TicksPerSecond != 0
+            || Exits.DistinctBy(x => x.Id).Count() != Exits.Length
+            || ProxyProviders.DistinctBy(x => x.Id).Count() != ProxyProviders.Length
+            || RuleProviders.DistinctBy(x => x.Id).Count() != RuleProviders.Length
+            || ProxyGroups.DistinctBy(x => x.Id).Count() != ProxyGroups.Length)
         {
             throw new InvalidDataException();
         }
+
         return Require(NetworkConfiguration.Rehydrate(Require(NetworkConfigurationId.Create(Id(ConfigId))), SchemaVersion,
             Require(TrafficSettings.Create(Traffic.Mode, Traffic.GuardMode, Traffic.GuardFaultPolicy,
                 Traffic.GuardFaultReleaseTimeout, Traffic.BlockIpv6WhenEngineIpv6Disabled, Traffic.SystemProxyBypassHosts)),
@@ -173,7 +179,7 @@ internal sealed record RuleFields(string Target, MatcherFields Matcher)
         LeafRoutingRule leaf => new(leaf.Kind, leaf.Value, leaf.NoResolve, null),
         CompoundRoutingRule compound => new(compound.Operator, null, false,
             compound.Conditions.Select(MatcherFields.Capture).ToArray()),
-        _ => throw new InvalidDataException()
+        _ => throw new InvalidDataException(),
     });
 
     internal RoutingRule Restore()
@@ -192,7 +198,7 @@ internal sealed record MatcherFields(RuleKind Kind, string? Value, bool NoResolv
         LeafRuleCondition leaf => new(leaf.Kind, leaf.Value, leaf.NoResolve, null),
         CompoundRuleCondition compound => new(compound.Operator, null, false,
             compound.Conditions.Select(Capture).ToArray()),
-        _ => throw new InvalidDataException()
+        _ => throw new InvalidDataException(),
     };
 
     internal RuleCondition[] RestoreConditions()
@@ -201,6 +207,7 @@ internal sealed record MatcherFields(RuleKind Kind, string? Value, bool NoResolv
         {
             throw new InvalidDataException();
         }
+
         return Conditions.Select(m => m.Restore()).ToArray();
     }
 

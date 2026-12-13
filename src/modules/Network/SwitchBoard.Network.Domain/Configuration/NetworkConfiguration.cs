@@ -221,6 +221,8 @@ public sealed class NetworkConfiguration
 
     public string? DeriveSessionDnsTarget() => DeriveSessionDnsTarget(Traffic, Dns);
 
+    public NetworkManagementPlan CreateManagementPlan() => NetworkManagementPlan.FromConfiguration(this);
+
     public IReadOnlyList<NetworkCidr> EffectiveEngineTunnelRoutes()
     {
         if (Traffic.Mode != TrafficMode.Tun || !Tunnel.Enable)
@@ -443,7 +445,7 @@ public sealed class NetworkConfiguration
         }
 
         // 3. Strategy 2 guard-route disjointness and zero-network prefix refusal.
-        if (ValidateTunnelRoutes(traffic, basic, tunnel, dns, guardTunnelActive, warnings) is { } routeError)
+        if (NetworkPolicyVerifier.ValidateCanonicalTunnelRoutes(traffic, basic, tunnel, dns, guardTunnelActive, warnings) is { } routeError)
         {
             return routeError;
         }
@@ -666,108 +668,6 @@ public sealed class NetworkConfiguration
             rulesCopy,
             warnings,
             requiredGeodata);
-    }
-
-    private static Error? ValidateTunnelRoutes(
-        TrafficSettings traffic,
-        BasicEngineSettings basic,
-        TunnelSettings tunnel,
-        DnsSettings dns,
-        bool guardTunnelActive,
-        List<string> warnings)
-    {
-        var guardIpv6Active = guardTunnelActive && (basic.Ipv6 || traffic.BlockIpv6WhenEngineIpv6Disabled);
-
-        if (guardTunnelActive)
-        {
-            // SECURITY INVARIANT: INV-GUARD-ROUTES-DISJOINT
-            // Engine tunnel routes must never use zero-network prefixes (0.0.0.0/* or ::/*)
-            // and must have strictly longer prefix length than any overlapping active guard route.
-            foreach (var route in tunnel.RouteAddresses)
-            {
-                if (route.IsZeroNetwork)
-                {
-                    return new GuardRouteCollisionError(route.Value, "0.0.0.0/* or ::/*");
-                }
-
-                IReadOnlyList<NetworkCidr> guardRoutes = route.IsIpv4
-                    ? GuardRoutePolicy.GuardIpv4Routes
-                    : guardIpv6Active
-                        ? GuardRoutePolicy.GuardIpv6Routes
-                        : [];
-
-                foreach (var guardRoute in guardRoutes)
-                {
-                    if (route.Overlaps(guardRoute) && route.PrefixLength <= guardRoute.PrefixLength)
-                    {
-                        return new GuardRouteCollisionError(route.Value, guardRoute.Value);
-                    }
-                }
-            }
-
-            foreach (var exclude in tunnel.RouteExcludeAddresses)
-            {
-                if (exclude.IsPrivateNonLinkLocal())
-                {
-                    warnings.Add(
-                        $"Excluding private CIDR '{exclude.Value}' while GuardTunnel is active relies on a DIRECT rule or physical route to reach local subnets.");
-                }
-            }
-
-            if (dns.Enable && dns.ResolutionMode == DnsResolutionMode.SyntheticIp)
-            {
-                var includesIpv4 = tunnel.RouteAddresses.Count > 0
-                    ? tunnel.RouteAddresses
-                    : GuardRoutePolicy.DefaultEngineIpv4Routes;
-
-                var excludesIpv4 = new List<NetworkCidr>(
-                    GuardRoutePolicy.MandatoryExcludeIpv4.Count + tunnel.RouteExcludeAddresses.Count);
-                excludesIpv4.AddRange(GuardRoutePolicy.MandatoryExcludeIpv4);
-                excludesIpv4.AddRange(tunnel.RouteExcludeAddresses);
-
-                var effectiveIpv4 = CidrAlgebra.SubtractAndNormalizeIpv4(includesIpv4, excludesIpv4);
-                if (!CidrAlgebra.Covers(effectiveIpv4, dns.SyntheticIpPool.Cidr))
-                {
-                    return new SyntheticIpPoolExcludedError(dns.SyntheticIpPool.Cidr.Value);
-                }
-            }
-        }
-        else if (traffic.Mode == TrafficMode.Tun
-                 && traffic.GuardMode == GuardMode.Off
-                 && tunnel.RouteAddresses.Count > 0)
-        {
-            // SECURITY INVARIANT: INV-GUARD-ROUTES-DISJOINT
-            // Even when GuardMode is Off, normalized effective routes per family must never coalesce
-            // into a zero-network prefix (0.0.0.0/* or ::/*).
-            if (FindNormalizedZeroNetwork(tunnel.RouteAddresses, tunnel.RouteExcludeAddresses, ipv6: false) is { } v4Zero)
-            {
-                return new ZeroNetworkRouteError(v4Zero.Value);
-            }
-
-            if (FindNormalizedZeroNetwork(tunnel.RouteAddresses, tunnel.RouteExcludeAddresses, ipv6: true) is { } v6Zero)
-            {
-                return new ZeroNetworkRouteError(v6Zero.Value);
-            }
-        }
-
-        return null;
-    }
-
-    private static NetworkCidr? FindNormalizedZeroNetwork(
-        IReadOnlyList<NetworkCidr> includes,
-        IReadOnlyList<NetworkCidr> excludes,
-        bool ipv6)
-    {
-        var effective = CidrAlgebra.SubtractAndNormalize(includes, excludes, ipv6);
-        foreach (var prefix in effective)
-        {
-            if (prefix.IsZeroNetwork)
-            {
-                return prefix;
-            }
-        }
-
-        return null;
     }
 
     private static string? DeriveSessionDnsTarget(TrafficSettings traffic, DnsSettings dns)

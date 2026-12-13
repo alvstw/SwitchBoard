@@ -259,13 +259,16 @@ public sealed record SyntheticIpPool
 {
     public NetworkCidr Cidr { get; }
 
+    public string HostOneIp { get; }
+
     public string HostOneCidr { get; }
 
     public string SessionDnsIpv4 { get; }
 
-    private SyntheticIpPool(NetworkCidr cidr, string hostOneCidr, string sessionDnsIpv4)
+    private SyntheticIpPool(NetworkCidr cidr, string hostOneIp, string hostOneCidr, string sessionDnsIpv4)
     {
         Cidr = cidr;
+        HostOneIp = hostOneIp;
         HostOneCidr = hostOneCidr;
         SessionDnsIpv4 = sessionDnsIpv4;
     }
@@ -292,14 +295,15 @@ public sealed record SyntheticIpPool
             return new GuardLinkOverlapError(cidr.Value, GuardRoutePolicy.GuardLinkIpv4Cidr.Value);
         }
 
+        var hostOneIp = cidr.DeriveHostOneIp();
         var hostOneCidr = cidr.DeriveHostOneCidr();
         var sessionDnsIpv4 = cidr.DeriveHostTwoIp();
-        if (hostOneCidr is null || sessionDnsIpv4 is null)
+        if (hostOneIp is null || hostOneCidr is null || sessionDnsIpv4 is null)
         {
             return new InvalidValueError("SyntheticIpPool cannot derive host .1/.2 addresses.", nameof(cidr));
         }
 
-        return new SyntheticIpPool(cidr, hostOneCidr, sessionDnsIpv4);
+        return new SyntheticIpPool(cidr, hostOneIp, hostOneCidr, sessionDnsIpv4);
     }
 
     public override string ToString() => Cidr.Value;

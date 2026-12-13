@@ -191,23 +191,17 @@ public sealed partial class NetworkConfigHandlers(
             return new ConfigValidationResultDto(false, false, null, config.Warnings, [prepared.Error.Message]);
         }
 
+        var transportSize = supervisor.ValidateRevisionTransportSize(prepared.Value.Snapshot, prepared.Value.ExitSecrets);
+        if (transportSize.IsFailure)
+            return new ConfigValidationResultDto(false, false, null, config.Warnings, [transportSize.Error.Message]);
+
         return new ConfigValidationResultDto(true, prepared.Value.Compiled.RequiresProcessRestart,
             prepared.Value.Digest.Value, config.Warnings, []);
     }
 
     private sealed record Candidate(CompiledEngineConfig Compiled, ContentDigest Digest,
-        IReadOnlyList<StoredSecretVersion> NewSecrets, string Snapshot);
-
-    private static IEnumerable<(SecretReference Secret, SecretOwnerKind Kind, Guid Owner)> References(
-        NetworkConfiguration config)
-    {
-        foreach (var exit in config.Exits)
-            if (exit.SecretRef is { } id) yield return (id, SecretOwnerKind.Exit, exit.Id);
-        foreach (var proxy in config.ProxyProviders)
-            if (proxy.RemoteUrlSecretRef is { } id) yield return (id, SecretOwnerKind.ProxyProvider, proxy.Id);
-        foreach (var rule in config.RuleProviders)
-            if (rule.RemoteUrlSecretRef is { } id) yield return (id, SecretOwnerKind.RuleProvider, rule.Id);
-    }
+        IReadOnlyList<StoredSecretVersion> NewSecrets, string Snapshot,
+        IReadOnlyDictionary<Guid, string> ExitSecrets);
 
     private async ValueTask<Result<Candidate>> PrepareAsync(NetworkConfiguration config,
         IReadOnlyDictionary<Guid, string>? supplied, NetworkConfiguration? active, CancellationToken ct)
@@ -218,22 +212,23 @@ public sealed partial class NetworkConfigHandlers(
         // SECURITY INVARIANT: INV-SECRETS-ISOLATED
         // Resolve only referenced versions. Rotation is insert-only, bound to one owner at staging.
         var seen = new HashSet<SecretReference>();
-        var existing = new List<SecretReference>();
+        var existing = new List<SecretOwnerLookup>();
         var versions = new List<StoredSecretVersion>();
         var resolved = new Dictionary<SecretReference, string>();
-        foreach (var (secret, kind, owner) in References(config))
+        foreach (var reference in CanonicalConfigJsonCodec.EnumerateSecretReferences(config))
         {
+            var secret = reference.SecretId;
             if (!seen.Add(secret)) return new InvalidValueError("A secret version must have a single owner.");
             if (supplied is not null && supplied.TryGetValue(secret.Value, out var payload))
             {
                 if (string.IsNullOrEmpty(payload) || Encoding.UTF8.GetByteCount(payload) > 16_384)
                     return new InvalidValueError("Invalid secret payload size.");
-                versions.Add(new(secret, kind, owner, payload, clock.GetUtcNow()));
+                versions.Add(new(secret, reference.OwnerKind, reference.OwnerId, payload, clock.GetUtcNow()));
                 resolved.Add(secret, payload);
             }
             else
             {
-                existing.Add(secret);
+                existing.Add(reference);
             }
         }
 
@@ -243,11 +238,11 @@ public sealed partial class NetworkConfigHandlers(
         {
             var stored = await store.LoadSecretsForReferencesAsync(existing, ct);
             if (stored.IsFailure) return stored.Error;
-            foreach (var secret in existing)
+            foreach (var lookup in existing)
             {
-                if (!stored.Value.TryGetValue(secret, out var payload) || string.IsNullOrEmpty(payload))
+                if (!stored.Value.TryGetValue(lookup.SecretId, out var payload) || string.IsNullOrEmpty(payload))
                     return new NotFoundError("A referenced secret version is missing.");
-                resolved.Add(secret, payload);
+                resolved.Add(lookup.SecretId, payload);
             }
         }
 
@@ -265,7 +260,16 @@ public sealed partial class NetworkConfigHandlers(
             if (required.Count != 0) return new GeodataRequiredError(required);
         }
 
-        return new Candidate(compiled.Value, digest.Value, versions, snapshot.Value);
+        var exitSecrets = new Dictionary<Guid, string>();
+        foreach (var exit in config.Exits)
+        {
+            if (exit.SecretRef is { } secretRef && resolved.TryGetValue(secretRef, out var payload))
+            {
+                exitSecrets[secretRef.Value] = payload;
+            }
+        }
+
+        return new Candidate(compiled.Value, digest.Value, versions, snapshot.Value, exitSecrets);
     }
 
     public ValueTask<Result<ConfigApplyResultDto>> ApplyConfigAsync(
@@ -310,6 +314,8 @@ public sealed partial class NetworkConfigHandlers(
         if (prepared.IsFailure) return prepared.Error;
         var candidate = prepared.Value;
         var compiled = candidate.Compiled;
+        var transportSize = supervisor.ValidateRevisionTransportSize(candidate.Snapshot, candidate.ExitSecrets);
+        if (transportSize.IsFailure) return transportSize.Error;
         var operationId = EntityId.NewGuidV7(clock);
 
         // SECURITY INVARIANT: INV-CONFIG-DURABLE-RECONCILE
@@ -324,14 +330,30 @@ public sealed partial class NetworkConfigHandlers(
         var revision = staged.Value.CandidateRevisionNumber;
         var expected = staged.Value.ExpectedActiveRevisionNumber ?? 0;
         var reply = await supervisor.SubmitRevisionAsync(revision, expected, candidate.Digest.Value,
-            compiled.Payload, compiled.RequiresProcessRestart, ct);
+            candidate.Snapshot, candidate.ExitSecrets, ct);
         var observation = reply.IsSuccess ? reply : await supervisor.GetStatusAsync(ct);
         if (observation.IsFailure) return reply.Error;
         var status = observation.Value;
         var outcome = Observe(status, revision);
         if (outcome == ConfigApplyOutcome.Pending)
         {
-            if (reply.IsFailure) return reply.Error;
+            if (reply.IsFailure)
+            {
+                // An explicit non-transient refusal while Root confirms no in-flight revision for this candidate
+                // proves Root rejected the submission before staging; retire the local pending operation cleanly.
+                if (IsDefinitivePreStageRefusal(reply.Error)
+                    && status.InFlightRevision is null
+                    && status.LastOutcomeName != "Pending"
+                    && status.ActiveRevision != revision
+                    && status.LastOutcomeCandidateRevision != revision)
+                {
+                    _ = await store.CompleteApplyOperationAsync(operationId, ConfigApplyOutcome.Rejected, null,
+                        Positive(status.ActiveRevision), clock.GetUtcNow(), cancellationToken: CancellationToken.None);
+                    _ = await store.PruneUnreferencedHistoryAndSecretsAsync(CancellationToken.None);
+                }
+
+                return reply.Error;
+            }
             return new ConfigApplyResultDto(operationId, revision, status.ActiveRevision, outcome,
                 compiled.RequiresProcessRestart, "Awaiting supervisor confirmation.", config.Warnings);
         }
@@ -343,11 +365,6 @@ public sealed partial class NetworkConfigHandlers(
             Positive(status.ActiveRevision), clock.GetUtcNow(), cancellationToken: ct);
         if (complete.IsFailure) return complete.Error;
         var warnings = new List<string>(config.Warnings);
-        if (committed)
-        {
-            await SynchronizeAsync(config, warnings, ct);
-        }
-
         var pruned = await store.PruneUnreferencedHistoryAndSecretsAsync(ct);
         if (pruned.IsFailure) warnings.Add("Revision history maintenance failed.");
         Publish(revision, outcome);
@@ -357,6 +374,10 @@ public sealed partial class NetworkConfigHandlers(
     }
 
     private static long? Positive(long value) => value > 0 ? value : null;
+
+    private static bool IsDefinitivePreStageRefusal(Error error) =>
+        error is InvalidValueError or ValidationFailedError or SecurityViolationError
+            or ConflictError or ForbiddenError or ProtocolViolationError;
 
     private static long? Previous(SupervisorStatusSnapshot status) =>
         status.PreviousGoodRevision == status.ActiveRevision ? null : Positive(status.PreviousGoodRevision);
@@ -382,27 +403,6 @@ public sealed partial class NetworkConfigHandlers(
 
         return status.ActiveRevision == revision && status.RevisionPhase != ConfigRevisionPhase.RollbackFailed
             ? ConfigApplyOutcome.Committed : ConfigApplyOutcome.Pending;
-    }
-
-    private async ValueTask SynchronizeAsync(NetworkConfiguration config, List<string> warnings, CancellationToken ct)
-    {
-        var traffic = config.Traffic;
-        var mode = traffic.Mode == TrafficMode.Tun ? traffic.GuardMode : GuardMode.Off;
-        var guard = await supervisor.SetGuardConfigAsync(mode, traffic.GuardFaultPolicy,
-            (int)traffic.GuardFaultReleaseTimeout.TotalSeconds, config.Basic.Ipv6 || traffic.BlockIpv6WhenEngineIpv6Disabled,
-            mode == GuardMode.GuardTunnel ? config.DeriveSessionDnsTarget() : null, ct);
-        if (guard.IsFailure)
-        {
-            warnings.Add("Guard settings were not confirmed. Check guard status before changing traffic.");
-            return;
-        }
-
-        int? shared = config.Basic.ProxyPort.IsEnabled ? config.Basic.ProxyPort.Value : null;
-        var proxy = traffic.Mode == TrafficMode.SystemProxy
-            ? await supervisor.ApplySystemProxyAsync(config.Basic.HttpPort?.Value ?? shared,
-                config.Basic.SocksPort?.Value ?? shared, traffic.SystemProxyBypassHosts, ct)
-            : await supervisor.RestoreSystemProxyAsync(ct);
-        if (proxy.IsFailure) warnings.Add("System proxy settings were not confirmed.");
     }
 
     public ValueTask<Result<ConfigApplyResultDto>> RollbackConfigAsync(
@@ -465,7 +465,6 @@ public sealed partial class NetworkConfigHandlers(
             target.Value, clock.GetUtcNow(), cancellationToken: ct);
         if (complete.IsFailure) return complete.Error;
         var warnings = new List<string>(config.Value.Warnings);
-        await SynchronizeAsync(config.Value, warnings, ct);
         Publish(target.Value, ConfigApplyOutcome.RolledBack);
         return new ConfigApplyResultDto(operation, target.Value, target.Value, ConfigApplyOutcome.RolledBack, true, null, warnings);
     }

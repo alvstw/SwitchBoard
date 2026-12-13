@@ -1,5 +1,8 @@
 using System.Buffers.Binary;
+using System.Globalization;
+using System.Net;
 using SwitchBoard.Root.MacOS.Native;
+using SwitchBoard.Root.MacOS.Network;
 using static SwitchBoard.Root.MacOS.Routing.PfRouteMessageBuilder;
 
 namespace SwitchBoard.Root.MacOS.Routing;
@@ -158,5 +161,180 @@ internal static class PfRouteTable
         {
             throw new IOException("An installed route could not be verified.");
         }
+    }
+
+    internal static PrimaryGateways ReadPrimaryGateways(string? guardInterfaceName, string? engineInterfaceName)
+    {
+        var guardIndex = ResolveOptionalIndex(guardInterfaceName);
+        var engineIndex = ResolveOptionalIndex(engineInterfaceName);
+        return ParsePrimaryGateways(Snapshot(), guardIndex, engineIndex, static idx => DarwinNative.TryGetInterfaceName(idx));
+    }
+
+    // SECURITY INVARIANT: INV-GUARD-ROUTES-DISJOINT
+    // Only physical macOS L2 uplinks (en*, vlan*, bond*) are eligible for excluded-route default gateways;
+    // virtual/tunnel/peer-to-peer/loopback interfaces (utun*, ipsec*, ppp*, lo*, bridge*, awdl*, llw*, anpi*, ap*, nan*, gif*, stf*) are skipped.
+    internal static bool IsPhysicalInterfaceName(string? name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> suffix;
+        if (name.StartsWith("en", StringComparison.Ordinal))
+        {
+            suffix = name.AsSpan(2);
+        }
+        else if (name.StartsWith("vlan", StringComparison.Ordinal))
+        {
+            suffix = name.AsSpan(4);
+        }
+        else if (name.StartsWith("bond", StringComparison.Ordinal))
+        {
+            suffix = name.AsSpan(4);
+        }
+        else
+        {
+            return false;
+        }
+
+        if (suffix.IsEmpty || suffix.Length > 4 || (suffix.Length > 1 && suffix[0] == '0'))
+        {
+            return false;
+        }
+
+        return !suffix.ContainsAnyExceptInRange('0', '9');
+    }
+
+    internal static PrimaryGateways ParsePrimaryGateways(
+        ReadOnlySpan<byte> table,
+        ushort guardIfIndex,
+        ushort engineIfIndex,
+        Func<ushort, string?>? resolveInterfaceName = null)
+    {
+        const int rtfUp = 0x1;
+        const int rtfScoped = 0x1000000;
+        var resolveName = resolveInterfaceName ?? (static idx => DarwinNative.TryGetInterfaceName(idx));
+        string? ipv4Gateway = null;
+        string? ipv6Gateway = null;
+        Span<byte> addrBytes = stackalloc byte[16];
+
+        while (!table.IsEmpty)
+        {
+            var size = table.Length >= HeaderLength ? BinaryPrimitives.ReadUInt16LittleEndian(table) : 0;
+            if (size < HeaderLength || size > table.Length || table[2] != 5)
+            {
+                throw new IOException("Malformed routing table.");
+            }
+
+            var record = table[..size];
+            table = table[size..];
+
+            var flags = BinaryPrimitives.ReadInt32LittleEndian(record[8..]);
+            if ((flags & (rtfUp | Gateway | rtfScoped)) != (rtfUp | Gateway))
+            {
+                continue;
+            }
+
+            var addrs = BinaryPrimitives.ReadInt32LittleEndian(record[12..]);
+            if ((addrs & 0x7) != 0x7) // RTA_DST | RTA_GATEWAY | RTA_NETMASK
+            {
+                continue;
+            }
+
+            var ifIndex = BinaryPrimitives.ReadUInt16LittleEndian(record[4..]);
+            if (ifIndex == 0 || ifIndex == guardIfIndex || ifIndex == engineIfIndex
+                || !IsPhysicalInterfaceName(resolveName(ifIndex)))
+            {
+                continue;
+            }
+
+            var data = record[HeaderLength..];
+            var destination = TakeAddress(ref data);
+            var hop = TakeAddress(ref data);
+            var mask = TakeAddress(ref data);
+
+            if (ipv4Gateway is null
+                && destination.Length >= 8
+                && destination[1] == Ipv4
+                && IsAllZero(destination.Slice(4, 4))
+                && IsZeroMask(mask, offset: 4, length: 4)
+                && hop.Length >= 8
+                && hop[1] == Ipv4)
+            {
+                var candidate = new IPAddress(hop.Slice(4, 4));
+                var b0 = hop[4];
+                if (b0 is not (0 or 127 or >= 224))
+                {
+                    ipv4Gateway = candidate.ToString();
+                }
+            }
+            else if (ipv6Gateway is null
+                     && destination.Length >= 24
+                     && destination[1] == Ipv6
+                     && IsAllZero(destination.Slice(8, 16))
+                     && IsZeroMask(mask, offset: 8, length: 16)
+                     && hop.Length >= 28
+                     && hop[1] == Ipv6)
+            {
+                hop.Slice(8, 16).CopyTo(addrBytes);
+                uint embeddedScope = 0;
+                if (addrBytes[0] == 0xfe && (addrBytes[1] & 0xc0) == 0x80)
+                {
+                    embeddedScope = BinaryPrimitives.ReadUInt16BigEndian(addrBytes.Slice(2, 2));
+                    addrBytes[2] = 0;
+                    addrBytes[3] = 0;
+                }
+
+                var candidate = new IPAddress(addrBytes);
+                if (!IPAddress.IsLoopback(candidate) && !candidate.IsIPv6Multicast && !candidate.Equals(IPAddress.IPv6Any))
+                {
+                    if (candidate.IsIPv6LinkLocal)
+                    {
+                        var explicitScope = BinaryPrimitives.ReadUInt32LittleEndian(hop[24..]);
+                        var scope = explicitScope != 0 ? explicitScope : (embeddedScope != 0 ? embeddedScope : ifIndex);
+                        if (scope is > 0 and <= ushort.MaxValue)
+                        {
+                            ipv6Gateway = $"{candidate}%{scope.ToString(CultureInfo.InvariantCulture)}";
+                        }
+                    }
+                    else
+                    {
+                        ipv6Gateway = candidate.ToString();
+                    }
+                }
+            }
+
+            if (ipv4Gateway is not null && ipv6Gateway is not null)
+            {
+                break;
+            }
+        }
+
+        return new PrimaryGateways(ipv4Gateway, ipv6Gateway);
+    }
+
+    private static ushort ResolveOptionalIndex(string? interfaceName)
+    {
+        if (string.IsNullOrEmpty(interfaceName))
+        {
+            return 0;
+        }
+
+        var index = DarwinNative.InterfaceIndex(interfaceName);
+        return index <= ushort.MaxValue ? (ushort)index : (ushort)0;
+    }
+
+    private static bool IsAllZero(ReadOnlySpan<byte> bytes) => !bytes.ContainsAnyExcept((byte)0);
+
+    private static bool IsZeroMask(ReadOnlySpan<byte> mask, int offset, int length)
+    {
+        if (mask.Length <= offset)
+        {
+            return true;
+        }
+
+        var count = Math.Min(length, mask.Length - offset);
+        return !mask.Slice(offset, count).ContainsAnyExcept((byte)0);
     }
 }

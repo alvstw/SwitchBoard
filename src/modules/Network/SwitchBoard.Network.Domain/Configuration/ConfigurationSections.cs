@@ -261,11 +261,9 @@ public sealed record BasicEngineSettings
             return new PortCollisionError(nameof(socksPort), socksPort.Value);
         }
 
-        if (!allowLan && !bindAddress.IsLoopback)
+        if (NetworkPolicyVerifier.ValidateBindAddress(allowLan, bindAddress).TryGetError(out var bindError))
         {
-            return new InvalidValueError(
-                "BindAddress must be a loopback IP literal when AllowLan is false.",
-                nameof(bindAddress));
+            return bindError;
         }
 
         if (!Enum.IsDefined(mode))

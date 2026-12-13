@@ -1,20 +1,24 @@
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using SwitchBoard.Kernel;
+using SwitchBoard.Network.Contracts.Configuration;
+using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Domain.Engine;
 using SwitchBoard.Network.Mihomo;
 using SwitchBoard.Network.Mihomo.Control;
+using SwitchBoard.Root.MacOS.Network;
 
 namespace SwitchBoard.Root.Tests;
 
 public sealed class MihomoControlTests : IDisposable
 {
-    private const string Version = """{"version":"v1.19.34","meta":true}""";
+    private const string Version = """{"version":"v1.19.35","meta":true}""";
     private const string Diagnostic = "synthetic-private-diagnostic";
     private const string Probe = "https://example.invalid/check?a=1&b=2";
     private const string Listing = """
@@ -40,7 +44,7 @@ public sealed class MihomoControlTests : IDisposable
         var request = server.ReplyAsync(Version);
         var version = await server.Client.GetVersionAsync();
         Assert.Equal(new Request("GET /version HTTP/1.1", ""), await request);
-        Assert.Equal("v1.19.34", version.Value);
+        Assert.Equal("v1.19.35", version.Value);
     }
 
     [Theory]
@@ -55,7 +59,7 @@ public sealed class MihomoControlTests : IDisposable
         await request;
         if (accepted)
         {
-            Assert.Equal("v1.19.34", version.Value);
+            Assert.Equal("v1.19.35", version.Value);
         }
         else
         {
@@ -208,6 +212,65 @@ public sealed class MihomoControlTests : IDisposable
         var result = await server.Client.HotReloadActiveConfigAsync(expected);
         server.AssertNoConnection();
         Assert.IsType<InvalidValueError>(result.Error);
+    }
+
+    [Fact]
+    public async Task TunnelDeviceReadsOnlyTunEnableAndDeviceOverControllerSocket()
+    {
+        using var server = new Controller(SocketPath, ActivePath);
+
+        var enabledRequest = server.ReplyAsync("""{"port":7890,"tun":{"enable":true,"device":"utun7","stack":"system"}}""");
+        var enabled = await server.Client.GetTunnelDeviceAsync();
+        Assert.Equal(new Request("GET /configs HTTP/1.1", ""), await enabledRequest);
+        Assert.Equal("utun7", enabled.Value);
+
+        var disabledRequest = server.ReplyAsync("""{"tun":{"enable":false,"device":"utun7"}}""");
+        var disabled = await server.Client.GetTunnelDeviceAsync();
+        Assert.Equal("GET /configs HTTP/1.1", (await disabledRequest).Line);
+        Assert.Null(disabled.Value);
+
+        var absentRequest = server.ReplyAsync("""{"port":7890}""");
+        var absent = await server.Client.GetTunnelDeviceAsync();
+        await absentRequest;
+        Assert.Null(absent.Value);
+    }
+
+    [Theory]
+    [InlineData("""{"tun":{"enable":true,"device":"en0"}}""")]
+    [InlineData("""{"tun":{"enable":true,"device":"utun00"}}""")]
+    [InlineData("""{"tun":{"enable":true,"device":"utun12345"}}""")]
+    [InlineData("""{"tun":{"enable":true,"device":"../utun0"}}""")]
+    [InlineData("""{"tun":{"enable":true,"device":""}}""")]
+    [InlineData("""{"tun":{"enable":true,"device":"utun1"},"tun":{"enable":false}}""")]
+    [InlineData("""{"tun":{"\u0065nable":true,"device":"utun1"}}""")]
+    [InlineData("""{"tun":{"enable":true,"device":"\uD800"}}""")]
+    public async Task TunnelDeviceRefusesMalformedSpoofedOrAmbiguousConfigsPayload(string payload)
+    {
+        using var server = new Controller(SocketPath, ActivePath);
+        var request = server.ReplyAsync(payload);
+        var result = await server.Client.GetTunnelDeviceAsync();
+        await request;
+        Assert.IsType<UnavailableError>(result.Error);
+    }
+
+    [Theory]
+    [InlineData(65536, true)]
+    [InlineData(65537, false)]
+    public async Task TunnelDeviceResponseIsBoundedAtSixtyFourKilobytes(int bytes, bool accepted)
+    {
+        using var server = new Controller(SocketPath, ActivePath);
+        const string payload = """{"tun":{"enable":true,"device":"utun12"}}""";
+        var request = server.ReplyAsync(payload.PadRight(bytes), omitLength: true);
+        var result = await server.Client.GetTunnelDeviceAsync();
+        await request;
+        if (accepted)
+        {
+            Assert.Equal("utun12", result.Value);
+        }
+        else
+        {
+            Assert.IsType<UnavailableError>(result.Error);
+        }
     }
 
     private sealed record Request(string Line, string Body);
@@ -373,6 +436,7 @@ public sealed class MihomoControlTests : IDisposable
           stack: system
           auto-route: true
           auto-detect-interface: true
+          dns-mode: disabled
           route-address:
             - 1.0.0.0/9
             - 1.128.0.0/9
@@ -413,6 +477,7 @@ public sealed class MihomoControlTests : IDisposable
     [InlineData("external-controller: 127.0.0.1:9090")]
     [InlineData("secret: fake")]
     [InlineData("proxy-providers:\n  remote:\n    type: http\n    path: '{root}/remote.yaml'")]
+    [InlineData("bind-address: \"*\"")]
     public async Task IndependentSchemaCheckRefusesForbiddenConfigurationBeforeProcessStart(string extra)
     {
         var yaml = StrategyTwo + "\n" + extra.Replace("{root}", Providers, StringComparison.Ordinal);
@@ -475,6 +540,314 @@ public sealed class MihomoControlTests : IDisposable
         Assert.False(Directory.Exists(home));
         Assert.False(File.Exists(Path.Combine(home, "cache.db")));
         Assert.False(File.Exists(FilePath("cache.db")));
+    }
+
+    [HomebrewFact]
+    public async Task CompiledConfigurationsForGuardTunnelAutoRouteAndSystemProxyPassSandboxedMihomoOfflineValidation()
+    {
+        var engine = await CopyHomebrewEngineAsync();
+        var compiler = new MihomoConfigCompiler();
+        var clock = TimeProvider.System;
+        var cases = new[]
+        {
+            BuildCanonicalConfig(clock, TrafficMode.Tun, GuardMode.GuardTunnel, proxyPort: 7890, dnsEnabled: true, ["Tokyo 01"]),
+            BuildCanonicalConfig(clock, TrafficMode.Tun, GuardMode.Off, proxyPort: 7890, dnsEnabled: true, ["Tokyo 01"]),
+            BuildCanonicalConfig(clock, TrafficMode.SystemProxy, GuardMode.Off, proxyPort: 7890, dnsEnabled: false, ["Tokyo 01"]),
+        };
+
+        foreach (var config in cases)
+        {
+            var compiled = compiler.Compile(config, new Dictionary<SecretReference, string>());
+            Assert.True(compiled.IsSuccess, compiled.IsFailure ? compiled.Error.Message : null);
+            var clockSpy = new ValidationClock();
+            var result = await ValidateAsync(compiled.Value.Payload, engine, clockSpy);
+            Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
+            Assert.True(clockSpy.Started);
+        }
+    }
+
+    [HomebrewFact]
+    public async Task LiveHomebrewMihomoControllerIntegrationExercisesAllSixAllowlistedEndpoints()
+    {
+        var engine = await CopyHomebrewEngineAsync();
+        var proxyPort = ReserveUnusedLoopbackPort();
+        var clock = TimeProvider.System;
+        var compiler = new MihomoConfigCompiler();
+
+        // Keep the Unix socket path compact under /private/tmp so sun_path stays well under 104 bytes.
+        var runtimeDir = Path.Combine("/private/tmp", "sb-mh-" + Guid.NewGuid().ToString("N")[..10]);
+        var engineDir = Path.Combine(runtimeDir, "engine");
+        var homeDir = Path.Combine(engineDir, "home");
+        var providersDir = Path.Combine(engineDir, "providers");
+        var ruleProvidersDir = Path.Combine(providersDir, "rule");
+        var rev1Dir = Path.Combine(engineDir, "revisions", "rev-1");
+        var rev2Dir = Path.Combine(engineDir, "revisions", "rev-2");
+        var sockDir = Path.Combine(runtimeDir, "sock");
+        var launchPath = Path.Combine(engineDir, "launch.yaml");
+        var activePath = Path.Combine(engineDir, "active.yaml");
+        var sockPath = Path.Combine(sockDir, "mihomo.sock");
+        var logPath = Path.Combine(runtimeDir, "engine.log");
+
+        foreach (var dir in new[] { runtimeDir, engineDir, homeDir, providersDir, ruleProvidersDir, rev1Dir, rev2Dir, sockDir })
+        {
+            Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var ruleProviderFile = MihomoConfigCompiler.BuildMaterializedProviderPath(providersDir, "rule", "sample", "yaml");
+        await File.WriteAllTextAsync(ruleProviderFile, "payload:\n  - DOMAIN,sample.example.test\n");
+
+        var initialConfig = BuildCanonicalConfig(clock, TrafficMode.SystemProxy, GuardMode.Off, proxyPort, dnsEnabled: false,
+            ["Tokyo 01", "Singapore 01"], includeRuleProvider: true);
+        var initialYaml = compiler.Compile(initialConfig, new Dictionary<SecretReference, string>(),
+            materializedProviderRootPath: providersDir).Value.Payload;
+        var rev1ConfigPath = Path.Combine(rev1Dir, "config.yaml");
+        await File.WriteAllTextAsync(rev1ConfigPath, initialYaml);
+        await File.WriteAllTextAsync(launchPath, initialYaml);
+        File.CreateSymbolicLink(activePath, rev1ConfigPath);
+
+        // Also prove MihomoOfflineValidator validates a config referencing local file providers via SAFE_PATHS.
+        var offline = await new MihomoOfflineValidator(clock).ValidateAsync(
+            engine, rev1ConfigPath, providersDir, homeDir);
+        Assert.True(offline.IsSuccess, offline.IsFailure ? offline.Error.Message : null);
+
+        var launcher = new MihomoProcessLauncher(homeDir, launchPath, sockPath, logPath, clock);
+        var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        launcher.Exited += (_, code) => exited.TrySetResult(code);
+
+        int? pid = null;
+        try
+        {
+            var started = launcher.Start(engine, generation: 1);
+            Assert.True(started.IsSuccess, started.IsFailure ? started.Error.Message : null);
+            pid = started.Value;
+
+            using var client = new MihomoSocketControllerClient(sockPath, activePath, TimeSpan.FromSeconds(3), clock);
+
+            // 1. GET /version
+            string? version = null;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (!deadline.IsCancellationRequested)
+            {
+                var probe = await client.GetVersionAsync(deadline.Token);
+                if (probe.TryGetValue(out var observed) && !string.IsNullOrWhiteSpace(observed))
+                {
+                    version = observed;
+                    break;
+                }
+
+                await Task.Delay(50, deadline.Token);
+            }
+
+            Assert.False(string.IsNullOrWhiteSpace(version));
+
+            // 1b. Kernel libproc listener verification against the live mihomo PID (bound port vs unbound port vs wrong PID).
+            var unusedPort = ReserveUnusedLoopbackPort();
+            var listenerCheck = MacNetworkAdapter.VerifyEngineProxyListenersCore(pid.Value, proxyPort, proxyPort);
+            Assert.True(listenerCheck.IsSuccess, listenerCheck.IsFailure ? listenerCheck.Error.Message : null);
+            Assert.IsType<UnavailableError>(MacNetworkAdapter.VerifyEngineProxyListenersCore(pid.Value, unusedPort, null).Error);
+            Assert.IsType<UnavailableError>(MacNetworkAdapter.VerifyEngineProxyListenersCore(Environment.ProcessId, proxyPort, null).Error);
+
+            // 2. GET /configs (6th allowlisted read-only call: confirms real mihomo v1.19.35 JSON passes strict validation)
+            var tunnelDevice = await client.GetTunnelDeviceAsync(deadline.Token);
+            Assert.True(tunnelDevice.IsSuccess, tunnelDevice.IsFailure ? tunnelDevice.Error.Message : null);
+            Assert.Null(tunnelDevice.Value);
+
+            // 3. GET /proxies
+            var groups = await client.GetProxyGroupSnapshotsAsync(deadline.Token);
+            Assert.True(groups.IsSuccess, groups.IsFailure ? groups.Error.Message : null);
+            var work = Assert.Single(groups.Value, static g => g.Name == "Work");
+            Assert.Equal("Selector", work.Type);
+            Assert.Equal(["Tokyo 01", "Singapore 01"], work.Members);
+            Assert.Equal("Tokyo 01", work.SelectedNow);
+
+            // 4. PUT /proxies/{group} + read-back verification
+            var selected = await client.SelectProxyAsync("Work", "Singapore 01", deadline.Token);
+            Assert.True(selected.IsSuccess, selected.IsFailure ? selected.Error.Message : null);
+            var afterSelect = await client.GetProxyGroupSnapshotsAsync(deadline.Token);
+            var updatedWork = Assert.Single(afterSelect.Value, static g => g.Name == "Work");
+            Assert.Equal("Singapore 01", updatedWork.SelectedNow);
+
+            // 5. PUT /configs?force=true (hot-reload across symlink active.yaml -> rev-2/config.yaml with a new exit member)
+            var revisedConfig = BuildCanonicalConfig(clock, TrafficMode.SystemProxy, GuardMode.Off, proxyPort, dnsEnabled: false,
+                ["Tokyo 01", "Singapore 01", "Osaka 01"], includeRuleProvider: true);
+            var revisedYaml = compiler.Compile(revisedConfig, new Dictionary<SecretReference, string>(),
+                materializedProviderRootPath: providersDir).Value.Payload;
+            var rev2ConfigPath = Path.Combine(rev2Dir, "config.yaml");
+            await File.WriteAllTextAsync(rev2ConfigPath, revisedYaml, deadline.Token);
+            File.Delete(activePath);
+            File.CreateSymbolicLink(activePath, rev2ConfigPath);
+
+            var reloaded = await client.HotReloadActiveConfigAsync(activePath, deadline.Token);
+            Assert.True(reloaded.IsSuccess, reloaded.IsFailure ? reloaded.Error.Message : null);
+
+            var afterReload = await client.GetProxyGroupSnapshotsAsync(deadline.Token);
+            var reloadedWork = Assert.Single(afterReload.Value, static g => g.Name == "Work");
+            Assert.Equal(["Tokyo 01", "Singapore 01", "Osaka 01"], reloadedWork.Members);
+
+            var deviceAfterReload = await client.GetTunnelDeviceAsync(deadline.Token);
+            Assert.True(deviceAfterReload.IsSuccess);
+            Assert.Null(deviceAfterReload.Value);
+
+            var listenerAfterReload = MacNetworkAdapter.VerifyEngineProxyListenersCore(pid.Value, proxyPort, proxyPort);
+            Assert.True(listenerAfterReload.IsSuccess, listenerAfterReload.IsFailure ? listenerAfterReload.Error.Message : null);
+
+            // 6. GET /proxies/{exit}/delay refuses targeting a proxy group after consulting real GET /proxies
+            var groupDelay = await client.TestSingleExitDelayAsync("Work", Probe, TimeSpan.FromSeconds(1), deadline.Token);
+            Assert.IsType<InvalidValueError>(groupDelay.Error);
+        }
+        finally
+        {
+            if (pid is { } runningPid)
+            {
+                launcher.SendSigTerm(runningPid);
+                var finished = await Task.WhenAny(exited.Task, Task.Delay(TimeSpan.FromSeconds(3)));
+                if (finished != exited.Task)
+                {
+                    launcher.SendSigKill(runningPid);
+                    await Task.WhenAny(exited.Task, Task.Delay(TimeSpan.FromSeconds(2)));
+                }
+            }
+
+            if (Directory.Exists(runtimeDir))
+            {
+                Directory.Delete(runtimeDir, recursive: true);
+            }
+        }
+    }
+
+    private async Task<EngineExecutable> CopyHomebrewEngineAsync()
+    {
+        var path = FilePath("engine-" + Guid.NewGuid().ToString("N")[..8]);
+        using var source = File.OpenRead(HomebrewEngine);
+        var digest = Convert.ToHexStringLower(await SHA256.HashDataAsync(source));
+        source.Position = 0;
+        await using (var copy = new FileStream(path, new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+        }))
+        {
+            await source.CopyToAsync(copy);
+        }
+
+        return new EngineExecutable(path, digest, source.Length);
+    }
+
+    private static int ReserveUnusedLoopbackPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    private static NetworkConfiguration BuildCanonicalConfig(
+        TimeProvider clock,
+        TrafficMode trafficMode,
+        GuardMode guardMode,
+        int proxyPort,
+        bool dnsEnabled,
+        string[] exitNames,
+        bool includeRuleProvider = false)
+    {
+        var traffic = TrafficSettings.Create(
+            trafficMode,
+            guardMode,
+            GuardFaultPolicy.HoldUntilUnseal,
+            TimeSpan.FromSeconds(30),
+            blockIpv6WhenEngineIpv6Disabled: false).Value;
+        var basic = BasicEngineSettings.Create(
+            ProxyPort.Create(proxyPort).Value,
+            httpPort: null,
+            socksPort: null,
+            allowLan: false,
+            BindHost.Loopback,
+            interfaceName: null,
+            RoutingMode.Rule,
+            ipv6: false,
+            EngineLogLevel.Warning,
+            unifiedDelay: true,
+            tcpConcurrent: true,
+            keepAliveIntervalSeconds: 30,
+            geodataMode: false).Value;
+        var tunnel = TunnelSettings.Create(
+            enable: trafficMode == TrafficMode.Tun,
+            TunnelStack.System,
+            autoRoute: trafficMode == TrafficMode.Tun && guardMode == GuardMode.Off,
+            autoRedirect: false,
+            autoDetectInterface: true,
+            strictRoute: false,
+            mtu: 9000,
+            dnsHijack: GuardRoutePolicy.DefaultDnsHijackEndpoints,
+            routeAddresses: [],
+            routeExcludeAddresses: [],
+            endpointIndependentNat: true).Value;
+        var dns = dnsEnabled
+            ? DnsSettings.CreateDefault()
+            : DnsSettings.Create(
+                enable: false,
+                listen: LoopbackListenEndpoint.Default,
+                ipv6: false,
+                resolutionMode: DnsResolutionMode.SyntheticIp,
+                syntheticIpPool: GuardRoutePolicy.DefaultSyntheticIpPool,
+                syntheticIpBypassPatterns: GuardRoutePolicy.DefaultSyntheticIpBypassPatterns,
+                defaultNameservers: GuardRoutePolicy.DefaultBootstrapNameservers,
+                proxyServerNameservers: [],
+                nameservers: GuardRoutePolicy.DefaultNameservers,
+                fallback: [],
+                fallbackFilter: DnsFallbackFilterSettings.CreateDefault()).Value;
+
+        var exits = exitNames
+            .Select((name, index) => ExitSpec.Create(
+                EntityId.NewGuidV7(clock),
+                ProxyName.Create(name).Value,
+                ExitProtocol.Socks5,
+                HostEndpoint.Create($"198.51.100.{10 + index}").Value,
+                ListenPort.Create(1080).Value,
+                udp: false,
+                excludeFromAutoProbe: true,
+                Socks5ExitOptions.Create(tls: false, udp: false).Value).Value)
+            .ToArray();
+        var group = ProxyGroupSpec.Create(
+            EntityId.NewGuidV7(clock),
+            GroupName.Create("Work").Value,
+            ProxyGroupKind.Select,
+            exits.Select(static e => e.Name).ToArray(),
+            []).Value;
+        RuleProviderSpec[] ruleProviders = !includeRuleProvider
+            ? []
+            : [RuleProviderSpec.Create(
+                EntityId.NewGuidV7(clock),
+                ProviderName.Create("sample").Value,
+                ProviderSourceKind.LocalFile,
+                RuleSetBehavior.Classical,
+                RuleSetFormat.Structured,
+                localFilePath: SafeRelativeFilePath.Create("sample.yaml").Value,
+                refreshIntervalSeconds: 3600).Value];
+        var rules = !includeRuleProvider
+            ? new RoutingRule[]
+            {
+                LeafRoutingRule.CreateMatch(group.Name.ToProxyName()).Value,
+            }
+            : new RoutingRule[]
+            {
+                LeafRoutingRule.Create(RuleKind.RuleSet, "sample", group.Name.ToProxyName()).Value,
+                LeafRoutingRule.CreateMatch(group.Name.ToProxyName()).Value,
+            };
+
+        return NetworkConfiguration.Create(
+            traffic,
+            basic,
+            EngineProfileSettings.CreateDefault(),
+            tunnel,
+            dns,
+            SnifferSettings.CreateDefault(),
+            exits,
+            proxyProviders: [],
+            ruleProviders,
+            proxyGroups: [group],
+            rules,
+            clock).Value;
     }
 
     // The validator arms its deadline after staging and immediately before Process.Start.

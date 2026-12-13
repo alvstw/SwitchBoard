@@ -25,7 +25,10 @@ public interface IEngineConfigCompiler
 /// </summary>
 public interface IEngineConfigVerifier
 {
-    UnitResult Verify(string compiledPayload, string? expectedProviderRootPath = null);
+    UnitResult Verify(
+        string compiledPayload,
+        string? expectedProviderRootPath = null,
+        GuardMode? expectedGuardMode = null);
 }
 
 /// <summary>
@@ -131,6 +134,16 @@ public sealed record StagedCandidateResult(
     long? ExpectedActiveRevisionNumber);
 
 /// <summary>
+/// Owner-scoped lookup key for loading a stored secret version.
+/// </summary>
+// SECURITY INVARIANT: INV-SECRETS-ISOLATED
+// Every secret lookup names the exact owner kind and owner ID alongside the secret version ID.
+public sealed record SecretOwnerLookup(
+    SecretReference SecretId,
+    SecretOwnerKind OwnerKind,
+    Guid OwnerId);
+
+/// <summary>
 /// Full durable staged-apply, immutable secret-version, revision-history, and crash-reconciliation store.
 /// </summary>
 public interface INetworkConfigStore : INetworkConfigurationRepository
@@ -146,7 +159,7 @@ public interface INetworkConfigStore : INetworkConfigurationRepository
         CancellationToken cancellationToken = default);
 
     ValueTask<Result<IReadOnlyDictionary<SecretReference, string>>> LoadSecretsForReferencesAsync(
-        IReadOnlyCollection<SecretReference> secretReferences,
+        IReadOnlyCollection<SecretOwnerLookup> secretReferences,
         CancellationToken cancellationToken = default);
 
     ValueTask<Result<StagedCandidateResult>> StageCandidateAsync(

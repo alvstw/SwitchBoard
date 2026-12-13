@@ -139,12 +139,21 @@ public interface IRootSupervisorGateway : IEngineControllerGateway, INetworkGuar
 
     ValueTask<UnitResult> RestartEngineAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Pre-checks whether a typed canonical revision submission fits within the supervisor IPC frame bound
+    /// before staging a durable local operation.
+    /// </summary>
+    UnitResult ValidateRevisionTransportSize(
+        string canonicalSnapshotJson,
+        IReadOnlyDictionary<Guid, string>? resolvedSecrets) =>
+        UnitResult.Success();
+
     ValueTask<Result<SupervisorStatusSnapshot>> SubmitRevisionAsync(
         long revision,
         long expectedActiveRevision,
         string contentDigestHex,
-        string compiledPayload,
-        bool requiresRestart,
+        string canonicalSnapshotJson,
+        IReadOnlyDictionary<Guid, string>? resolvedSecrets,
         CancellationToken cancellationToken = default);
 
     ValueTask<Result<SupervisorStatusSnapshot>> RollbackRevisionAsync(

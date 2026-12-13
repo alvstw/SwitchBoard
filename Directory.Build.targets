@@ -5,8 +5,8 @@
     SB2002: Zero third-party NuGet packages across every source project under src/.
     SB2003: Strict DDD layer isolation (Faces never reference private; Domain references Kernel + own Contracts only; Internal references Kernel + Platform.Contracts + own Contracts/Domain only).
     SB2004: Owner isolation, PrivateAssets="compile" on private refs, and no cross-folder Compile borrowing.
-    SB2005: Root TCB least-privilege (Root/Root.MacOS/Mihomo.Control never reference Installer/Persistence/Http/Mihomo.Compiler/Machine/Platform/Composition/Daemon/Cli).
-    SB2006: Unprivileged compile-time isolation (Daemon/Composition/Application/Mihomo.Compiler/Network.MacOS never reference Mihomo.Control/Root.MacOS/Root/Installer/Cli).
+    SB2005: Root TCB least-privilege (Root/Root.MacOS/Mihomo.Control never reference Installer/Persistence/Http/Mihomo.Importer/Machine/Platform/Composition/Daemon/Cli).
+    SB2006: Unprivileged compile-time isolation (Daemon/Composition/Application/Mihomo.Importer/Network.MacOS never reference Mihomo.Control/Root.MacOS/Root/Installer/Cli).
     SB2007: Thin CLI (Kernel/Transport/Release/*.Contracts only) and network-free Machine (Machine.* never references Network.*).
     SB2008: Independent Installer isolation (SwitchBoard.Installer: 0 NuGet, refs Kernel/Transport/Release/Network.Contracts/Network.Internal/Network.Mihomo ONLY; nothing under src/ may reference SwitchBoard.Installer).
   -->
@@ -28,7 +28,7 @@
       <_NextOwnIsComposition>false</_NextOwnIsComposition>
       <_NextOwnIsComposition Condition="'$(_NextOwnGroup)' == 'composition' and '$(MSBuildProjectName)' == 'SwitchBoard.Composition'">true</_NextOwnIsComposition>
       <_NextOwnIsRootTcb>$([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectName)', '^SwitchBoard\.(Root|Root\.MacOS|Network\.Mihomo\.Control)$'))</_NextOwnIsRootTcb>
-      <_NextOwnIsUnpriv>$([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectName)', '^SwitchBoard\.(Daemon|Composition|Network\.Mihomo\.Compiler|Network\.MacOS)|\.Application$|\.Persistence$|\.Http$'))</_NextOwnIsUnpriv>
+      <_NextOwnIsUnpriv>$([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectName)', '^SwitchBoard\.(Daemon|Composition|Network\.Mihomo\.Importer|Network\.MacOS)|\.Application$|\.Persistence$|\.Http$'))</_NextOwnIsUnpriv>
     </PropertyGroup>
     <ItemGroup Condition="('$(_NextIsTracked)' == 'True' or '$(_NextIsTest)' == 'True') and '@(ProjectReference)' != ''">
       <_NextRef Include="@(ProjectReference->'%(FullPath)')">
@@ -40,7 +40,7 @@
         <Owner>$([System.Text.RegularExpressions.Regex]::Replace('%(Place)', '(?i)^(?:src/(platform)/.*|src/(modules/[^/]+)/.*|.*)$', '$1$2'))</Owner>
         <Face>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Name)', '^SwitchBoard\.(Kernel|Transport|Release)$|\.(Contracts|Abstractions)$'))</Face>
         <IsTest>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Place)', '(?i)^tests/'))</IsTest>
-        <IsRootForbidden>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Name)', '\.(Persistence|Http|Application)$|^SwitchBoard\.(Installer|Network\.Mihomo\.Compiler|Network\.MacOS|Machine\.|Platform\.|Composition|Daemon|Cli)'))</IsRootForbidden>
+        <IsRootForbidden>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Name)', '\.(Persistence|Http|Application)$|^SwitchBoard\.(Installer|Network\.Mihomo\.Importer|Network\.MacOS|Machine\.|Platform\.|Composition|Daemon|Cli)'))</IsRootForbidden>
         <IsPrivOnly>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Name)', '^SwitchBoard\.(Network\.Mihomo\.Control|Root\.MacOS|Root|Installer|Cli)$'))</IsPrivOnly>
         <IsNetwork>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Name)', '^SwitchBoard\.Network\.'))</IsNetwork>
         <IsCliAllowed>$([System.Text.RegularExpressions.Regex]::IsMatch('%(Name)', '^SwitchBoard\.(Kernel|Transport|Release)$|\.Contracts$'))</IsCliAllowed>
@@ -114,8 +114,8 @@
     <Error
       ContinueOnError="ErrorAndContinue"
       Code="SB2005"
-      Condition="'$(_NextIsTracked)' == 'True' and '$(MSBuildProjectName)' == 'SwitchBoard.Network.Mihomo' and ('%(_NextEdge.Name)' == 'SwitchBoard.Network.Mihomo.Compiler' or '%(_NextEdge.Name)' == 'SwitchBoard.Network.Mihomo.Control')"
-      Text="SwitchBoard.Network.Mihomo (verifier and pin catalog) must stay decoupled from %(_NextEdge.Name)." />
+      Condition="'$(_NextIsTracked)' == 'True' and '$(MSBuildProjectName)' == 'SwitchBoard.Network.Mihomo' and ('%(_NextEdge.Name)' == 'SwitchBoard.Network.Mihomo.Importer' or '%(_NextEdge.Name)' == 'SwitchBoard.Network.Mihomo.Control')"
+      Text="SwitchBoard.Network.Mihomo (unified compiler, whitelist, verifier, and pin catalog) must stay decoupled from %(_NextEdge.Name)." />
     <Error
       ContinueOnError="ErrorAndContinue"
       Code="SB2005"

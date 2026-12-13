@@ -3,6 +3,14 @@
     <RootNamespace>SwitchBoard.Network.Internal</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="SwitchBoard.Network.Application" />
+    <InternalsVisibleTo Include="SwitchBoard.Network.Persistence" />
+    <InternalsVisibleTo Include="SwitchBoard.Root" />
+    <InternalsVisibleTo Include="SwitchBoard.Daemon.Tests" />
+    <InternalsVisibleTo Include="SwitchBoard.Persistence.Tests" />
+    <InternalsVisibleTo Include="SwitchBoard.Root.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\..\foundation\SwitchBoard.Kernel\SwitchBoard.Kernel.csproj" />
     <ProjectReference Include="..\..\..\platform\SwitchBoard.Platform.Contracts\SwitchBoard.Platform.Contracts.csproj" />
     <ProjectReference Include="..\SwitchBoard.Network.Contracts\SwitchBoard.Network.Contracts.csproj" />

@@ -2,6 +2,7 @@ using System.Text;
 using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
+using SwitchBoard.Network.Internal.Configuration;
 
 namespace SwitchBoard.Network.Application.Configuration;
 

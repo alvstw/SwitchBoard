@@ -17,7 +17,7 @@ public sealed record RootStatusResponse(EnginePhase EnginePhase, ConfigRevisionP
 }
 
 public sealed record ConfigSubmitRevisionRequest(long Revision, long ExpectedActiveRevision, string ContentDigest,
-    string CompiledYaml, bool RequiresRestart = false)
+    string CanonicalSnapshotJson, IReadOnlyDictionary<Guid, string>? ResolvedSecrets = null)
 {
     // SECURITY INVARIANT: INV-SECRETS-ISOLATED
     public override string ToString() => $"ConfigSubmitRevisionRequest({Revision})";

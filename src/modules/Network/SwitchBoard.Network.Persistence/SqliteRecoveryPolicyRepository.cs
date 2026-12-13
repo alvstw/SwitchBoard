@@ -2,6 +2,7 @@ using System.Text.Json;
 using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Connectivity;
 using SwitchBoard.Network.Domain.Connectivity;
+using SwitchBoard.Network.Internal.Configuration;
 using SwitchBoard.Network.Internal.Connectivity;
 using SwitchBoard.Platform.Abstractions;
 
@@ -27,7 +28,7 @@ public sealed class SqliteRecoveryPolicyRepository(IStorageLocation location) : 
         }
         var policy = RecoveryPolicy.Rehydrate(StoredValue.Require(RecoveryPolicyId.Create(row.Id(0))),
             (RecoveryMode)row.Int(1), row.Bool(2), row.Utc(4));
-        var timestamps = JsonSerializer.Deserialize(row.Text(3), NetworkJson.Default.StringArray)
+        var timestamps = JsonSerializer.Deserialize(row.Text(3), CanonicalConfigJsonContext.Default.StringArray)
             ?? throw new InvalidDataException();
         return new(policy, timestamps.Select(StoredValue.ParseUtc).ToArray());
     }
@@ -50,7 +51,7 @@ public sealed class SqliteRecoveryPolicyRepository(IStorageLocation location) : 
         {
             throw new InvalidDataException();
         }
-        var timestamps = JsonSerializer.Serialize(actions.Select(StoredValue.Utc).ToArray(), NetworkJson.Default.StringArray);
+        var timestamps = JsonSerializer.Serialize(actions.Select(StoredValue.Utc).ToArray(), CanonicalConfigJsonContext.Default.StringArray);
         db.Execute("""
             INSERT INTO network_recovery_state
                 (id, policy_id, recovery_mode, circuit_tripped, action_timestamps_utc_json, updated_at_utc)

@@ -16,6 +16,7 @@ using SwitchBoard.Network.Application.Configuration;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Domain.Connectivity;
+using SwitchBoard.Network.Internal.Configuration;
 using SwitchBoard.Network.Internal.Connectivity;
 using SwitchBoard.Platform.Abstractions;
 using SwitchBoard.Platform.Contracts.Access;
@@ -49,6 +50,7 @@ internal sealed class DaemonSandbox : IAsyncDisposable
     private SwitchBoardDaemonHost Host { get; set; } = null!;
     private HttpClient Client { get; set; } = null!;
     public SwitchBoardRuntime Runtime => Host.Runtime;
+    public string ControlSocketPath => Host.ControlSocketPath;
     public string StorePath => Path.Combine(_layout.BaseDir, "data/switchboard-3.db");
     public AuditTipAnchor? ReadTip() => new AuditTipAnchorStore(_layout, new(_layout.RootPrefix)).Read();
 

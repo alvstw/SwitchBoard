@@ -23,7 +23,7 @@
     <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Application\SwitchBoard.Network.Application.csproj" />
     <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Persistence\SwitchBoard.Network.Persistence.csproj" />
     <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Mihomo\SwitchBoard.Network.Mihomo.csproj" />
-    <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Mihomo.Compiler\SwitchBoard.Network.Mihomo.Compiler.csproj" />
+    <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Mihomo.Importer\SwitchBoard.Network.Mihomo.Importer.csproj" />
     <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Mihomo.Control\SwitchBoard.Network.Mihomo.Control.csproj" />
     <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.MacOS\SwitchBoard.Network.MacOS.csproj" />
     <ProjectReference Include="..\..\src\modules\Network\SwitchBoard.Network.Http\SwitchBoard.Network.Http.csproj" />

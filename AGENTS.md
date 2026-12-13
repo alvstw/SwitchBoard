@@ -262,6 +262,7 @@ Read a guide when the work reaches it, and not before.
 | A program that runs as root, the installer, `release/`, anything done to a machine | `guides/rootful.md` |
 | Anything made, kept, grown, or removed on an installed Mac or in the store | `guides/resources.md` |
 | The network monitor: a probe, a signal, the diagnosis, the recovery mode | `guides/network-monitor.md` |
+| Engine configuration projection, whitelist, forbidden parameters, or engine upgrades | `guides/engine-projection.md` |
 | The dashboard, or a document a user reads: a page, navigation, a name or a word on screen | `guides/frontend.md` |
 | Anything a person reads or operates: a page, a command's output, an error, a document | `guides/user.md` |
 | Choosing a library or a tool, publishing a program, output on a terminal | `guides/stack.md` |

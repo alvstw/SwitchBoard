@@ -4,7 +4,6 @@ using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Mihomo;
-using SwitchBoard.Network.Mihomo.Compiler;
 
 namespace SwitchBoard.Network.Tests;
 
@@ -42,13 +41,319 @@ public sealed class MihomoCompilerAndVerifierTests
     [Fact]
     public void VerifyYaml_RejectsEveryDeclaredForbiddenKey()
     {
-        Assert.Equal(13, MihomoConfigVerifier.ForbiddenKeys.Count);
+        Assert.True(MihomoConfigVerifier.ForbiddenKeys.Count >= 40);
         foreach (var forbiddenKey in MihomoConfigVerifier.ForbiddenKeys)
         {
             var yaml = $"mixed-port: 7890\ngeo-auto-update: false\n{forbiddenKey}: \"blocked\"\n";
             var result = MihomoConfigVerifier.VerifyYaml(yaml);
             Assert.True(result.IsFailure, $"Expected forbidden key '{forbiddenKey}' to be rejected.");
             Assert.IsType<SecurityViolationError>(result.Error);
+        }
+
+        foreach (var forbiddenTopLevel in MihomoProjectionWhitelist.ForbiddenTopLevelKeys)
+        {
+            var yaml = $"mixed-port: 7890\ngeo-auto-update: false\n{forbiddenTopLevel}:\n  certificate: \"/etc/passwd\"\n";
+            var result = MihomoConfigVerifier.VerifyYaml(yaml);
+            Assert.True(result.IsFailure, $"Expected top-level forbidden key '{forbiddenTopLevel}' to be rejected.");
+            Assert.IsType<SecurityViolationError>(result.Error);
+        }
+    }
+
+    [Theory]
+    [InlineData("tun:\n  enable: true\n  auto-route: false")]
+    [InlineData("tun:\n  enable: true\n  auto-route: false\n  dns-mode: normal")]
+    [InlineData("tun:\n  enable: true\n  auto-route: true\n  dns-mode: disabled")]
+    [InlineData("tun:\n  enable: true\n  auto-route: true\n  dns-mode: disabled\n  route-address:\n    - \"0.0.0.0/0\"")]
+    [InlineData("tun:\n  enable: true\n  auto-route: true\n  dns-mode: disabled\n  route-address:\n    - \"0.0.0.0/8\"")]
+    [InlineData("tun:\n  enable: true\n  auto-route: true\n  dns-mode: disabled\n  route-address:\n    - \"::/0\"")]
+    [InlineData("tun:\n  enable: true\n  auto-route: false\n  dns-mode: disabled\n  route-address:\n    - \"1.0.0.0/9\"")]
+    [InlineData("tun:\n  enable: false\n  auto-route: true\n  dns-mode: disabled\n  route-address:\n    - \"1.0.0.0/9\"")]
+    [InlineData("tun:\n  enable: true\n  auto-route: false\n  auto-redirect: false\n  dns-mode: disabled")]
+    [InlineData("tun:\n  enable: true\n  auto-route: false\n  sendmsgx: true\n  dns-mode: disabled")]
+    [InlineData("allow-lan: false\nbind-address: \"*\"")]
+    [InlineData("bind-address: \"0.0.0.0\"")]
+    [InlineData("Mixed-Port: 7891")]
+    [InlineData("proxies:\n  - name: \"p\"\n    type: trojan\n    server: \"203.0.113.1\"\n    port: 443\n    private-key: \"/etc/passwd\"")]
+    [InlineData("proxies:\n  - name: \"p\"\n    type: vmess\n    server: \"203.0.113.1\"\n    port: 443\n    private-key: \"/etc/passwd\"")]
+    [InlineData("proxies:\n  - name: \"p\"\n    type: vless\n    server: \"203.0.113.1\"\n    port: 443\n    private-key: \"/etc/passwd\"")]
+    [InlineData("proxies:\n  - name: \"p\"\n    type: tuic\n    server: \"203.0.113.1\"\n    port: 443\n    private-key: \"/etc/passwd\"")]
+    [InlineData("proxies:\n  - name: \"p\"\n    type: socks5\n    server: \"203.0.113.1\"\n    port: 1080\n    private-key: \"/etc/passwd\"")]
+    [InlineData("proxies:\n  - name: \"p\"\n    type: http\n    server: \"203.0.113.1\"\n    port: 8443\n    private-key: \"/etc/passwd\"")]
+    [InlineData("proxies:\n  - name: \"p\"\n    type: trojan\n    server: \"203.0.113.1\"\n    port: 443\n    certificate: \"/etc/passwd\"")]
+    [InlineData("proxies:\n  - name: \"p\"\n    type: ssh\n    server: \"203.0.113.1\"\n    port: 22")]
+    [InlineData("external-controller-routing-mark: 1")]
+    [InlineData("ntp:\n  enable: true")]
+    public void VerifyYaml_RejectsHostileSemanticAndProtocolBypasses(string snippet)
+    {
+        var yaml = $"mixed-port: 7890\ngeo-auto-update: false\n{snippet}\n";
+        var result = MihomoConfigVerifier.VerifyYaml(yaml);
+        Assert.True(result.IsFailure, $"Expected semantic bypass to be rejected:\n{snippet}");
+        Assert.IsType<SecurityViolationError>(result.Error);
+    }
+
+    [Fact]
+    public void VerifyYaml_EnforcesGuardTunnelModePolicyOnFarSide()
+    {
+        var policy = new MihomoVerificationPolicy(ExpectedGuardMode: GuardMode.GuardTunnel);
+
+        var autoRouteEnabled = """
+            mixed-port: 7890
+            allow-lan: false
+            bind-address: "127.0.0.1"
+            geo-auto-update: false
+            tun:
+              enable: true
+              stack: gvisor
+              auto-route: true
+              dns-mode: disabled
+              route-address:
+                - "1.0.0.0/9"
+            """;
+        Assert.IsType<SecurityViolationError>(MihomoConfigVerifier.VerifyYaml(autoRouteEnabled, policy).Error);
+
+        var missingTun = """
+            mixed-port: 7890
+            allow-lan: false
+            bind-address: "127.0.0.1"
+            geo-auto-update: false
+            """;
+        Assert.IsType<SecurityViolationError>(MihomoConfigVerifier.VerifyYaml(missingTun, policy).Error);
+
+        var disabledTun = """
+            mixed-port: 7890
+            allow-lan: false
+            bind-address: "127.0.0.1"
+            geo-auto-update: false
+            tun:
+              enable: false
+              auto-route: false
+              dns-mode: disabled
+            """;
+        Assert.IsType<SecurityViolationError>(MihomoConfigVerifier.VerifyYaml(disabledTun, policy).Error);
+
+        var validGuardTunnel = """
+            mixed-port: 7890
+            allow-lan: false
+            bind-address: "127.0.0.1"
+            geo-auto-update: false
+            tun:
+              enable: true
+              stack: gvisor
+              auto-route: false
+              dns-mode: disabled
+            """;
+        Assert.True(MihomoConfigVerifier.VerifyYaml(validGuardTunnel, policy).IsSuccess);
+    }
+
+    [Fact]
+    public void Whitelist_ForbiddenKeysAreDisjointFromAllowedSchemasAndPerProtocolKeysMatchUnion()
+    {
+        var allAllowedKeys = MihomoProjectionWhitelist.StaticSchemas.Values
+            .SelectMany(static schema => schema.Keys)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var forbidden in MihomoProjectionWhitelist.ForbiddenKeys)
+        {
+            Assert.DoesNotContain(forbidden, allAllowedKeys);
+        }
+
+        var protocolUnion = MihomoProjectionWhitelist.ProxyAllowedKeysByType.Values
+            .SelectMany(static keys => keys)
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(
+            MihomoProjectionWhitelist.ProxyItemSchema.Keys.Order(StringComparer.Ordinal),
+            protocolUnion.Order(StringComparer.Ordinal));
+
+        // private-key is allowed exclusively on wireguard.
+        foreach (var (protocol, allowedKeys) in MihomoProjectionWhitelist.ProxyAllowedKeysByType)
+        {
+            IReadOnlySet<string> keySet = allowedKeys;
+            if (protocol == "wireguard")
+            {
+                Assert.Contains("private-key", keySet);
+            }
+            else
+            {
+                Assert.DoesNotContain("private-key", keySet);
+            }
+        }
+    }
+
+    [Fact]
+    public void Whitelist_HasStrictOneToOneParityWithCompilerProjection()
+    {
+        var clock = new FixedTimeProvider(BaseUtc);
+        var compiler = new MihomoConfigCompiler();
+        var secretRef = SecretReference.New(clock);
+        var secrets = new Dictionary<SecretReference, string> { [secretRef] = "synthetic-parity-secret" };
+
+        var basic = BasicEngineSettings.Create(
+            ProxyPort.Create(7890).Value,
+            ListenPort.Create(7891).Value,
+            ListenPort.Create(7892).Value,
+            allowLan: false,
+            BindHost.Loopback,
+            NetworkInterfaceName.Create("en0").Value,
+            RoutingMode.Rule,
+            ipv6: true,
+            EngineLogLevel.Info,
+            unifiedDelay: true,
+            tcpConcurrent: true,
+            keepAliveIntervalSeconds: 30,
+            geodataMode: false).Value;
+
+        var trafficOff = TrafficSettings.Create(
+            TrafficMode.Tun,
+            GuardMode.Off,
+            GuardFaultPolicy.HoldUntilUnseal,
+            TimeSpan.FromSeconds(30),
+            blockIpv6WhenEngineIpv6Disabled: true).Value;
+
+        var dns = DnsSettings.Create(
+            enable: true,
+            LoopbackListenEndpoint.Default,
+            ipv6: true,
+            DnsResolutionMode.SyntheticIp,
+            GuardRoutePolicy.DefaultSyntheticIpPool,
+            fallbackFilter: DnsFallbackFilterSettings.Create(
+                geoIp: true,
+                geoIpCode: "CN",
+                geoSite: ["cn"],
+                ipCidr: [NetworkCidr.Create("198.51.100.0/24").Value],
+                domain: ["example.com"]).Value).Value;
+
+        var sniffer = SnifferSettings.Create(
+            enable: true,
+            forceDnsMapping: true,
+            parsePureIp: true,
+            overrideDestination: true,
+            protocols: new Dictionary<SniffProtocol, ProtocolSniffRule>
+            {
+                [SniffProtocol.Http] = ProtocolSniffRule.Create(["80"], overrideDestination: true).Value,
+                [SniffProtocol.Tls] = ProtocolSniffRule.Create(["443"], overrideDestination: false).Value,
+                [SniffProtocol.Quic] = ProtocolSniffRule.Create(["443"], overrideDestination: true).Value,
+            },
+            skipDomains: ["skip.example.com"],
+            forceDomains: ["force.example.com"]).Value;
+
+        ExitSpec[] exits =
+        [
+            BuildExit(clock, "SS", ExitProtocol.Shadowsocks, "203.0.113.1", 8388,
+                ShadowsocksExitOptions.Create("aes-256-gcm", udp: true, plugin: "obfs", pluginMode: "tls", pluginHost: "cdn.example.com").Value, secretRef),
+            BuildExit(clock, "Trojan-WS", ExitProtocol.Trojan, "203.0.113.2", 443,
+                TrojanExitOptions.Create(sni: "trojan.example.com", alpn: ["h2"], network: "ws", wsPath: "/ws", wsHost: "trojan.example.com").Value, secretRef),
+            BuildExit(clock, "Trojan-GRPC", ExitProtocol.Trojan, "203.0.113.12", 443,
+                TrojanExitOptions.Create(sni: "trojan-g.example.com", alpn: ["h2"], network: "grpc", grpcServiceName: "svc").Value, secretRef),
+            BuildExit(clock, "VMess-WS", ExitProtocol.VMess, "203.0.113.3", 443,
+                VMessExitOptions.Create(cipher: "auto", alterId: 0, tls: true, serverName: "vmess.example.com", network: "ws", wsPath: "/v", wsHost: "vmess.example.com").Value, secretRef),
+            BuildExit(clock, "VMess-GRPC", ExitProtocol.VMess, "203.0.113.13", 443,
+                VMessExitOptions.Create(cipher: "auto", alterId: 0, tls: true, serverName: "vmess-g.example.com", network: "grpc", grpcServiceName: "grpc-svc").Value, secretRef),
+            BuildExit(clock, "VLess-WS", ExitProtocol.VLess, "203.0.113.4", 443,
+                VLessExitOptions.Create(flow: "xtls-rprx-vision", serverName: "vless.example.com", network: "ws", wsPath: "/vl", wsHost: "vless.example.com", clientFingerprint: "chrome", realityPublicKey: "pubKey123", realityShortId: "deadbeef").Value, secretRef),
+            BuildExit(clock, "VLess-GRPC", ExitProtocol.VLess, "203.0.113.14", 443,
+                VLessExitOptions.Create(flow: "xtls-rprx-vision", serverName: "vless-g.example.com", network: "grpc", grpcServiceName: "vl-svc", clientFingerprint: "chrome", realityPublicKey: "pubKey123", realityShortId: "deadbeef").Value, secretRef),
+            BuildExit(clock, "Hy2", ExitProtocol.Hysteria2, "203.0.113.5", 443,
+                Hysteria2ExitOptions.Create(sni: "hy2.example.com", alpn: ["h3"], obfs: "salamander", up: "50 Mbps", down: "100 Mbps").Value, secretRef),
+            BuildExit(clock, "WG", ExitProtocol.WireGuard, "203.0.113.6", 51820,
+                WireGuardExitOptions.Create(ip: "10.0.0.2", publicKey: "wgPubKey==", ipv6: "fd00::2", mtu: 1420, reserved: [1, 2, 3], udp: true).Value, secretRef),
+            BuildExit(clock, "Socks5", ExitProtocol.Socks5, "203.0.113.7", 1080,
+                Socks5ExitOptions.Create(username: "alice", tls: true).Value, secretRef),
+            BuildExit(clock, "Http", ExitProtocol.Http, "203.0.113.8", 8443,
+                HttpExitOptions.Create(username: "bob", tls: true, sni: "http.example.com").Value, secretRef),
+            BuildExit(clock, "Tuic", ExitProtocol.Tuic, "203.0.113.9", 443,
+                TuicExitOptions.Create(sni: "tuic.example.com", alpn: ["h3"], congestionController: "bbr", udpRelayMode: "native", reduceRtt: true).Value, secretRef),
+        ];
+
+        var proxyProvider = ProxyProviderSpec.Create(
+            EntityId.NewGuidV7(clock),
+            ProviderName.Create("Sub").Value,
+            ProviderSourceKind.Remote,
+            remoteUrlSecretRef: secretRef,
+            healthCheckUrl: GuardRoutePolicy.DefaultHealthCheckUrl,
+            healthCheckIntervalSeconds: 300).Value;
+        var ruleProvider = RuleProviderSpec.Create(
+            EntityId.NewGuidV7(clock),
+            ProviderName.Create("Rules").Value,
+            ProviderSourceKind.LocalFile,
+            RuleSetBehavior.Domain,
+            RuleSetFormat.Structured,
+            localFilePath: SafeRelativeFilePath.Create("rules/local.yaml").Value).Value;
+        var lbGroup = ProxyGroupSpec.Create(
+            EntityId.NewGuidV7(clock),
+            GroupName.Create("LB").Value,
+            ProxyGroupKind.LoadBalance,
+            proxies: [exits[0].Name, ProxyName.Direct],
+            useProviders: [proxyProvider.Name],
+            healthCheckUrl: GuardRoutePolicy.DefaultHealthCheckUrl,
+            healthCheckIntervalSeconds: 300,
+            healthCheckTimeoutMs: 5000,
+            lazy: true,
+            loadBalanceStrategy: "round-robin").Value;
+        RoutingRule[] rules =
+        [
+            LeafRoutingRule.Create(RuleKind.RuleSet, ruleProvider.Name.Value, lbGroup.Name.ToProxyName()).Value,
+            LeafRoutingRule.CreateMatch(ProxyName.Direct).Value,
+        ];
+
+        var config = CreateConfig(
+            clock,
+            traffic: trafficOff,
+            basic: basic,
+            dns: dns,
+            sniffer: sniffer,
+            exits: exits,
+            proxyProviders: [proxyProvider],
+            proxyGroups: [lbGroup],
+            ruleProviders: [ruleProvider],
+            rules: rules);
+
+        var compiled = compiler.Compile(config, secrets);
+        Assert.True(compiled.IsSuccess);
+        Assert.DoesNotContain("auto-redirect:", compiled.Value.Payload, StringComparison.Ordinal);
+
+        var observedBySchema = CollectEmittedSchemaKeys(compiled.Value.Payload, out var observedByProxyType);
+
+        foreach (var (schemaId, schema) in MihomoProjectionWhitelist.StaticSchemas)
+        {
+            Assert.True(observedBySchema.TryGetValue(schemaId, out var observedKeys), $"Schema '{schemaId}' was never emitted.");
+            Assert.Equal(
+                schema.Keys.Order(StringComparer.Ordinal),
+                observedKeys.Order(StringComparer.Ordinal));
+        }
+
+        foreach (var (proxyType, allowedKeys) in MihomoProjectionWhitelist.ProxyAllowedKeysByType)
+        {
+            Assert.True(observedByProxyType.TryGetValue(proxyType, out var observedKeys), $"Proxy type '{proxyType}' was never emitted.");
+            Assert.Equal(
+                allowedKeys.Order(StringComparer.Ordinal),
+                observedKeys.Order(StringComparer.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void PublishedEngineProjectionGuide_TracksEveryWhitelistedAndForbiddenParameter()
+    {
+        var guidePath = Path.Combine(FindRepositoryRoot(), "guides", "engine-projection.md");
+        Assert.True(File.Exists(guidePath), $"Expected published projection guide at '{guidePath}'.");
+        var content = File.ReadAllText(guidePath);
+        Assert.DoesNotContain("AGENTS.md", content, StringComparison.OrdinalIgnoreCase);
+
+        foreach (var forbidden in MihomoProjectionWhitelist.ForbiddenKeys)
+        {
+            Assert.Contains($"`{forbidden}`", content, StringComparison.Ordinal);
+        }
+
+        foreach (var forbiddenTop in MihomoProjectionWhitelist.ForbiddenTopLevelKeys)
+        {
+            Assert.Contains($"`{forbiddenTop}`", content, StringComparison.Ordinal);
+        }
+
+        foreach (var schema in MihomoProjectionWhitelist.StaticSchemas.Values)
+        {
+            foreach (var key in schema.Keys)
+            {
+                Assert.Contains($"`{key}`", content, StringComparison.Ordinal);
+            }
         }
     }
 
@@ -139,6 +444,53 @@ public sealed class MihomoCompilerAndVerifierTests
         Assert.IsType<SecurityViolationError>(MihomoConfigVerifier.VerifyYaml("mixed-port: 7890\ngeo-auto-update: false\u202E").Error);
         Assert.IsType<SecurityViolationError>(MihomoConfigVerifier.VerifyYaml("mixed-port: 7890\ngeo-auto-update: false\t").Error);
         Assert.IsType<SecurityViolationError>(MihomoConfigVerifier.VerifyYaml([0xFF, 0xFE, (byte)':']).Error);
+    }
+
+    [Fact]
+    public void VerifyProviderPayload_EnforcesClosedWhitelistAndFormatRulesForProxyAndRuleProviders()
+    {
+        const string validProxyProvider = """
+            proxies:
+              - name: "Edge-Socks"
+                type: socks5
+                server: "203.0.113.10"
+                port: 1080
+              - name: "Edge-WG"
+                type: wireguard
+                server: "203.0.113.11"
+                port: 51820
+                ip: "10.0.0.2"
+                public-key: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+                private-key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                udp: true
+            """;
+        Assert.True(MihomoConfigVerifier.VerifyProviderPayload("proxy", "sub.yaml", Encoding.UTF8.GetBytes(validProxyProvider)).IsSuccess);
+        Assert.True(MihomoConfigVerifier.VerifyProviderPayload("rule", "rules.yaml", "payload:\n  - \"example.com\"\n"u8).IsSuccess);
+        Assert.True(MihomoConfigVerifier.VerifyProviderPayload("rule", "rules.txt", "example.com\nexample.org\n"u8).IsSuccess);
+        Assert.True(MihomoConfigVerifier.VerifyProviderPayload("rule", "rules.mrs", [0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x01]).IsSuccess);
+
+        string[] hostileProxyPayloads =
+        [
+            "proxies:\n  - name: \"p\"\n    type: trojan\n    server: \"203.0.113.1\"\n    port: 443\n    private-key: \"/etc/passwd\"\n",
+            "proxies:\n  - name: \"p\"\n    type: trojan\n    server: \"203.0.113.1\"\n    port: 443\n    certificate: \"/etc/passwd\"\n",
+            "proxies:\n  - name: \"p\"\n    type: ssh\n    server: \"203.0.113.1\"\n    port: 22\n",
+            "external-controller: \"0.0.0.0:9090\"\nproxies:\n  - name: \"p\"\n    type: socks5\n    server: \"203.0.113.1\"\n    port: 1080\n",
+            "proxies:\n  - {name: \"p\", type: socks5, server: \"203.0.113.1\", port: 1080}\n",
+            "proxies:\n  - &a\n    name: \"p\"\n    type: socks5\n    server: \"203.0.113.1\"\n    port: 1080\n",
+            "c3M6Ly9hZXMtMjU2LWdjbTpwYXNzQDE5OC41MS4xMDAuMTo4Mzg4Cg==",
+            "proxies:\n  - name: \"p\"\n    server: \"203.0.113.1\"\n",
+        ];
+        foreach (var hostile in hostileProxyPayloads)
+        {
+            Assert.IsType<SecurityViolationError>(
+                MihomoConfigVerifier.VerifyProviderPayload("proxy", "sub.yaml", Encoding.UTF8.GetBytes(hostile)).Error);
+        }
+
+        Assert.IsType<InvalidValueError>(MihomoConfigVerifier.VerifyProviderPayload("proxy", "sub.txt", "example.com\n"u8).Error);
+        Assert.IsType<InvalidValueError>(MihomoConfigVerifier.VerifyProviderPayload("rule", "rules.json", "{}"u8).Error);
+        Assert.IsType<SecurityViolationError>(MihomoConfigVerifier.VerifyProviderPayload("rule", "rules.yaml", "external-controller: 127.0.0.1:9090\n"u8).Error);
+        Assert.IsType<SecurityViolationError>(MihomoConfigVerifier.VerifyProviderPayload("rule", "rules.txt", Encoding.UTF8.GetBytes("example.com\u202E\n")).Error);
+        Assert.IsType<SecurityViolationError>(MihomoConfigVerifier.VerifyProviderPayload("rule", "rules.mrs", "MRS\x01not-zstd"u8).Error);
     }
 
     [Fact]
@@ -837,6 +1189,153 @@ public sealed class MihomoCompilerAndVerifierTests
             proxyGroups ?? [],
             rules ?? [],
             clock).Value;
+
+    private static Dictionary<MihomoProjectionWhitelist.SchemaId, HashSet<string>> CollectEmittedSchemaKeys(
+        string yaml,
+        out Dictionary<string, HashSet<string>> observedByProxyType)
+    {
+        var bySchema = new Dictionary<MihomoProjectionWhitelist.SchemaId, HashSet<string>>();
+        observedByProxyType = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var stack = new Stack<(MihomoProjectionWhitelist.SchemaId Schema, int Indent, bool IsSeq, List<string>? ProxyKeys, string? ProxyType)>();
+        stack.Push((MihomoProjectionWhitelist.SchemaId.Root, 0, false, null, null));
+
+        void FlushProxy((MihomoProjectionWhitelist.SchemaId Schema, int Indent, bool IsSeq, List<string>? ProxyKeys, string? ProxyType) popped,
+            Dictionary<string, HashSet<string>> proxyMap)
+        {
+            if (popped.Schema == MihomoProjectionWhitelist.SchemaId.ProxyItem && popped.ProxyType is not null && popped.ProxyKeys is not null)
+            {
+                if (!proxyMap.TryGetValue(popped.ProxyType, out var set))
+                {
+                    set = new HashSet<string>(StringComparer.Ordinal);
+                    proxyMap[popped.ProxyType] = set;
+                }
+
+                set.UnionWith(popped.ProxyKeys);
+            }
+        }
+
+        foreach (var rawLine in yaml.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var indent = 0;
+            while (indent < rawLine.Length && rawLine[indent] == ' ')
+            {
+                indent++;
+            }
+
+            var content = rawLine.AsSpan(indent).TrimEnd();
+            var isSeq = content.StartsWith("- ", StringComparison.Ordinal);
+
+            while (stack.Count > 1)
+            {
+                var top = stack.Peek();
+                if (top.Indent < 0)
+                {
+                    break;
+                }
+
+                if (indent < top.Indent || (indent == top.Indent && top.IsSeq && !isSeq))
+                {
+                    FlushProxy(stack.Pop(), observedByProxyType);
+                    continue;
+                }
+
+                break;
+            }
+
+            var current = stack.Pop();
+            if (current.Indent < 0)
+            {
+                current.Indent = indent;
+            }
+
+            stack.Push(current);
+
+            if (current.IsSeq)
+            {
+                if (current.Schema == MihomoProjectionWhitelist.SchemaId.Root)
+                {
+                    continue;
+                }
+
+                var entry = content[2..];
+                var itemFrame = (current.Schema, indent + 2, false,
+                    current.Schema == MihomoProjectionWhitelist.SchemaId.ProxyItem ? new List<string>() : null,
+                    (string?)null);
+                stack.Push(itemFrame);
+                ProcessKeyLine(entry, indent + 2);
+                continue;
+            }
+
+            ProcessKeyLine(content, indent);
+        }
+
+        while (stack.Count > 0)
+        {
+            FlushProxy(stack.Pop(), observedByProxyType);
+        }
+
+        return bySchema;
+
+        void ProcessKeyLine(ReadOnlySpan<char> line, int lineIndent)
+        {
+            var colon = line.IndexOf(':');
+            Assert.True(colon > 0, $"Malformed YAML line: '{line.ToString()}'");
+            var key = line[..colon].Trim().Trim('"').ToString();
+            var rest = line[(colon + 1)..].Trim();
+
+            var frame = stack.Pop();
+            if (frame.Schema is not (MihomoProjectionWhitelist.SchemaId.ProxyProvidersMap or MihomoProjectionWhitelist.SchemaId.RuleProvidersMap))
+            {
+                if (!bySchema.TryGetValue(frame.Schema, out var keys))
+                {
+                    keys = new HashSet<string>(StringComparer.Ordinal);
+                    bySchema[frame.Schema] = keys;
+                }
+
+                keys.Add(key);
+            }
+
+            if (frame.ProxyKeys is not null)
+            {
+                frame.ProxyKeys.Add(key);
+                if (key == "type")
+                {
+                    frame.ProxyType = rest.Trim('"').ToString();
+                }
+            }
+
+            stack.Push(frame);
+
+            Assert.True(MihomoProjectionWhitelist.TryResolveFieldSpec(frame.Schema, key, out var spec),
+                $"Compiler emitted key '{key}' not in whitelist for schema '{frame.Schema}'.");
+
+            if (spec.Kind == MihomoProjectionWhitelist.ValueKind.Mapping)
+            {
+                stack.Push((spec.ChildSchema, -1, false, null, null));
+            }
+            else if (spec.Kind is MihomoProjectionWhitelist.ValueKind.SequenceOfScalars or MihomoProjectionWhitelist.ValueKind.SequenceOfMappings
+                     && rest is not "[]")
+            {
+                stack.Push((spec.ChildSchema, -1, true, null, null));
+            }
+        }
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        var current = new DirectoryInfo(AppContext.BaseDirectory);
+        while (current is not null)
+        {
+            if (File.Exists(Path.Combine(current.FullName, "SwitchBoard.slnx")))
+            {
+                return current.FullName;
+            }
+
+            current = current.Parent;
+        }
+
+        throw new InvalidOperationException("Could not locate SwitchBoard repository root.");
+    }
 
     private sealed class FixedTimeProvider(DateTimeOffset initialUtc) : TimeProvider
     {

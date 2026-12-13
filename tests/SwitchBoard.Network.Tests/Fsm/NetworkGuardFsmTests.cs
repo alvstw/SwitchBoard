@@ -243,4 +243,40 @@ public sealed class NetworkGuardFsmTests
         Assert.True(done.Accepted);
         Assert.Equal(GuardPhase.FaultedOpen, done.NextState.Phase);
     }
+
+    [Fact]
+    public void ConfigureGuard_UpdatesFaultPolicyInPlaceWhileActive_AndRejectsModeIpv6OrInvalidTimeoutChanges()
+    {
+        var active = new GuardState(
+            GuardPhase.GuardTunnelActive,
+            OperationId: 7,
+            ConfiguredMode: GuardMode.GuardTunnel,
+            FaultPolicy: GuardFaultPolicy.HoldUntilUnseal,
+            FaultReleaseTimeout: TimeSpan.FromSeconds(30),
+            BlockIpv6: true,
+            GuardInterfaceName: "utun9",
+            SessionDnsKey: "State:/Network/Service/sb/DNS",
+            ExpectsSessionDns: true,
+            TunnelOpened: true,
+            DnsRegistered: true);
+
+        Assert.False(NetworkGuardFsm.IsValidConfiguration(GuardMode.GuardTunnel, GuardFaultPolicy.ReleaseAfterTimeout, TimeSpan.FromSeconds(1)));
+        Assert.False(NetworkGuardFsm.IsValidConfiguration(GuardMode.GuardTunnel, GuardFaultPolicy.ReleaseAfterTimeout, NetworkGuardFsm.MaxFaultReleaseTimeout + TimeSpan.FromSeconds(1)));
+        Assert.True(NetworkGuardFsm.IsValidConfiguration(GuardMode.GuardTunnel, GuardFaultPolicy.ReleaseAfterTimeout, TimeSpan.FromSeconds(45)));
+
+        var inPlace = NetworkGuardFsm.Step(
+            active,
+            new ConfigureGuard(GuardMode.GuardTunnel, GuardFaultPolicy.ReleaseAfterTimeout, TimeSpan.FromSeconds(45), BlockIpv6: true),
+            T0);
+        Assert.True(inPlace.Accepted);
+        Assert.Equal(GuardPhase.GuardTunnelActive, inPlace.NextState.Phase);
+        Assert.Equal(GuardFaultPolicy.ReleaseAfterTimeout, inPlace.NextState.FaultPolicy);
+        Assert.Equal(TimeSpan.FromSeconds(45), inPlace.NextState.EffectiveFaultReleaseTimeout);
+        Assert.DoesNotContain(inPlace.Effects, static e => e is CloseGuardTunnelEffect or StopSessionDnsOverrideEffect);
+
+        // Changing mode, BlockIpv6, or supplying an out-of-bounds timeout while active must be rejected without teardown.
+        Assert.False(NetworkGuardFsm.Step(active, new ConfigureGuard(GuardMode.Off, GuardFaultPolicy.HoldUntilUnseal, TimeSpan.FromSeconds(30), BlockIpv6: true), T0).Accepted);
+        Assert.False(NetworkGuardFsm.Step(active, new ConfigureGuard(GuardMode.GuardTunnel, GuardFaultPolicy.HoldUntilUnseal, TimeSpan.FromSeconds(30), BlockIpv6: false), T0).Accepted);
+        Assert.False(NetworkGuardFsm.Step(active, new ConfigureGuard(GuardMode.GuardTunnel, GuardFaultPolicy.ReleaseAfterTimeout, TimeSpan.FromSeconds(1), BlockIpv6: true), T0).Accepted);
+    }
 }

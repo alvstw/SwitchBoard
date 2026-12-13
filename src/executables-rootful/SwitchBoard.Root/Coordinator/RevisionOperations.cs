@@ -1,4 +1,6 @@
+using System.Security.Cryptography;
 using SwitchBoard.Kernel;
+using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Domain.Engine;
 using SwitchBoard.Root.Ipc;
 using SwitchBoard.Root.Storage;
@@ -26,7 +28,8 @@ public sealed partial class RootSupervisorCoordinator
         _revision = new(phase, saved.LastOperationId, saved.ActiveRevision, saved.PreviousGoodRevision);
         if (saved.ActiveRevision > 0)
         {
-            _revisions.ReadVerified(saved.ActiveRevision);
+            _activePlan = _revisions.ReadVerifiedRevision(saved.ActiveRevision).Plan;
+            ConfigureRecoveredGuard(_activePlan);
         }
 
         // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG
@@ -40,14 +43,14 @@ public sealed partial class RootSupervisorCoordinator
                 _revisions.Delete(candidate);
             }
 
-            Persist(_revision, "Interrupted");
+            Persist(_revision, "Interrupted", saved.InFlightRevision);
         }
     }
 
-    private void Persist(ConfigRevisionState state, string result)
+    private void Persist(ConfigRevisionState state, string result, long? candidateRevision = null)
     {
         var record = new RevisionOutcomeRecord(state.ActiveRevision, state.PreviousGoodRevision, state.OperationId,
-            result, _clock.GetUtcNow(), InFlightRevision: state.InFlightRevision);
+            result, _clock.GetUtcNow(), InFlightRevision: candidateRevision ?? state.InFlightRevision);
         _revisions.SaveOutcome(record);
         _outcome = record;
     }
@@ -67,21 +70,39 @@ public sealed partial class RootSupervisorCoordinator
             return new SecurityViolationError("Engine integrity must be restored before configuration repair.");
         }
 
-        var submit = ConfigRevisionFsm.Step(_revision, new SubmitRevision(op, request.Revision,
-            request.ExpectedActiveRevision, request.ContentDigest, request.RequiresRestart, repair), Now());
-        if (!submit.Accepted)
+        NetworkConfiguration? previous = null;
+        if (_revision.ActiveRevision > 0)
         {
-            return new ConflictError("Stale revision or invalid content digest.");
+            previous = _revisions.ReadVerifiedConfiguration(_revision.ActiveRevision);
         }
 
-        _revision = submit.NextState;
+        // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG
+        // Root independently compiles the typed canonical snapshot + exit secrets and derives RequiresRestart
+        // and NetworkManagementPlan before advancing the revision FSM or invoking the engine.
+        var compiled = _revisions.CompileCandidate(
+            request.CanonicalSnapshotJson,
+            request.ResolvedSecrets,
+            request.ContentDigest,
+            previous);
+        if (compiled.IsFailure)
+        {
+            return compiled.Error;
+        }
+
+        var candidate = compiled.Value;
         var staged = false;
         Error failure = new ValidationFailedError("Configuration was not verified.");
         try
         {
-            // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG
-            // Stage independently verifies the closed schema and declared hash before any engine invocation.
-            var stage = _revisions.Stage(request.Revision, request.CompiledYaml, request.ContentDigest);
+            var submit = ConfigRevisionFsm.Step(_revision, new SubmitRevision(op, request.Revision,
+                request.ExpectedActiveRevision, candidate.CompiledDigestHex, candidate.RequiresRestart, repair), Now());
+            if (!submit.Accepted)
+            {
+                return new ConflictError("Stale revision or invalid content digest.");
+            }
+
+            _revision = submit.NextState;
+            var stage = _revisions.WriteStaged(request.Revision, candidate);
             if (stage.IsFailure)
             {
                 failure = stage.Error;
@@ -100,22 +121,42 @@ public sealed partial class RootSupervisorCoordinator
                 {
                     _revision = NextRevision(new RevisionValidationPassed(op));
                     _revisions.SwapActive(request.Revision);
-                    var apply = await RunEngineAsync(request.RequiresRestart, repair ? request.Revision : null, epoch, ct);
-                    if (apply.IsFailure)
+                    if (ReconcileGuardForPlan(candidate.Plan, epoch).TryGetError(out var guardError))
                     {
-                        failure = apply.Error;
+                        failure = guardError;
                     }
                     else
                     {
-                        _revision = NextRevision(new RevisionApplySucceeded(op));
-                        if (await VerifyLiveAsync(op, epoch, ct))
+                        var apply = await RunEngineAsync(candidate.RequiresRestart, repair ? request.Revision : null,
+                            candidate.Plan, epoch, ct);
+                        if (apply.IsFailure)
                         {
-                            var committed = NextRevision(new RevisionVerifyTimerElapsed(op));
-                            _revisions.SwapLkg(request.Revision);
-                            if (Current(epoch) && !ct.IsCancellationRequested && _child is { Exit.Task.IsCompleted: false })
+                            failure = apply.Error;
+                        }
+                        else
+                        {
+                            _revision = NextRevision(new RevisionApplySucceeded(op));
+                            if (await VerifyLiveAsync(op, epoch, ct))
                             {
-                                Persist(committed, "Committed");
-                                _revision = committed;
+                                var committed = NextRevision(new RevisionVerifyTimerElapsed(op));
+                                if (Current(epoch) && !ct.IsCancellationRequested && _child is { Exit.Task.IsCompleted: false })
+                                {
+                                    var proxyResult = ReconcileSystemProxyForPlan(candidate.Plan, committed.OperationId, epoch);
+                                    if (proxyResult.IsFailure)
+                                    {
+                                        failure = proxyResult.Error;
+                                    }
+                                    else
+                                    {
+                                        _revisions.SwapLkg(request.Revision);
+                                        if (Current(epoch) && !ct.IsCancellationRequested && _child is { Exit.Task.IsCompleted: false })
+                                        {
+                                            Persist(committed, "Committed");
+                                            _revision = committed;
+                                            _activePlan = candidate.Plan;
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -133,6 +174,10 @@ public sealed partial class RootSupervisorCoordinator
         catch (Exception)
         {
             failure = new UnavailableError("Revision could not be verified.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(candidate.CompiledYamlBytes);
         }
 
         if (_revision.Phase == ConfigRevisionPhase.Committed)
@@ -156,17 +201,26 @@ public sealed partial class RootSupervisorCoordinator
         {
             // A client deadline cannot cancel compensation. An unseal still prevents reactivation.
             using var rescue = new CancellationTokenSource(TimeSpan.FromSeconds(30), _clock);
-            await CompleteRollbackAsync(epoch, rescue.Token);
+            await CompleteRollbackAsync(epoch, rescue.Token, request.Revision);
         }
         else
         {
             if (afterSwap)
             {
                 await StopAsync(false, epoch);
+                lock (_proxyLock)
+                {
+                    if (_appliedSystemProxy is not null)
+                    {
+                        _appliedSystemProxy = null;
+                        _ = _runtime.RestoreSystemProxy();
+                    }
+                }
+
                 _revisions.RestorePointers(0);
             }
 
-            Persist(_revision, "Rejected");
+            Persist(_revision, "Rejected", request.Revision);
         }
 
         if (staged && _revision.Phase != ConfigRevisionPhase.RollbackFailed)
@@ -247,10 +301,10 @@ public sealed partial class RootSupervisorCoordinator
 
         Persist(transition.NextState, "Pending");
         _revision = transition.NextState;
-        return await CompleteRollbackAsync(epoch, ct);
+        return await CompleteRollbackAsync(epoch, ct, target);
     }
 
-    private async Task<UnitResult> CompleteRollbackAsync(long epoch, CancellationToken ct)
+    private async Task<UnitResult> CompleteRollbackAsync(long epoch, CancellationToken ct, long? candidateRevision = null)
     {
         var op = _revision.OperationId;
         var target = _revision.RollbackTargetRevision!.Value;
@@ -258,19 +312,29 @@ public sealed partial class RootSupervisorCoordinator
         {
             if (Current(epoch) && (await ValidateAsync(target, ct)).IsSuccess && Current(epoch))
             {
+                var targetPlan = _revisions.ReadVerifiedRevision(target).Plan;
                 _revisions.SwapActive(target);
-                if ((await RunEngineAsync(true, target, epoch, ct)).IsSuccess && _child is { } child &&
-                    await HealthyAsync(child, ct) && GuardReady(epoch))
+                if (ReconcileGuardForPlan(targetPlan, epoch).IsSuccess
+                    && (await RunEngineAsync(true, target, targetPlan, epoch, ct)).IsSuccess
+                    && _child is { } child
+                    && await HealthyAsync(child, ct)
+                    && GuardReady(epoch))
                 {
                     var restored = NextRevision(new RevisionRollbackCompleted(op));
+                    if (ReconcileSystemProxyForPlan(targetPlan, restored.OperationId, epoch).IsFailure)
+                    {
+                        throw new InvalidOperationException("Rollback system proxy reconciliation failed.");
+                    }
+
                     _revisions.SwapLkg(target);
                     if (child.Exit.Task.IsCompleted || !GuardReady(epoch) || ct.IsCancellationRequested)
                     {
                         throw new InvalidOperationException("Rollback observation expired.");
                     }
 
-                    Persist(restored, "RolledBack");
+                    Persist(restored, "RolledBack", candidateRevision);
                     _revision = restored;
+                    _activePlan = targetPlan;
                     return UnitResult.Success();
                 }
             }
@@ -283,7 +347,7 @@ public sealed partial class RootSupervisorCoordinator
         _revision = NextRevision(new RevisionRollbackFailed(op, "Rollback not confirmed."));
         await StopAsync(false, epoch);
         _revisions.RestorePointers(_revision.ActiveRevision);
-        Persist(_revision, "RollbackFailed");
+        Persist(_revision, "RollbackFailed", candidateRevision);
         GuardFaulted();
         return EngineUnavailable;
     }

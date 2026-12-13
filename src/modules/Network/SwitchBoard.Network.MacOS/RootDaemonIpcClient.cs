@@ -57,16 +57,59 @@ public sealed class RootDaemonIpcClient(string socketPath, TimeProvider? clock =
     public ValueTask<UnitResult> RestartEngineAsync(CancellationToken cancellationToken = default) =>
         ExecuteAsync(EngineRestart, cancellationToken);
 
-    public ValueTask<Result<SupervisorStatusSnapshot>> SubmitRevisionAsync(long revision, long expectedActiveRevision,
-        string contentDigestHex, string compiledPayload, bool requiresRestart, CancellationToken cancellationToken = default)
+    public UnitResult ValidateRevisionTransportSize(string canonicalSnapshotJson,
+        IReadOnlyDictionary<Guid, string>? resolvedSecrets)
     {
-        if (compiledPayload.Length > IpcSocketPolicy.MaxFrameBytes(Channel))
+        var payload = SerializeRevisionRequest(long.MaxValue, long.MaxValue, new string('0', NetworkLimits.DigestHexLength),
+            canonicalSnapshotJson, resolvedSecrets);
+        if (payload.IsFailure)
         {
-            return ValueTask.FromResult<Result<SupervisorStatusSnapshot>>(new InvalidValueError("Revision exceeds the IPC limit."));
+            return payload.Error;
         }
 
-        var request = new ConfigSubmitRevisionRequest(revision, expectedActiveRevision, contentDigestHex, compiledPayload, requiresRestart);
-        return ChangeRevisionAsync(ConfigSubmitRevision, JsonSerializer.Serialize(request, Json.ConfigSubmitRevisionRequest), cancellationToken);
+        var probe = new IpcRequestFrame(IpcSocketPolicy.ProtocolVersion, ConfigSubmitRevision,
+            new string('0', 32), payload.Value);
+        var encoded = IpcFraming.EncodeRequest(probe, Channel);
+        if (encoded.IsFailure)
+        {
+            return new InvalidValueError("Revision exceeds the IPC limit.");
+        }
+
+        CryptographicOperations.ZeroMemory(encoded.Value);
+        return UnitResult.Success();
+    }
+
+    public ValueTask<Result<SupervisorStatusSnapshot>> SubmitRevisionAsync(long revision, long expectedActiveRevision,
+        string contentDigestHex, string canonicalSnapshotJson, IReadOnlyDictionary<Guid, string>? resolvedSecrets,
+        CancellationToken cancellationToken = default)
+    {
+        var payload = SerializeRevisionRequest(revision, expectedActiveRevision, contentDigestHex,
+            canonicalSnapshotJson, resolvedSecrets);
+        if (payload.IsFailure)
+        {
+            return ValueTask.FromResult<Result<SupervisorStatusSnapshot>>(payload.Error);
+        }
+
+        return ChangeRevisionAsync(ConfigSubmitRevision, payload.Value, cancellationToken);
+    }
+
+    private static Result<string> SerializeRevisionRequest(long revision, long expectedActiveRevision,
+        string contentDigestHex, string canonicalSnapshotJson, IReadOnlyDictionary<Guid, string>? resolvedSecrets)
+    {
+        if (canonicalSnapshotJson.Length > IpcSocketPolicy.MaxFrameBytes(Channel))
+        {
+            return new InvalidValueError("Revision exceeds the IPC limit.");
+        }
+
+        var request = new ConfigSubmitRevisionRequest(revision, expectedActiveRevision, contentDigestHex,
+            canonicalSnapshotJson, resolvedSecrets is { Count: > 0 } ? resolvedSecrets : null);
+        var serialized = JsonSerializer.Serialize(request, Json.ConfigSubmitRevisionRequest);
+        if (serialized.Length > IpcSocketPolicy.MaxFrameBytes(Channel))
+        {
+            return new InvalidValueError("Revision exceeds the IPC limit.");
+        }
+
+        return serialized;
     }
 
     public ValueTask<Result<SupervisorStatusSnapshot>> RollbackRevisionAsync(long? targetRevision,
@@ -365,17 +408,7 @@ public sealed class RootDaemonIpcClient(string socketPath, TimeProvider? clock =
 
     private static Result<IpcResponseFrame> DecodeReply(ReadOnlySpan<byte> buffer, string id)
     {
-        Result<IpcResponseFrame> decoded;
-        try
-        {
-            decoded = IpcFraming.DecodeResponsePayload(buffer, Channel);
-        }
-        catch (InvalidOperationException)
-        {
-            // Utf8JsonReader.GetString rejects unpaired escaped surrogates during the duplicate-key check.
-            return InvalidReply();
-        }
-
+        var decoded = IpcFraming.DecodeResponsePayload(buffer, Channel);
         if (!decoded.TryGetValue(out var frame) || frame.RequestId != id || frame.Ok == (frame.Error is not null))
         {
             return InvalidReply();

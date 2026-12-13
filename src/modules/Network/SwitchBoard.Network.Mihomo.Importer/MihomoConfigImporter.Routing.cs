@@ -3,7 +3,7 @@ using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
 
-namespace SwitchBoard.Network.Mihomo.Compiler;
+namespace SwitchBoard.Network.Mihomo.Importer;
 
 internal sealed partial class LegacyConfiguration
 {

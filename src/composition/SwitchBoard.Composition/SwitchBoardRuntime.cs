@@ -23,7 +23,7 @@ using SwitchBoard.Network.Internal.Connectivity;
 using SwitchBoard.Network.Internal.Engine;
 using SwitchBoard.Network.MacOS;
 using SwitchBoard.Network.Mihomo;
-using SwitchBoard.Network.Mihomo.Compiler;
+using SwitchBoard.Network.Mihomo.Importer;
 using SwitchBoard.Network.Persistence;
 using SwitchBoard.Platform.Abstractions;
 using SwitchBoard.Platform.Application;

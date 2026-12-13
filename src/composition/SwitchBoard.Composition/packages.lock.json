@@ -149,7 +149,7 @@
           "SwitchBoard.Network.Internal": "[1.0.0, )"
         }
       },
-      "switchboard.network.mihomo.compiler": {
+      "switchboard.network.mihomo.importer": {
         "type": "Project",
         "dependencies": {
           "SwitchBoard.Kernel": "[1.0.0, )",

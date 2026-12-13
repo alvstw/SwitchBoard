@@ -20,7 +20,7 @@
     <Project Path="src/modules/Network/SwitchBoard.Network.Application/SwitchBoard.Network.Application.csproj" />
     <Project Path="src/modules/Network/SwitchBoard.Network.Persistence/SwitchBoard.Network.Persistence.csproj" />
     <Project Path="src/modules/Network/SwitchBoard.Network.Mihomo/SwitchBoard.Network.Mihomo.csproj" />
-    <Project Path="src/modules/Network/SwitchBoard.Network.Mihomo.Compiler/SwitchBoard.Network.Mihomo.Compiler.csproj" />
+    <Project Path="src/modules/Network/SwitchBoard.Network.Mihomo.Importer/SwitchBoard.Network.Mihomo.Importer.csproj" />
     <Project Path="src/modules/Network/SwitchBoard.Network.Mihomo.Control/SwitchBoard.Network.Mihomo.Control.csproj" />
     <Project Path="src/modules/Network/SwitchBoard.Network.MacOS/SwitchBoard.Network.MacOS.csproj" />
     <Project Path="src/modules/Network/SwitchBoard.Network.Http/SwitchBoard.Network.Http.csproj" />

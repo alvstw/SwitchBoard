@@ -33,7 +33,7 @@
           "SwitchBoard.Network.Internal": "[1.0.0, )",
           "SwitchBoard.Network.MacOS": "[1.0.0, )",
           "SwitchBoard.Network.Mihomo": "[1.0.0, )",
-          "SwitchBoard.Network.Mihomo.Compiler": "[1.0.0, )",
+          "SwitchBoard.Network.Mihomo.Importer": "[1.0.0, )",
           "SwitchBoard.Network.Persistence": "[1.0.0, )",
           "SwitchBoard.Platform.Abstractions": "[1.0.0, )",
           "SwitchBoard.Platform.Application": "[1.0.0, )",
@@ -186,7 +186,7 @@
           "SwitchBoard.Network.Internal": "[1.0.0, )"
         }
       },
-      "switchboard.network.mihomo.compiler": {
+      "switchboard.network.mihomo.importer": {
         "type": "Project",
         "dependencies": {
           "SwitchBoard.Kernel": "[1.0.0, )",

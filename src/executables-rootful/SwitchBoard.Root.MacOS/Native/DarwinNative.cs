@@ -196,6 +196,42 @@ internal static unsafe partial class DarwinNative
     [LibraryImport(SystemLibrary, EntryPoint = "if_nametoindex", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial uint InterfaceIndex(string name);
 
+    [LibraryImport(SystemLibrary, EntryPoint = "if_indextoname", SetLastError = true)]
+    internal static partial nint InterfaceName(uint index, Span<byte> nameBuffer);
+
+    internal static string? TryGetInterfaceName(uint index)
+    {
+        if (index == 0)
+        {
+            return null;
+        }
+
+        Span<byte> buffer = stackalloc byte[16]; // IFNAMSIZ
+        if (InterfaceName(index, buffer) == 0)
+        {
+            return null;
+        }
+
+        var nul = buffer.IndexOf((byte)0);
+        var length = nul >= 0 ? nul : buffer.Length;
+        return length == 0 ? null : System.Text.Encoding.ASCII.GetString(buffer[..length]);
+    }
+
+    [LibraryImport(SystemLibrary, EntryPoint = "proc_pidinfo", SetLastError = true)]
+    internal static partial int ProcPidInfo(int pid, int flavor, ulong arg, Span<byte> buffer, int bufferSize);
+
+    [LibraryImport(SystemLibrary, EntryPoint = "proc_pidinfo", SetLastError = true)]
+    internal static partial int ProcPidInfoSize(int pid, int flavor, ulong arg, nint buffer, int bufferSize);
+
+    [LibraryImport(SystemLibrary, EntryPoint = "proc_pidfdinfo", SetLastError = true)]
+    internal static partial int ProcPidFdInfo(int pid, int fd, int flavor, Span<byte> buffer, int bufferSize);
+
+    [LibraryImport(SystemLibrary, EntryPoint = "getifaddrs", SetLastError = true)]
+    internal static partial int GetInterfaceAddresses(out nint addresses);
+
+    [LibraryImport(SystemLibrary, EntryPoint = "freeifaddrs")]
+    internal static partial void FreeInterfaceAddresses(nint addresses);
+
     [LibraryImport(SystemLibrary, EntryPoint = "kill", SetLastError = true)]
     internal static partial int Kill(int pid, int signal);
 

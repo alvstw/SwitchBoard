@@ -1,10 +1,12 @@
 using SwitchBoard.Kernel;
+using SwitchBoard.Network.Mihomo;
 using SwitchBoard.Network.Mihomo.Control;
 using SwitchBoard.Release;
 using SwitchBoard.Root.Ipc;
 using SwitchBoard.Root.Layout;
 using SwitchBoard.Root.MacOS.Dns;
 using SwitchBoard.Root.MacOS.Native;
+using SwitchBoard.Root.MacOS.Network;
 using SwitchBoard.Root.MacOS.Routing;
 using SwitchBoard.Root.MacOS.SystemProxy;
 using SwitchBoard.Root.Storage;
@@ -16,7 +18,7 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
     private readonly RootLayout _layout;
     private readonly RootFilesystem _files;
     private readonly TimeProvider _clock;
-    private readonly SystemProxyReconciler _proxy;
+    private readonly IMacNetworkAdapter _network;
     private readonly MihomoOfflineValidator _validator;
     private readonly MihomoProcessLauncher _launcher;
     private readonly Lazy<MihomoSocketControllerClient> _controller;
@@ -34,7 +36,7 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
         _files = files;
         _clock = clock;
         _testEngine = testEngine;
-        _proxy = new(new MacSystemProxyBackend(), files);
+        _network = new MacNetworkAdapter(new SystemProxyReconciler(new MacSystemProxyBackend(), files));
         _validator = new(clock);
         _launchSnapshot = layout.EngineDir + "/launch.yaml";
         _launcher = new(layout.EngineHomeDir, _launchSnapshot, layout.EngineSocketPath, layout.EngineLogPath, clock);
@@ -52,15 +54,38 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
     // SECURITY INVARIANT: PRES-ROOT-PLACEMENT
     // A rehearsal cannot open a system tunnel, register DNS, or change system preferences.
     public Result<IGuardTunnelHandle> OpenGuardTunnel(bool blockIpv6, IReadOnlyList<RoutePrefix> guardRoutes, Action<long> onDropped) =>
-        Live(() => MacGuardTunnelDevice.Open(blockIpv6, guardRoutes, onDropped));
+        Live(() => _network.OpenGuardTunnel(blockIpv6, guardRoutes, onDropped));
+
+    public UnitResult VerifyEngineTunnelInterface(string engineInterfaceName, string guardInterfaceName, string expectedIpv4Address)
+    {
+        if (_layout.IsSandbox)
+        {
+            return new ForbiddenError("Machine operations are disabled in the sandbox.");
+        }
+
+        return _network.VerifyEngineTunnelInterface(engineInterfaceName, guardInterfaceName, expectedIpv4Address);
+    }
+
+    public UnitResult VerifyEngineProxyListeners(int enginePid, int? httpPort, int? socksPort)
+    {
+        if (_layout.IsSandbox && _testEngine is null)
+        {
+            return new ForbiddenError("Engine execution disabled in sandbox.");
+        }
+
+        return _network.VerifyEngineProxyListeners(enginePid, httpPort, socksPort);
+    }
+
+    public Result<PrimaryGateways> ReadPrimaryGateways(string? guardInterfaceName, string? engineInterfaceName) =>
+        Live(() => _network.ReadPrimaryGateways(guardInterfaceName, engineInterfaceName));
 
     public Result<ISessionDnsHandle> OpenSessionDns(string dnsTargetIpv4) =>
-        Live(() => MacSessionDnsController.Open(dnsTargetIpv4));
+        Live(() => _network.OpenSessionDns(dnsTargetIpv4));
 
     public UnitResult ApplySystemProxy(int? httpPort, int? socksPort, IReadOnlyList<string> bypassHosts, long generation) =>
         Live(() =>
         {
-            _proxy.Apply(httpPort, socksPort, bypassHosts, generation, _clock);
+            _network.ApplySystemProxy(httpPort, socksPort, bypassHosts, generation, _clock);
             return true;
         }).Bind(_ => UnitResult.Success());
 
@@ -71,7 +96,7 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
             return new SystemProxyRestoreReport(0, [], []);
         }
 
-        return Live(() => _proxy.Restore(_clock));
+        return Live(() => _network.RestoreSystemProxy(_clock));
     }
 
     private Result<T> Live<T>(Func<T> operation)
@@ -142,16 +167,15 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
     private void PrepareAssets()
     {
         _files.EnsureDirectory(_layout.EngineHomeDir);
-        foreach (var name in new[] { "country.mmdb", "geoip.dat", "geosite.dat", "asn.mmdb" })
+        foreach (var asset in MihomoGeodataCatalog.All)
         {
-            var source = _layout.EngineGeodataDir + "/" + name;
-            var engineName = name == "asn.mmdb" ? "GeoLite2-ASN.mmdb" : name;
-            var homePath = _layout.EngineHomeDir + "/" + engineName;
-            var alias = _layout.EngineGeodataDir + "/" + engineName;
+            var source = _layout.EngineGeodataDir + "/" + asset.StoredFileName;
+            var homePath = _layout.EngineHomeDir + "/" + asset.EngineFileName;
+            var alias = _layout.EngineGeodataDir + "/" + asset.EngineFileName;
             if (_files.Exists(source))
             {
-                var bytes = _files.ReadFileBounded(source, 64 * 1024 * 1024);
-                if (engineName != name)
+                var bytes = _files.ReadFileBounded(source, MihomoGeodataCatalog.MaxAssetBytes);
+                if (asset.EngineFileName != asset.StoredFileName)
                 {
                     Materialize(alias, bytes);
                 }
@@ -162,7 +186,7 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
             {
                 // Never let an obsolete cache file satisfy the launcher's required-asset check.
                 _files.DeleteFileNoFollow(homePath);
-                if (engineName != name)
+                if (asset.EngineFileName != asset.StoredFileName)
                 {
                     _files.DeleteFileNoFollow(alias);
                 }

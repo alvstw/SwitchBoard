@@ -1,5 +1,6 @@
 using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Configuration;
+using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Domain.Engine;
 using SwitchBoard.Root.Layout;
 using SwitchBoard.Transport;
@@ -48,29 +49,49 @@ public sealed partial class RootSupervisorCoordinator
             return new ConflictError("Engine command rejected in the current phase.");
         }
 
+        NetworkManagementPlan? plan = null;
         if (_revision.ActiveRevision > 0)
         {
-            CheckActive(_revision.ActiveRevision);
+            plan = CheckActive(_revision.ActiveRevision);
+            _activePlan = plan;
         }
         else if (!_layout.IsSandbox)
         {
             return new NotFoundError("No committed revision.");
         }
 
-        return await RunEngineAsync(command != IpcCommandKind.EngineReload, null, epoch, ct);
+        var run = await RunEngineAsync(command != IpcCommandKind.EngineReload, null, plan, epoch, ct);
+        if (run.IsFailure || plan is null)
+        {
+            return run;
+        }
+
+        var proxy = ReconcileSystemProxyForPlan(plan, _engine.OperationId, epoch);
+        if (proxy.IsFailure)
+        {
+            await StopAsync(false, epoch);
+            return proxy.Error;
+        }
+
+        return UnitResult.Success();
     }
 
-    private void CheckActive(long revision)
+    private NetworkManagementPlan CheckActive(long revision)
     {
         if (_files.ReadLink(_layout.ActiveConfigPath) != RootLayout.PhysicalPath(_layout.RevisionConfigPath(revision)))
         {
             throw new InvalidDataException("The active revision changed.");
         }
 
-        _revisions.ReadVerified(revision);
+        return _revisions.ReadVerifiedRevision(revision).Plan;
     }
 
-    private async Task<UnitResult> RunEngineAsync(bool restart, long? repairRevision, long epoch, CancellationToken ct)
+    private async Task<UnitResult> RunEngineAsync(
+        bool restart,
+        long? repairRevision,
+        NetworkManagementPlan? plan,
+        long epoch,
+        CancellationToken ct)
     {
         if (ct.IsCancellationRequested || !Current(epoch))
         {
@@ -93,7 +114,7 @@ public sealed partial class RootSupervisorCoordinator
         {
             if (!restart && guarded == _engine.RequiresGuard)
             {
-                return await ReloadAsync(epoch, ct);
+                return await ReloadAsync(plan, epoch, ct);
             }
 
             if ((await StopAsync(guarded == _engine.RequiresGuard, epoch)).TryGetError(out var stopError))
@@ -121,12 +142,13 @@ public sealed partial class RootSupervisorCoordinator
             }
         }
 
-        return await StartVerifiedAsync(epoch, ct);
+        return await StartVerifiedAsync(plan, epoch, ct);
     }
 
-    // SECURITY INVARIANT: INV-ENGINE-PINNED & INV-FSM-TOTAL
-    // The observed digest must match the selected binary for this operation before allocating a child generation.
-    private async Task<UnitResult> StartVerifiedAsync(long epoch, CancellationToken ct)
+    // SECURITY INVARIANT: INV-ENGINE-PINNED & INV-FSM-TOTAL & INV-GUARD-ROUTES-DISJOINT
+    // The observed digest must match the selected binary before launch, and engine split routes must be verified
+    // installed on the engine utun before transitioning to Running under GuardTunnel.
+    private async Task<UnitResult> StartVerifiedAsync(NetworkManagementPlan? plan, long epoch, CancellationToken ct)
     {
         var verifying = _engine;
         if (verifying.Phase != EnginePhase.VerifyingBinary || _child is not null)
@@ -162,15 +184,32 @@ public sealed partial class RootSupervisorCoordinator
 
         using var timeout = new CancellationTokenSource(EngineLifecycleFsm.StartupHealthTimeout, _clock);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, ct);
+        var routeAttachmentFailed = false;
+        var sawRetryPending = false;
         try
         {
             while (!stop.IsCancellationRequested && GuardReady(epoch) && !child.Exit.Task.IsCompleted)
             {
-                if (await HealthyAsync(child, stop.Token) && GuardReady(epoch) &&
-                    StepEngine(new EngineHealthConfirmed(generation)))
+                if (await HealthyAsync(child, stop.Token) && GuardReady(epoch))
                 {
-                    GuardRecovered(epoch);
-                    return UnitResult.Success();
+                    var attached = await VerifyEngineRuntimeBindingsAsync(plan, child, epoch, stop.Token);
+                    if (attached.State == SplitRouteAttachState.Attached && GuardReady(epoch) && StepEngine(new EngineHealthConfirmed(generation)))
+                    {
+                        GuardRecovered(epoch);
+                        return UnitResult.Success();
+                    }
+
+                    if (attached.State == SplitRouteAttachState.Failed)
+                    {
+                        DetachEngineSplitRoutes();
+                        routeAttachmentFailed = true;
+                        break;
+                    }
+
+                    if (attached.State == SplitRouteAttachState.RetryPending)
+                    {
+                        sawRetryPending = true;
+                    }
                 }
 
                 await Task.WhenAny(child.Exit.Task, Task.Delay(TimeSpan.FromMilliseconds(100), _clock, stop.Token));
@@ -185,12 +224,18 @@ public sealed partial class RootSupervisorCoordinator
         {
             await ObserveExitAsync(child);
         }
+        else if (routeAttachmentFailed || sawRetryPending)
+        {
+            DetachEngineSplitRoutes();
+            await StopAsync(false, epoch);
+        }
         else if (!GuardReady(epoch) || ct.IsCancellationRequested)
         {
             await StopAsync(false, epoch);
         }
         else if (StepEngine(new EngineHealthTimedOut(generation)))
         {
+            DetachEngineSplitRoutes();
             _runtime.SendSigKill(pid);
             if (!await WaitForExitAsync(child, EngineLifecycleFsm.ForceKillTimeout))
             {
@@ -216,7 +261,7 @@ public sealed partial class RootSupervisorCoordinator
         }
     }
 
-    private async Task<UnitResult> ReloadAsync(long epoch, CancellationToken ct)
+    private async Task<UnitResult> ReloadAsync(NetworkManagementPlan? plan, long epoch, CancellationToken ct)
     {
         if (_child is not { } child || !GuardReady(epoch) || !StepEngine(new EngineReloadRequested()))
         {
@@ -228,11 +273,16 @@ public sealed partial class RootSupervisorCoordinator
         var succeeded = false;
         try
         {
-            succeeded = (await _runtime.Controller.HotReloadActiveConfigAsync(_layout.ActiveConfigPath, stop.Token)).IsSuccess;
+            var reloaded = await _runtime.Controller.HotReloadActiveConfigAsync(_layout.ActiveConfigPath, stop.Token);
+            if (reloaded.IsSuccess && !timeout.IsCancellationRequested && !child.Exit.Task.IsCompleted && GuardReady(epoch))
+            {
+                succeeded = await ConfirmReloadBindingsAsync(plan, child, epoch, stop.Token);
+            }
         }
         catch (Exception)
         {
-            // The reducer handles failed and expired reloads through a supervised restart.
+            // Never allow an exception after hot-reload to leave succeeded == true; fall back to supervised restart.
+            succeeded = false;
         }
 
         if (!GuardReady(epoch) || ct.IsCancellationRequested)
@@ -253,7 +303,32 @@ public sealed partial class RootSupervisorCoordinator
             return EngineUnavailable;
         }
 
-        return await StartVerifiedAsync(epoch, ct);
+        return await StartVerifiedAsync(plan, epoch, ct);
+    }
+
+    private async Task<bool> ConfirmReloadBindingsAsync(
+        NetworkManagementPlan? plan,
+        Child child,
+        long epoch,
+        CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && GuardReady(epoch) && !child.Exit.Task.IsCompleted)
+        {
+            var binding = await VerifyEngineRuntimeBindingsAsync(plan, child, epoch, ct);
+            if (binding.State == SplitRouteAttachState.Attached)
+            {
+                return true;
+            }
+
+            if (binding.State == SplitRouteAttachState.Failed)
+            {
+                return false;
+            }
+
+            await Task.WhenAny(child.Exit.Task, Task.Delay(TimeSpan.FromMilliseconds(50), _clock, ct));
+        }
+
+        return false;
     }
 
     private async Task<UnitResult> StopAsync(bool restart, long epoch)
@@ -300,6 +375,7 @@ public sealed partial class RootSupervisorCoordinator
 
     private async Task<UnitResult> FinishStopAsync(Child child)
     {
+        DetachEngineSplitRoutes();
         if (_engine.Pid is not { } pid)
         {
             return EngineUnavailable;
@@ -369,6 +445,7 @@ public sealed partial class RootSupervisorCoordinator
 
         var code = await child.Exit.Task;
         _child = null;
+        DetachEngineSplitRoutes();
         StepEngine(new EngineProcessExited(child.Generation, code, GuardReady(child.Epoch)));
         ScheduleBackoff(child.Epoch);
     }
@@ -401,14 +478,16 @@ public sealed partial class RootSupervisorCoordinator
                     return;
                 }
 
+                NetworkManagementPlan? plan = null;
                 if (_revision.ActiveRevision > 0)
                 {
-                    CheckActive(_revision.ActiveRevision);
+                    plan = CheckActive(_revision.ActiveRevision);
+                    _activePlan = plan;
                 }
 
                 if (StepEngine(new EngineBackoffTimerElapsed(state.OperationId, true)))
                 {
-                    await StartVerifiedAsync(epoch, _shutdown.Token);
+                    await StartVerifiedAsync(plan, epoch, _shutdown.Token);
                 }
             }
             finally

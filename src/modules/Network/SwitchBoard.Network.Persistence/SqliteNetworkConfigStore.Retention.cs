@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SwitchBoard.Kernel;
+using SwitchBoard.Network.Internal.Configuration;
 
 namespace SwitchBoard.Network.Persistence;
 
@@ -55,10 +56,10 @@ public sealed partial class SqliteNetworkConfigStore
             using var retained = db.Prepare("SELECT canonical_snapshot_json FROM cfg_revisions");
             while (retained.Read())
             {
-                referenced.UnionWith(NetworkConfigSnapshotCodec.ExtractReferencedSecretIds(retained.Text(0)));
+                referenced.UnionWith(CanonicalConfigJsonCodec.ExtractReferencedSecretIds(retained.Text(0)));
             }
             var ids = JsonSerializer.Serialize(referenced.Select(id => id.ToString("D")).ToArray(),
-                NetworkJson.Default.StringArray);
+                CanonicalConfigJsonContext.Default.StringArray);
             return removed + db.Execute("""
                 DELETE FROM cfg_secrets WHERE secret_id NOT IN (SELECT value FROM json_each(?))
                 """, ids);

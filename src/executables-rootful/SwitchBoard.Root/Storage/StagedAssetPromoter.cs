@@ -1,5 +1,6 @@
 using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Configuration;
+using SwitchBoard.Network.Mihomo;
 using SwitchBoard.Root.Ipc;
 using SwitchBoard.Root.Layout;
 using SwitchBoard.Root.MacOS.Native;
@@ -8,17 +9,10 @@ namespace SwitchBoard.Root.Storage;
 
 public sealed class StagedAssetPromoter(RootLayout layout, RootFilesystem files, uint? serviceUid = null)
 {
-    private const int GeodataLimit = 64 * 1024 * 1024;
+    private const int GeodataLimit = MihomoGeodataCatalog.MaxAssetBytes;
     private const int ProviderLimit = 16 * 1024 * 1024;
 
-    private static string? FileName(GeodataKind kind) => kind switch
-    {
-        GeodataKind.CountryMmdb => "country.mmdb",
-        GeodataKind.GeoIp => "geoip.dat",
-        GeodataKind.GeoSite => "geosite.dat",
-        GeodataKind.AsnMmdb => "asn.mmdb",
-        _ => null,
-    };
+    private static string? FileName(GeodataKind kind) => MihomoGeodataCatalog.Find(kind)?.StoredFileName;
 
     public UnitResult InstallGeodata(GeodataKind kind, string stagedSourcePath, string expectedSha256Hex) =>
         FileName(kind) is { } name
@@ -41,8 +35,8 @@ public sealed class StagedAssetPromoter(RootLayout layout, RootFilesystem files,
         return new(entries);
     }
 
-    // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
-    // A provider cannot occupy another provider's backup or choose a directory.
+    // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS & INV-ROOT-CLOSED-CONFIG
+    // A provider cannot occupy another provider's backup, choose a directory, or smuggle non-whitelisted YAML/proxy keys.
     public UnitResult InstallProvider(string providerKind, string fileName, string stagedSourcePath, string expectedSha256Hex)
     {
         if (providerKind is not ("proxy" or "rule") || fileName is not { Length: >= 1 and <= 128 } ||
@@ -53,11 +47,21 @@ public sealed class StagedAssetPromoter(RootLayout layout, RootFilesystem files,
             return new InvalidValueError("Invalid provider kind or basename.");
         }
 
+        var validExtension = providerKind == "proxy"
+            ? fileName.EndsWith(".yaml", StringComparison.Ordinal)
+            : fileName.EndsWith(".yaml", StringComparison.Ordinal)
+              || fileName.EndsWith(".txt", StringComparison.Ordinal)
+              || fileName.EndsWith(".mrs", StringComparison.Ordinal);
+        if (!validExtension)
+        {
+            return new InvalidValueError("Unsupported provider file extension.");
+        }
+
         return Promote(providerKind == "proxy" ? layout.ProxyProvidersDir : layout.RuleProvidersDir,
-            fileName, stagedSourcePath, expectedSha256Hex, ProviderLimit);
+            fileName, stagedSourcePath, expectedSha256Hex, ProviderLimit, providerKind);
     }
 
-    private UnitResult Promote(string directory, string name, string source, string digest, int limit)
+    private UnitResult Promote(string directory, string name, string source, string digest, int limit, string? providerKind = null)
     {
         if (!PrivateFiles.IsDigest(digest))
         {
@@ -70,6 +74,15 @@ public sealed class StagedAssetPromoter(RootLayout layout, RootFilesystem files,
             if (bytes.Length == 0 || PrivateFiles.Digest(bytes) != digest)
             {
                 return new SecurityViolationError("Staged asset is empty or its digest does not match.");
+            }
+
+            if (providerKind is not null)
+            {
+                var verified = MihomoConfigVerifier.VerifyProviderPayload(providerKind, name, bytes, limit);
+                if (verified.IsFailure)
+                {
+                    return verified.Error;
+                }
             }
 
             files.EnsureDirectory(directory);

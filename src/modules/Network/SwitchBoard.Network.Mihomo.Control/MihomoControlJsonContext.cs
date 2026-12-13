@@ -13,6 +13,7 @@ namespace SwitchBoard.Network.Mihomo.Control;
 [JsonSerializable(typeof(SelectRequest))]
 [JsonSerializable(typeof(DelayResponse))]
 [JsonSerializable(typeof(ReloadRequest))]
+[JsonSerializable(typeof(ConfigsTunResponse))]
 internal sealed partial class MihomoControlJsonContext : JsonSerializerContext;
 
 internal sealed record VersionResponse(string? Version, bool? Meta);
@@ -26,3 +27,6 @@ internal sealed record DelayResponse(int? Delay)
     [JsonIgnore]
     public string? Message => null;
 }
+
+internal sealed record ConfigsTunResponse(TunDeviceEntry? Tun);
+internal sealed record TunDeviceEntry(bool? Enable, string? Device);

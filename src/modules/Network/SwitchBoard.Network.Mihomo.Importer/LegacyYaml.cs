@@ -3,7 +3,7 @@ using System.Text;
 using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Configuration;
 
-namespace SwitchBoard.Network.Mihomo.Compiler;
+namespace SwitchBoard.Network.Mihomo.Importer;
 
 /// <summary>Single-document import grammar. Nodes never format their contents, even on failure.</summary>
 internal sealed class LegacyYamlNode(int line)

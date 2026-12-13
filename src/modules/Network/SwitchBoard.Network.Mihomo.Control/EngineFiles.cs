@@ -53,6 +53,31 @@ internal static class EngineFiles
     internal static string RequirePath(string path) =>
         IsCanonical(path) ? path : throw new ArgumentException("A canonical absolute path is required.", nameof(path));
 
+    internal static string PhysicalPath(string path)
+    {
+        var canonical = RequirePath(path);
+        return EffectiveUser() != 0 && (canonical.StartsWith("/var/", StringComparison.Ordinal) || canonical.StartsWith("/tmp/", StringComparison.Ordinal))
+            ? "/private" + canonical
+            : canonical;
+    }
+
+    internal static string FormatSafePaths(params string[] paths)
+    {
+        var resolved = new string[paths.Length];
+        for (var i = 0; i < paths.Length; i++)
+        {
+            var candidate = PhysicalPath(paths[i]);
+            if (candidate.Contains(':', StringComparison.Ordinal))
+            {
+                throw new ArgumentException("Safe path entry must not contain a path-list separator.", nameof(paths));
+            }
+
+            resolved[i] = candidate;
+        }
+
+        return string.Join(':', resolved);
+    }
+
     // SECURITY INVARIANT: INV-ENGINE-PINNED
     // A digest checked on one file must not authorize a different executable at the same path.
     internal static void CheckParents(string path)

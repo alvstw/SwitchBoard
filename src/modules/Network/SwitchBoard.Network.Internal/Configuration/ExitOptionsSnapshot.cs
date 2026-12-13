@@ -1,14 +1,14 @@
 using System.Text.Json;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
-using static SwitchBoard.Network.Persistence.StoredValue;
+using static SwitchBoard.Network.Internal.Configuration.CanonicalConfigJsonCodec;
 
-namespace SwitchBoard.Network.Persistence;
+namespace SwitchBoard.Network.Internal.Configuration;
 
 // The protocol selects one closed shape. No dictionary or extension data crosses this boundary.
 internal static class ExitOptionsSnapshot
 {
-    private static NetworkJson Json => NetworkJson.Default;
+    private static CanonicalConfigJsonContext Json => CanonicalConfigJsonContext.Default;
 
     internal static JsonElement Capture(ExitProtocolOptions value) => value switch
     {
@@ -33,7 +33,7 @@ internal static class ExitOptionsSnapshot
             new HttpFields(o.Username, o.Tls, o.SkipCertVerify, o.Sni), Json.HttpFields),
         TuicExitOptions o => JsonSerializer.SerializeToElement(
             new TuicFields(o.Sni, o.Alpn, o.SkipCertVerify, o.CongestionController, o.UdpRelayMode, o.ReduceRtt), Json.TuicFields),
-        _ => throw new InvalidDataException()
+        _ => throw new InvalidDataException(),
     };
 
     internal static ExitProtocolOptions Restore(ExitProtocol protocol, JsonElement fields) => protocol switch
@@ -47,7 +47,7 @@ internal static class ExitOptionsSnapshot
         ExitProtocol.Socks5 => fields.Deserialize(Json.Socks5Fields)?.Restore() ?? throw new JsonException(),
         ExitProtocol.Http => fields.Deserialize(Json.HttpFields)?.Restore() ?? throw new JsonException(),
         ExitProtocol.Tuic => fields.Deserialize(Json.TuicFields)?.Restore() ?? throw new JsonException(),
-        _ => throw new InvalidDataException()
+        _ => throw new InvalidDataException(),
     };
 }
 

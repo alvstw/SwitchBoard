@@ -133,7 +133,7 @@ public static class IpcFraming
         {
             frame = JsonSerializer.Deserialize(payload, IpcJsonContext.Default.IpcRequestFrame);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return new ProtocolViolationError("Malformed IPC request JSON.");
         }
@@ -208,7 +208,7 @@ public static class IpcFraming
         {
             frame = JsonSerializer.Deserialize(payload, IpcJsonContext.Default.IpcResponseFrame);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return new ProtocolViolationError("Malformed IPC response JSON.");
         }
@@ -283,7 +283,7 @@ public static class IpcFraming
 
             return UnitResult.Success();
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             return new ProtocolViolationError("IPC payload is not valid JSON.");
         }
@@ -346,8 +346,15 @@ public static class IpcFraming
     {
         JsonTokenType.StartObject => CheckNoDuplicateKeysInObject(ref reader),
         JsonTokenType.StartArray => CheckNoDuplicateKeysInArray(ref reader),
+        JsonTokenType.String => ValidateStringScalar(ref reader),
         _ => true,
     };
+
+    private static bool ValidateStringScalar(ref Utf8JsonReader reader)
+    {
+        _ = reader.GetString();
+        return true;
+    }
 
     private static bool IsValidRequestId(string? requestId)
     {

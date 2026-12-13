@@ -10,5 +10,7 @@ public interface IGuardTunnelHandle : IDisposable
     void InstallEngineSplitRoutes(string engineInterfaceName, IReadOnlyList<RoutePrefix> engineRoutes,
         IReadOnlyList<RoutePrefix> excludeRoutes, string? primaryIpv4Gateway, string? primaryIpv6Gateway);
 
+    bool VerifyEngineSplitRoutes();
+
     void RemoveEngineSplitRoutes();
 }

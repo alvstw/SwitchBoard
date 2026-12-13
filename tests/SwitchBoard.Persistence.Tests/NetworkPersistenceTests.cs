@@ -29,7 +29,7 @@ public sealed class NetworkPersistenceTests
         Assert.NotNull(revision);
         Assert.False(revision.MaterializedOnRoot);
         Assert.Equal(Digest, revision.CompiledSha256Hex);
-        Assert.Equal(NetworkConfigSnapshotCodec.Serialize(candidate.Config), revision.CanonicalSnapshotJson);
+        Assert.Equal(CanonicalConfigJsonCodec.Serialize(candidate.Config), revision.CanonicalSnapshotJson);
         foreach (var version in candidate.Secrets)
         {
             Assert.DoesNotContain(version.PayloadJson, revision.CanonicalSnapshotJson, StringComparison.Ordinal);
@@ -44,7 +44,7 @@ public sealed class NetworkPersistenceTests
         var loaded = (await reopened.LoadActiveAsync()).Value;
         Assert.NotNull(loaded);
         Assert.Equivalent(candidate.Config, loaded, strict: true);
-        Assert.Equal(revision.CanonicalSnapshotJson, NetworkConfigSnapshotCodec.Serialize(loaded));
+        Assert.Equal(revision.CanonicalSnapshotJson, CanonicalConfigJsonCodec.Serialize(loaded));
         Assert.IsType<ShadowsocksExitOptions>(loaded.Exits[0].Options);
         Assert.IsType<Socks5ExitOptions>(loaded.Exits[1].Options);
         var and = Assert.IsType<CompoundRoutingRule>(loaded.Rules[0]);
@@ -53,7 +53,8 @@ public sealed class NetworkPersistenceTests
         Assert.Equal(RuleKind.Or, or.Operator);
         Assert.Equal(RuleKind.Not, Assert.IsType<CompoundRuleCondition>(or.Conditions[1]).Operator);
         Assert.IsType<LeafRoutingRule>(loaded.Rules[^1]);
-        var versions = (await reopened.LoadSecretsForReferencesAsync(candidate.Secrets.Select(s => s.SecretId).ToArray())).Value;
+        var versions = (await reopened.LoadSecretsForReferencesAsync(
+            candidate.Secrets.Select(s => new SecretOwnerLookup(s.SecretId, s.OwnerKind, s.OwnerId)).ToArray())).Value;
         Assert.All(candidate.Secrets, s => Assert.Equal(s.PayloadJson, versions[s.SecretId]));
     }
 
@@ -141,8 +142,24 @@ public sealed class NetworkPersistenceTests
         Assert.IsType<ConflictError>((await TryStageAsync(store, configs, overwrite)).Error);
         Assert.Equal(new ConfigRevisionPointerState(1, 1, null), (await configs.GetRevisionStateAsync()).Value);
         Assert.Empty((await configs.ListPendingOperationsAsync()).Value);
-        var versions = (await configs.LoadSecretsForReferencesAsync([original.SecretId])).Value;
+        var versions = (await configs.LoadSecretsForReferencesAsync(
+            [new SecretOwnerLookup(original.SecretId, original.OwnerKind, original.OwnerId)])).Value;
         Assert.Equal(original.PayloadJson, versions[original.SecretId]);
+
+        // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+        // Reading a secret version under another owner ID or kind fails closed as NotFoundError (oracle-free).
+        var wrongOwnerIdRead = await configs.LoadSecretsForReferencesAsync(
+            [new SecretOwnerLookup(original.SecretId, original.OwnerKind, candidate.Config.Exits[1].Id)]);
+        Assert.IsType<NotFoundError>(wrongOwnerIdRead.Error);
+        var wrongOwnerKindRead = await configs.LoadSecretsForReferencesAsync(
+            [new SecretOwnerLookup(original.SecretId, SecretOwnerKind.ProxyProvider, original.OwnerId)]);
+        Assert.IsType<NotFoundError>(wrongOwnerKindRead.Error);
+        var conflictingOwnersRead = await configs.LoadSecretsForReferencesAsync(
+            [
+                new SecretOwnerLookup(original.SecretId, original.OwnerKind, original.OwnerId),
+                new SecretOwnerLookup(original.SecretId, original.OwnerKind, candidate.Config.Exits[1].Id),
+            ]);
+        Assert.IsType<InvalidValueError>(conflictingOwnersRead.Error);
     }
 
     [Theory]
@@ -231,7 +248,8 @@ public sealed class NetworkPersistenceTests
         foreach (var (index, candidate) in versions.Index())
         {
             var version = candidate.Secrets[0];
-            var read = await configs.LoadSecretsForReferencesAsync([version.SecretId]);
+            var read = await configs.LoadSecretsForReferencesAsync(
+                [new SecretOwnerLookup(version.SecretId, version.OwnerKind, version.OwnerId)]);
             if (index + 1 is 3 or 23)
             {
                 Assert.IsType<NotFoundError>(read.Error);
@@ -335,7 +353,7 @@ public sealed class NetworkPersistenceTests
     private static ValueTask<Result<StagedCandidateResult>> TryStageAsync(TestStore store,
         SqliteNetworkConfigStore configs, Candidate candidate) =>
         configs.StageCandidateAsync(EntityId.NewGuidV7(store.Clock), candidate.Config,
-            NetworkConfigSnapshotCodec.Serialize(candidate.Config), candidate.Secrets, ContentDigest.Create(Digest).Value,
+            CanonicalConfigJsonCodec.Serialize(candidate.Config), candidate.Secrets, ContentDigest.Create(Digest).Value,
             true, "operator", "update", store.Now);
 
     private static async Task<StagedCandidateResult> StageAsync(TestStore store, SqliteNetworkConfigStore configs,

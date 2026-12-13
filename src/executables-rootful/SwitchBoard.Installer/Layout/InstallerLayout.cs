@@ -52,6 +52,7 @@ public sealed class InstallerLayout
     public string RevisionStatePath => StateDir + "/revision-state.json";
     public string AnchorsDir => BaseDir + "/anchors";
     public string EngineDir => BaseDir + "/engine";
+    public string EngineRevisionsDir => EngineDir + "/revisions";
     public string EngineGeodataDir => EngineDir + "/geodata";
     public string EngineProvidersDir => EngineDir + "/providers";
     public string ActiveConfigPath => EngineDir + "/active.yaml";

@@ -4,7 +4,7 @@ using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Internal.Configuration;
 
-namespace SwitchBoard.Network.Mihomo.Compiler;
+namespace SwitchBoard.Network.Mihomo.Importer;
 
 /// <summary>Translates a single, untrusted legacy document. No file, engine or store access.</summary>
 public sealed class MihomoConfigImporter : IEngineConfigImporter

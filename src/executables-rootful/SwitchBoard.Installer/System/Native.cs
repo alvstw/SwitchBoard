@@ -25,6 +25,7 @@ internal struct FileStatus
     public long Size;
 
     public readonly bool IsRegularFile => (Mode & KindMask) == 0x8000;
+    public readonly bool IsSymbolicLink => (Mode & KindMask) == 0xA000;
 }
 
 /// <summary>

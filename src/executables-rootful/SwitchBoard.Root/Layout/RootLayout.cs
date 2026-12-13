@@ -49,6 +49,10 @@ public sealed class RootLayout
 
     public string RevisionConfigPath(long revision) => RevisionDir(revision) + "/config.yaml";
 
+    public string RevisionSnapshotPath(long revision) => RevisionDir(revision) + "/snapshot.json";
+
+    public string RevisionSnapshotPinPath(long revision) => RevisionDir(revision) + "/snapshot.sha256";
+
     internal static string PhysicalPath(string path) =>
         path.StartsWith("/var/", StringComparison.Ordinal) || path.StartsWith("/tmp/", StringComparison.Ordinal)
             ? "/private" + path : path;

@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using System.Text.Unicode;
@@ -7,252 +6,49 @@ using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Internal.Configuration;
+using static SwitchBoard.Network.Mihomo.MihomoProjectionWhitelist;
 
 namespace SwitchBoard.Network.Mihomo;
 
 /// <summary>
-/// Closed-schema structural block-YAML verifier for compiled <c>mihomo</c> configurations,
-/// executed on the untrusted payload both after compilation and independently inside <c>SwitchBoard.Root</c>.
+/// Verification policy passed to <see cref="MihomoConfigVerifier"/> specifying the materialized
+/// provider root directory and optional expected <see cref="GuardMode"/>.
+/// </summary>
+public sealed record MihomoVerificationPolicy(
+    string? ExpectedProviderRootPath = null,
+    GuardMode? ExpectedGuardMode = null);
+
+/// <summary>
+/// Closed-schema structural and semantic block-YAML verifier for compiled <c>mihomo v1.19.35</c> configurations,
+/// sharing <see cref="MihomoProjectionWhitelist"/> with <see cref="MihomoConfigCompiler"/> and
+/// <see cref="NetworkPolicyVerifier"/> with <see cref="NetworkConfiguration"/>.
 /// </summary>
 public sealed class MihomoConfigVerifier : IEngineConfigVerifier
 {
     // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG
-    // Explicit forbidden listener, controller, UI, secret, and external geodata keys rejected at any mapping scope.
-    public static IReadOnlyList<string> ForbiddenKeys { get; } =
-    [
-        "external-controller",
-        "external-controller-tls",
-        "external-controller-unix",
-        "external-controller-pipe",
-        "external-controller-cors",
-        "external-doh-server",
-        "external-ui",
-        "external-ui-name",
-        "external-ui-url",
-        "secret",
-        "tproxy-port",
-        "redir-port",
-        "geox-url",
-    ];
+    // Re-exports the single authoritative forbidden-key list from MihomoProjectionWhitelist.
+    public static IReadOnlyList<string> ForbiddenKeys => MihomoProjectionWhitelist.ForbiddenKeys;
 
-    private static readonly FrozenSet<string> ForbiddenKeySet =
-        FrozenSet.ToFrozenSet(ForbiddenKeys, StringComparer.OrdinalIgnoreCase);
+    public UnitResult Verify(
+        string compiledPayload,
+        string? expectedProviderRootPath = null,
+        GuardMode? expectedGuardMode = null) =>
+        VerifyYaml(compiledPayload, new MihomoVerificationPolicy(expectedProviderRootPath, expectedGuardMode));
 
-    private static readonly FrozenDictionary<string, FieldSpec> RootSchema = CreateSchema(
-    [
-        ("mixed-port", ValueKind.Scalar, SchemaId.Root),
-        ("port", ValueKind.Scalar, SchemaId.Root),
-        ("socks-port", ValueKind.Scalar, SchemaId.Root),
-        ("allow-lan", ValueKind.Scalar, SchemaId.Root),
-        ("bind-address", ValueKind.Scalar, SchemaId.Root),
-        ("interface-name", ValueKind.Scalar, SchemaId.Root),
-        ("mode", ValueKind.Scalar, SchemaId.Root),
-        ("ipv6", ValueKind.Scalar, SchemaId.Root),
-        ("log-level", ValueKind.Scalar, SchemaId.Root),
-        ("unified-delay", ValueKind.Scalar, SchemaId.Root),
-        ("tcp-concurrent", ValueKind.Scalar, SchemaId.Root),
-        ("keep-alive-interval", ValueKind.Scalar, SchemaId.Root),
-        ("geodata-mode", ValueKind.Scalar, SchemaId.Root),
-        ("geo-auto-update", ValueKind.Scalar, SchemaId.Root),
-        ("profile", ValueKind.Mapping, SchemaId.Profile),
-        ("tun", ValueKind.Mapping, SchemaId.Tun),
-        ("dns", ValueKind.Mapping, SchemaId.Dns),
-        ("sniffer", ValueKind.Mapping, SchemaId.Sniffer),
-        ("proxies", ValueKind.SequenceOfMappings, SchemaId.ProxyItem),
-        ("proxy-providers", ValueKind.Mapping, SchemaId.ProxyProvidersMap),
-        ("proxy-groups", ValueKind.SequenceOfMappings, SchemaId.ProxyGroupItem),
-        ("rule-providers", ValueKind.Mapping, SchemaId.RuleProvidersMap),
-        ("rules", ValueKind.SequenceOfScalars, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> ProfileSchema = CreateSchema(
-    [
-        ("store-selected", ValueKind.Scalar, SchemaId.Root),
-        ("store-fake-ip", ValueKind.Scalar, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> TunSchema = CreateSchema(
-    [
-        ("enable", ValueKind.Scalar, SchemaId.Root),
-        ("stack", ValueKind.Scalar, SchemaId.Root),
-        ("auto-route", ValueKind.Scalar, SchemaId.Root),
-        ("auto-redirect", ValueKind.Scalar, SchemaId.Root),
-        ("auto-detect-interface", ValueKind.Scalar, SchemaId.Root),
-        ("strict-route", ValueKind.Scalar, SchemaId.Root),
-        ("mtu", ValueKind.Scalar, SchemaId.Root),
-        ("endpoint-independent-nat", ValueKind.Scalar, SchemaId.Root),
-        ("dns-mode", ValueKind.Scalar, SchemaId.Root),
-        ("dns-hijack", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("route-address", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("route-exclude-address", ValueKind.SequenceOfScalars, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> DnsSchema = CreateSchema(
-    [
-        ("enable", ValueKind.Scalar, SchemaId.Root),
-        ("ipv6", ValueKind.Scalar, SchemaId.Root),
-        ("listen", ValueKind.Scalar, SchemaId.Root),
-        ("enhanced-mode", ValueKind.Scalar, SchemaId.Root),
-        ("fake-ip-range", ValueKind.Scalar, SchemaId.Root),
-        ("fake-ip-filter", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("default-nameserver", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("proxy-server-nameserver", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("nameserver", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("fallback", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("fallback-filter", ValueKind.Mapping, SchemaId.DnsFallbackFilter),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> DnsFallbackFilterSchema = CreateSchema(
-    [
-        ("geoip", ValueKind.Scalar, SchemaId.Root),
-        ("geoip-code", ValueKind.Scalar, SchemaId.Root),
-        ("geosite", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("ipcidr", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("domain", ValueKind.SequenceOfScalars, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> SnifferSchema = CreateSchema(
-    [
-        ("enable", ValueKind.Scalar, SchemaId.Root),
-        ("force-dns-mapping", ValueKind.Scalar, SchemaId.Root),
-        ("parse-pure-ip", ValueKind.Scalar, SchemaId.Root),
-        ("override-destination", ValueKind.Scalar, SchemaId.Root),
-        ("sniff", ValueKind.Mapping, SchemaId.SnifferSniff),
-        ("skip-domain", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("force-domain", ValueKind.SequenceOfScalars, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> SnifferSniffSchema = CreateSchema(
-    [
-        ("HTTP", ValueKind.Mapping, SchemaId.SnifferProtocolEntry),
-        ("TLS", ValueKind.Mapping, SchemaId.SnifferProtocolEntry),
-        ("QUIC", ValueKind.Mapping, SchemaId.SnifferProtocolEntry),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> SnifferProtocolEntrySchema = CreateSchema(
-    [
-        ("ports", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("override-destination", ValueKind.Scalar, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> ProxyItemSchema = CreateSchema(
-    [
-        ("name", ValueKind.Scalar, SchemaId.Root),
-        ("type", ValueKind.Scalar, SchemaId.Root),
-        ("server", ValueKind.Scalar, SchemaId.Root),
-        ("port", ValueKind.Scalar, SchemaId.Root),
-        ("password", ValueKind.Scalar, SchemaId.Root),
-        ("uuid", ValueKind.Scalar, SchemaId.Root),
-        ("private-key", ValueKind.Scalar, SchemaId.Root),
-        ("cipher", ValueKind.Scalar, SchemaId.Root),
-        ("alterId", ValueKind.Scalar, SchemaId.Root),
-        ("udp", ValueKind.Scalar, SchemaId.Root),
-        ("plugin", ValueKind.Scalar, SchemaId.Root),
-        ("plugin-opts", ValueKind.Mapping, SchemaId.PluginOpts),
-        ("sni", ValueKind.Scalar, SchemaId.Root),
-        ("servername", ValueKind.Scalar, SchemaId.Root),
-        ("alpn", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("tls", ValueKind.Scalar, SchemaId.Root),
-        ("skip-cert-verify", ValueKind.Scalar, SchemaId.Root),
-        ("network", ValueKind.Scalar, SchemaId.Root),
-        ("ws-opts", ValueKind.Mapping, SchemaId.WsOpts),
-        ("grpc-opts", ValueKind.Mapping, SchemaId.GrpcOpts),
-        ("flow", ValueKind.Scalar, SchemaId.Root),
-        ("client-fingerprint", ValueKind.Scalar, SchemaId.Root),
-        ("reality-opts", ValueKind.Mapping, SchemaId.RealityOpts),
-        ("obfs", ValueKind.Scalar, SchemaId.Root),
-        ("up", ValueKind.Scalar, SchemaId.Root),
-        ("down", ValueKind.Scalar, SchemaId.Root),
-        ("ip", ValueKind.Scalar, SchemaId.Root),
-        ("ipv6", ValueKind.Scalar, SchemaId.Root),
-        ("public-key", ValueKind.Scalar, SchemaId.Root),
-        ("mtu", ValueKind.Scalar, SchemaId.Root),
-        ("reserved", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("username", ValueKind.Scalar, SchemaId.Root),
-        ("congestion-controller", ValueKind.Scalar, SchemaId.Root),
-        ("udp-relay-mode", ValueKind.Scalar, SchemaId.Root),
-        ("reduce-rtt", ValueKind.Scalar, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> PluginOptsSchema = CreateSchema(
-    [
-        ("mode", ValueKind.Scalar, SchemaId.Root),
-        ("host", ValueKind.Scalar, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> WsOptsSchema = CreateSchema(
-    [
-        ("path", ValueKind.Scalar, SchemaId.Root),
-        ("headers", ValueKind.Mapping, SchemaId.WsHeaders),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> WsHeadersSchema = CreateSchema(
-    [
-        ("Host", ValueKind.Scalar, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> GrpcOptsSchema = CreateSchema(
-    [
-        ("grpc-service-name", ValueKind.Scalar, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> RealityOptsSchema = CreateSchema(
-    [
-        ("public-key", ValueKind.Scalar, SchemaId.Root),
-        ("short-id", ValueKind.Scalar, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> ProxyProviderEntrySchema = CreateSchema(
-    [
-        ("type", ValueKind.Scalar, SchemaId.Root),
-        ("path", ValueKind.Scalar, SchemaId.Root),
-        ("interval", ValueKind.Scalar, SchemaId.Root),
-        ("health-check", ValueKind.Mapping, SchemaId.ProxyProviderHealthCheck),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> ProxyProviderHealthCheckSchema = CreateSchema(
-    [
-        ("enable", ValueKind.Scalar, SchemaId.Root),
-        ("url", ValueKind.Scalar, SchemaId.Root),
-        ("interval", ValueKind.Scalar, SchemaId.Root),
-        ("timeout", ValueKind.Scalar, SchemaId.Root),
-        ("lazy", ValueKind.Scalar, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> ProxyGroupItemSchema = CreateSchema(
-    [
-        ("name", ValueKind.Scalar, SchemaId.Root),
-        ("type", ValueKind.Scalar, SchemaId.Root),
-        ("proxies", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("use", ValueKind.SequenceOfScalars, SchemaId.Root),
-        ("url", ValueKind.Scalar, SchemaId.Root),
-        ("interval", ValueKind.Scalar, SchemaId.Root),
-        ("timeout", ValueKind.Scalar, SchemaId.Root),
-        ("lazy", ValueKind.Scalar, SchemaId.Root),
-        ("strategy", ValueKind.Scalar, SchemaId.Root),
-    ]);
-
-    private static readonly FrozenDictionary<string, FieldSpec> RuleProviderEntrySchema = CreateSchema(
-    [
-        ("type", ValueKind.Scalar, SchemaId.Root),
-        ("behavior", ValueKind.Scalar, SchemaId.Root),
-        ("format", ValueKind.Scalar, SchemaId.Root),
-        ("path", ValueKind.Scalar, SchemaId.Root),
-        ("interval", ValueKind.Scalar, SchemaId.Root),
-    ]);
-
-    public UnitResult Verify(string compiledPayload, string? expectedProviderRootPath = null) =>
-        VerifyYaml(compiledPayload, expectedProviderRootPath);
-
-    // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG
+    // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG & INV-GUARD-ROUTES-DISJOINT & INV-NO-PRIV-DOWNLOADS
     // Treats compiled config YAML as untrusted opponent input: enforces <= 4 MiB valid UTF-8, zero NUL/control/Bidi/
-    // format/private-use/surrogate/tab characters, closed structural block-YAML parsing with exact quote backslash
-    // parity, zero duplicate or unknown keys, zero flow mappings/non-empty flow sequences/anchors/aliases/merge keys/
-    // directives/extra documents/explicit complex keys/tags/block scalars, mandatory top-level geo-auto-update: false
-    // (INV-NO-PRIV-DOWNLOADS), file-only materialized providers strictly inside expectedProviderRootPath with zero url:,
-    // loopback dns.listen (INV-DNS-LOOPBACK), and zero path traversal.
-    public static UnitResult VerifyYaml(ReadOnlySpan<byte> utf8Bytes, string? expectedProviderRootPath = null)
+    // format/private-use/surrogate/tab characters, exact-case closed structural block-YAML parsing driven by
+    // MihomoProjectionWhitelist, per-protocol proxy key restrictions (private-key only on WireGuard), shared
+    // NetworkPolicyVerifier semantics (bind-address vs allow-lan, loopback dns.listen, mandatory tun.dns-mode: disabled,
+    // non-zero tunnel routes, GuardTunnel auto-route/route-list prohibition), mandatory geo-auto-update: false,
+    // and file-only materialized providers strictly inside expectedProviderRootPath.
+    public static UnitResult VerifyYaml(ReadOnlySpan<byte> utf8Bytes, string? expectedProviderRootPath = null) =>
+        VerifyYaml(utf8Bytes, new MihomoVerificationPolicy(expectedProviderRootPath));
+
+    public static UnitResult VerifyYaml(ReadOnlySpan<byte> utf8Bytes, MihomoVerificationPolicy policy)
     {
+        ArgumentNullException.ThrowIfNull(policy);
+
         if (utf8Bytes.IsEmpty)
         {
             return new SecurityViolationError("Compiled config YAML must not be empty.");
@@ -269,12 +65,108 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
             return new SecurityViolationError("Compiled config YAML contains invalid UTF-8 bytes.");
         }
 
-        return VerifyYaml(Encoding.UTF8.GetString(utf8Bytes), expectedProviderRootPath);
+        return VerifyYaml(Encoding.UTF8.GetString(utf8Bytes), policy);
     }
 
-    public static UnitResult VerifyYaml(string yaml, string? expectedProviderRootPath = null)
+    public static UnitResult VerifyYaml(string yaml, string? expectedProviderRootPath = null) =>
+        VerifyYaml(yaml, new MihomoVerificationPolicy(expectedProviderRootPath));
+
+    private static ReadOnlySpan<byte> ZstdFrameMagic => [0x28, 0xB5, 0x2F, 0xFD];
+
+    // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG & INV-NO-PRIV-DOWNLOADS
+    // Enforces the same closed block-YAML and per-protocol ProxyItem whitelist on promoted proxy-provider
+    // and rule-provider files so untrusted provider payloads cannot smuggle forbidden keys, private-key file reads,
+    // or non-whitelisted proxy protocols into mihomo.
+    public static UnitResult VerifyProviderPayload(
+        string providerKind,
+        string fileName,
+        ReadOnlySpan<byte> payload,
+        int maxBytes = 16 * 1024 * 1024)
     {
-        if (ResolveProviderPrefix(expectedProviderRootPath, out var requiredProviderPrefix).TryGetError(out var rootError))
+        if (payload.IsEmpty)
+        {
+            return new SecurityViolationError("Provider payload must not be empty.");
+        }
+
+        if (payload.Length > maxBytes)
+        {
+            return new SecurityViolationError($"Provider payload exceeds {maxBytes} bytes.");
+        }
+
+        if (string.Equals(providerKind, "proxy", StringComparison.Ordinal))
+        {
+            if (!fileName.EndsWith(".yaml", StringComparison.Ordinal))
+            {
+                return new InvalidValueError("Proxy provider files must use the '.yaml' extension.");
+            }
+
+            if (!Utf8.IsValid(payload))
+            {
+                return new SecurityViolationError("Proxy provider YAML contains invalid UTF-8 bytes.");
+            }
+
+            return VerifyDocument(
+                Encoding.UTF8.GetString(payload),
+                SchemaId.ProxyProviderFile,
+                new MihomoVerificationPolicy(),
+                maxBytes);
+        }
+
+        if (string.Equals(providerKind, "rule", StringComparison.Ordinal))
+        {
+            if (fileName.EndsWith(".yaml", StringComparison.Ordinal))
+            {
+                if (!Utf8.IsValid(payload))
+                {
+                    return new SecurityViolationError("Rule provider YAML contains invalid UTF-8 bytes.");
+                }
+
+                return VerifyDocument(
+                    Encoding.UTF8.GetString(payload),
+                    SchemaId.RuleProviderFile,
+                    new MihomoVerificationPolicy(),
+                    maxBytes);
+            }
+
+            if (fileName.EndsWith(".txt", StringComparison.Ordinal))
+            {
+                if (!Utf8.IsValid(payload))
+                {
+                    return new SecurityViolationError("Text rule provider contains invalid UTF-8 bytes.");
+                }
+
+                var text = Encoding.UTF8.GetString(payload);
+                return ValidateSafeTextCharacters(text);
+            }
+
+            if (fileName.EndsWith(".mrs", StringComparison.Ordinal))
+            {
+                if (payload.Length < ZstdFrameMagic.Length || !payload[..ZstdFrameMagic.Length].SequenceEqual(ZstdFrameMagic))
+                {
+                    return new SecurityViolationError("Binary rule provider '.mrs' must begin with a valid Zstandard frame header.");
+                }
+
+                return UnitResult.Success();
+            }
+
+            return new InvalidValueError("Rule provider files must use '.yaml', '.txt', or '.mrs'.");
+        }
+
+        return new InvalidValueError("Unsupported provider kind.");
+    }
+
+    public static UnitResult VerifyYaml(string yaml, MihomoVerificationPolicy policy) =>
+        VerifyDocument(yaml, SchemaId.Root, policy, NetworkLimits.MaxCompiledConfigBytes);
+
+    private static UnitResult VerifyDocument(
+        string yaml,
+        SchemaId rootSchema,
+        MihomoVerificationPolicy policy,
+        int maxBytes)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+
+        if (ResolveProviderPrefix(policy.ExpectedProviderRootPath, out var requiredProviderPrefix).TryGetError(out var rootError))
         {
             return rootError;
         }
@@ -285,10 +177,10 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
         }
 
         var byteCount = Encoding.UTF8.GetByteCount(yaml);
-        if (byteCount > NetworkLimits.MaxCompiledConfigBytes)
+        if (byteCount > maxBytes)
         {
             return new SecurityViolationError(
-                $"Compiled config YAML exceeds {NetworkLimits.MaxCompiledConfigBytes} bytes.");
+                $"Compiled config YAML exceeds {maxBytes} bytes.");
         }
 
         if (ValidateSafeTextCharacters(yaml).TryGetError(out var charError))
@@ -297,7 +189,7 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
         }
 
         var stack = new Stack<ParseFrame>();
-        stack.Push(new ParseFrame(FrameKind.Mapping, SchemaId.Root, indent: 0, minIndent: 0));
+        stack.Push(new ParseFrame(FrameKind.Mapping, rootSchema, indent: 0, minIndent: 0));
 
         using var reader = new StringReader(yaml);
         string? rawLine;
@@ -368,7 +260,7 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
 
                 if (indent < top.Indent)
                 {
-                    if (ValidateFrameOnClose(stack.Pop(), requiredProviderPrefix, lineNumber).TryGetError(out var closeError))
+                    if (ValidateFrameOnClose(stack.Pop(), requiredProviderPrefix, policy, lineNumber).TryGetError(out var closeError))
                     {
                         return closeError;
                     }
@@ -380,7 +272,7 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
                     && top.Kind is FrameKind.SequenceOfScalars or FrameKind.SequenceOfMappings
                     && !isSeqItem)
                 {
-                    if (ValidateFrameOnClose(stack.Pop(), requiredProviderPrefix, lineNumber).TryGetError(out var closeError))
+                    if (ValidateFrameOnClose(stack.Pop(), requiredProviderPrefix, policy, lineNumber).TryGetError(out var closeError))
                     {
                         return closeError;
                     }
@@ -415,9 +307,14 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
                         return new SecurityViolationError($"Empty sequence scalar rejected at line {lineNumber}.");
                     }
 
-                    if (TryParseScalar(itemScalarSpan, lineNumber, out _).TryGetError(out var itemError))
+                    if (TryParseScalar(itemScalarSpan, lineNumber, out var itemScalar).TryGetError(out var itemError))
                     {
                         return itemError;
+                    }
+
+                    if (RecordSequenceScalarSemantics(current, itemScalar, lineNumber).TryGetError(out var seqSemError))
+                    {
+                        return seqSemError;
                     }
 
                     current.ItemCount++;
@@ -482,7 +379,7 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
 
         while (stack.Count > 0)
         {
-            if (ValidateFrameOnClose(stack.Pop(), requiredProviderPrefix, lineNumber).TryGetError(out var eofCloseError))
+            if (ValidateFrameOnClose(stack.Pop(), requiredProviderPrefix, policy, lineNumber).TryGetError(out var eofCloseError))
             {
                 return eofCloseError;
             }
@@ -586,7 +483,8 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
             return splitError;
         }
 
-        if (ForbiddenKeySet.Contains(key))
+        if (ForbiddenKeySet.Contains(key)
+            || (frame.Schema == SchemaId.Root && ForbiddenTopLevelKeySet.Contains(key)))
         {
             return new SecurityViolationError($"Forbidden key '{key}' rejected at line {lineNumber}.");
         }
@@ -611,6 +509,8 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
                 $"Unknown or disallowed key '{key}' in '{frame.Schema}' rejected at line {lineNumber}.");
         }
 
+        frame.ExactSeenKeys.Add(key);
+
         switch (spec.Kind)
         {
             case ValueKind.Mapping:
@@ -619,11 +519,25 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
                     return new SecurityViolationError($"Key '{key}' requires a block mapping at line {lineNumber}.");
                 }
 
+                if (frame.Schema == SchemaId.Root && string.Equals(key, "tun", StringComparison.Ordinal))
+                {
+                    frame.SawTunSection = true;
+                }
+
                 stack.Push(new ParseFrame(FrameKind.Mapping, spec.ChildSchema, indent: -1, minIndent: entryIndent + 1));
                 return UnitResult.Success();
 
             case ValueKind.SequenceOfScalars:
             case ValueKind.SequenceOfMappings:
+                if (frame.Schema == SchemaId.ProxyProviderFile && string.Equals(key, "proxies", StringComparison.Ordinal))
+                {
+                    frame.SawProxiesSection = true;
+                }
+                else if (frame.Schema == SchemaId.RuleProviderFile && string.Equals(key, "payload", StringComparison.Ordinal))
+                {
+                    frame.SawPayloadSection = true;
+                }
+
                 if (valueRaw is "[]")
                 {
                     return UnitResult.Success();
@@ -638,7 +552,20 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
                 var childKind = spec.Kind == ValueKind.SequenceOfScalars
                     ? FrameKind.SequenceOfScalars
                     : FrameKind.SequenceOfMappings;
-                stack.Push(new ParseFrame(childKind, spec.ChildSchema, indent: -1, minIndent: entryIndent));
+                List<NetworkCidr>? cidrTarget = null;
+                if (frame.Schema == SchemaId.Tun)
+                {
+                    if (string.Equals(key, "route-address", StringComparison.Ordinal))
+                    {
+                        cidrTarget = frame.TunRouteAddresses;
+                    }
+                    else if (string.Equals(key, "route-exclude-address", StringComparison.Ordinal))
+                    {
+                        cidrTarget = frame.TunRouteExcludeAddresses;
+                    }
+                }
+
+                stack.Push(new ParseFrame(childKind, spec.ChildSchema, indent: -1, minIndent: entryIndent, cidrTarget));
                 return UnitResult.Success();
 
             case ValueKind.Scalar:
@@ -660,6 +587,26 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
         }
     }
 
+    private static UnitResult RecordSequenceScalarSemantics(
+        ParseFrame frame,
+        ParsedScalar scalar,
+        int lineNumber)
+    {
+        if (frame.CidrTarget is null)
+        {
+            return UnitResult.Success();
+        }
+
+        if (!NetworkCidr.Create(scalar.Value).TryGetValue(out var cidr))
+        {
+            return new SecurityViolationError(
+                $"Invalid CIDR entry '{scalar.Value}' in tunnel route list at line {lineNumber}.");
+        }
+
+        frame.CidrTarget.Add(cidr);
+        return UnitResult.Success();
+    }
+
     private static UnitResult ValidateScalarSemantics(
         ParseFrame frame,
         string key,
@@ -668,9 +615,9 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
         int lineNumber)
     {
         // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
-        if (frame.Schema == SchemaId.Root && string.Equals(key, "geo-auto-update", StringComparison.OrdinalIgnoreCase))
+        if (frame.Schema == SchemaId.Root && string.Equals(key, "geo-auto-update", StringComparison.Ordinal))
         {
-            if (scalar.IsQuoted || !string.Equals(scalar.Value, "false", StringComparison.OrdinalIgnoreCase))
+            if (scalar.IsQuoted || !string.Equals(scalar.Value, "false", StringComparison.Ordinal))
             {
                 return new SecurityViolationError($"Key 'geo-auto-update' must be false at line {lineNumber}.");
             }
@@ -679,7 +626,70 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
             return UnitResult.Success();
         }
 
-        if (string.Equals(key, "path", StringComparison.OrdinalIgnoreCase))
+        if (frame.Schema == SchemaId.Root)
+        {
+            if (string.Equals(key, "allow-lan", StringComparison.Ordinal))
+            {
+                if (!TryParseStrictBool(scalar, out var allowLan))
+                {
+                    return new SecurityViolationError($"Key 'allow-lan' must be an unquoted boolean at line {lineNumber}.");
+                }
+
+                frame.AllowLan = allowLan;
+                return UnitResult.Success();
+            }
+
+            if (string.Equals(key, "bind-address", StringComparison.Ordinal))
+            {
+                frame.BindAddress = scalar.Value;
+                return UnitResult.Success();
+            }
+        }
+
+        if (frame.Schema == SchemaId.Tun)
+        {
+            if (string.Equals(key, "enable", StringComparison.Ordinal))
+            {
+                if (!TryParseStrictBool(scalar, out var tunEnable))
+                {
+                    return new SecurityViolationError($"Key 'tun.enable' must be an unquoted boolean at line {lineNumber}.");
+                }
+
+                frame.TunEnable = tunEnable;
+                return UnitResult.Success();
+            }
+
+            if (string.Equals(key, "auto-route", StringComparison.Ordinal))
+            {
+                if (!TryParseStrictBool(scalar, out var autoRoute))
+                {
+                    return new SecurityViolationError($"Key 'tun.auto-route' must be an unquoted boolean at line {lineNumber}.");
+                }
+
+                frame.TunAutoRoute = autoRoute;
+                return UnitResult.Success();
+            }
+
+            if (string.Equals(key, "dns-mode", StringComparison.Ordinal))
+            {
+                if (!string.Equals(scalar.Value, "disabled", StringComparison.Ordinal))
+                {
+                    return new SecurityViolationError(
+                        $"Key 'tun.dns-mode' must be 'disabled' at line {lineNumber}.");
+                }
+
+                frame.SawTunDnsModeDisabled = true;
+                return UnitResult.Success();
+            }
+        }
+
+        if (frame.Schema == SchemaId.ProxyItem && string.Equals(key, "type", StringComparison.Ordinal))
+        {
+            frame.ProxyType = scalar.Value;
+            return UnitResult.Success();
+        }
+
+        if (string.Equals(key, "path", StringComparison.Ordinal))
         {
             if (ContainsPathTraversal(scalar.Value))
             {
@@ -705,9 +715,9 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
 
         // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
         if (frame.Schema is SchemaId.ProxyProviderEntry or SchemaId.RuleProviderEntry
-            && string.Equals(key, "type", StringComparison.OrdinalIgnoreCase))
+            && string.Equals(key, "type", StringComparison.Ordinal))
         {
-            if (!string.Equals(scalar.Value, "file", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(scalar.Value, "file", StringComparison.Ordinal))
             {
                 return new SecurityViolationError(
                     $"Provider 'type' must be 'file' (got '{scalar.Value}') at line {lineNumber}.");
@@ -718,9 +728,9 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
         }
 
         // SECURITY INVARIANT: INV-DNS-LOOPBACK
-        if (frame.Schema == SchemaId.Dns && string.Equals(key, "listen", StringComparison.OrdinalIgnoreCase))
+        if (frame.Schema == SchemaId.Dns && string.Equals(key, "listen", StringComparison.Ordinal))
         {
-            if (LoopbackListenEndpoint.Create(scalar.Value).IsFailure)
+            if (NetworkPolicyVerifier.ValidateDnsListen(scalar.Value).IsFailure)
             {
                 return new SecurityViolationError(
                     $"DNS 'listen' must bind strictly to loopback (127.0.0.1:<port> or [::1]:<port>) at line {lineNumber}.");
@@ -730,7 +740,11 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
         return UnitResult.Success();
     }
 
-    private static UnitResult ValidateFrameOnClose(ParseFrame frame, string requiredProviderPrefix, int lineNumber)
+    private static UnitResult ValidateFrameOnClose(
+        ParseFrame frame,
+        string requiredProviderPrefix,
+        MihomoVerificationPolicy policy,
+        int lineNumber)
     {
         if (frame.Indent < 0)
         {
@@ -742,14 +756,93 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
             return new SecurityViolationError($"Empty sequence in '{frame.Schema}' rejected near line {lineNumber}.");
         }
 
-        // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
-        if (frame.Kind == FrameKind.Mapping && frame.Schema == SchemaId.Root && !frame.SawGeoAutoUpdateFalse)
+        if (frame.Kind != FrameKind.Mapping)
         {
-            return new SecurityViolationError("Top-level 'geo-auto-update: false' is mandatory.");
+            return UnitResult.Success();
+        }
+
+        // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS & INV-ROOT-CLOSED-CONFIG
+        if (frame.Schema == SchemaId.Root)
+        {
+            if (!frame.SawGeoAutoUpdateFalse)
+            {
+                return new SecurityViolationError("Top-level 'geo-auto-update: false' is mandatory.");
+            }
+
+            if (frame.BindAddress is not null
+                && NetworkPolicyVerifier.ValidateBindAddress(frame.AllowLan ?? false, frame.BindAddress).IsFailure)
+            {
+                return new SecurityViolationError(
+                    "Top-level 'bind-address' must be a loopback IP literal when 'allow-lan' is false.");
+            }
+
+            if (policy.ExpectedGuardMode == GuardMode.GuardTunnel && !frame.SawTunSection)
+            {
+                return new SecurityViolationError(
+                    "Top-level 'tun' section is mandatory when GuardTunnel mode is active.");
+            }
+
+            return UnitResult.Success();
+        }
+
+        if (frame.Schema == SchemaId.ProxyProviderFile)
+        {
+            if (!frame.SawProxiesSection)
+            {
+                return new SecurityViolationError("Proxy provider YAML must declare a 'proxies' section.");
+            }
+
+            return UnitResult.Success();
+        }
+
+        if (frame.Schema == SchemaId.RuleProviderFile)
+        {
+            if (!frame.SawPayloadSection)
+            {
+                return new SecurityViolationError("Rule provider YAML must declare a 'payload' section.");
+            }
+
+            return UnitResult.Success();
+        }
+
+        // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG & INV-GUARD-ROUTES-DISJOINT
+        if (frame.Schema == SchemaId.Tun)
+        {
+            return NetworkPolicyVerifier.ValidateCompiledTunnelPolicy(
+                tunnelEnabled: frame.TunEnable ?? false,
+                autoRoute: frame.TunAutoRoute ?? false,
+                tunnelDnsMutationDisabled: frame.SawTunDnsModeDisabled,
+                routeAddresses: frame.TunRouteAddresses,
+                routeExcludeAddresses: frame.TunRouteExcludeAddresses,
+                expectedGuardMode: policy.ExpectedGuardMode);
+        }
+
+        // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG
+        // Restrict every proxy item strictly to keys whitelisted for its declared protocol so private-key
+        // can never be supplied on non-WireGuard protocols where mihomo reads local filesystem files as root.
+        if (frame.Schema == SchemaId.ProxyItem)
+        {
+            if (frame.ProxyType is null
+                || !ProxyAllowedKeysByType.TryGetValue(frame.ProxyType, out var allowedKeys))
+            {
+                return new SecurityViolationError(
+                    $"Proxy entry near line {lineNumber} has missing or disallowed 'type'.");
+            }
+
+            foreach (var seenKey in frame.ExactSeenKeys)
+            {
+                if (!allowedKeys.Contains(seenKey))
+                {
+                    return new SecurityViolationError(
+                        $"Key '{seenKey}' is not allowed for proxy type '{frame.ProxyType}' near line {lineNumber}.");
+                }
+            }
+
+            return UnitResult.Success();
         }
 
         // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
-        if (frame.Kind == FrameKind.Mapping && frame.Schema is SchemaId.ProxyProviderEntry or SchemaId.RuleProviderEntry)
+        if (frame.Schema is SchemaId.ProxyProviderEntry or SchemaId.RuleProviderEntry)
         {
             if (!frame.SawProviderTypeFile)
             {
@@ -765,6 +858,27 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
         }
 
         return UnitResult.Success();
+    }
+
+    private static bool TryParseStrictBool(ParsedScalar scalar, out bool value)
+    {
+        if (!scalar.IsQuoted)
+        {
+            if (string.Equals(scalar.Value, "true", StringComparison.Ordinal))
+            {
+                value = true;
+                return true;
+            }
+
+            if (string.Equals(scalar.Value, "false", StringComparison.Ordinal))
+            {
+                value = false;
+                return true;
+            }
+        }
+
+        value = false;
+        return false;
     }
 
     private static bool IsValidRelativeProviderPath(ReadOnlySpan<char> relativePath)
@@ -793,52 +907,6 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
         }
 
         return true;
-    }
-
-    private static bool TryResolveFieldSpec(SchemaId schema, string key, out FieldSpec spec)
-    {
-        if (schema == SchemaId.ProxyProvidersMap)
-        {
-            spec = new FieldSpec(ValueKind.Mapping, SchemaId.ProxyProviderEntry);
-            return true;
-        }
-
-        if (schema == SchemaId.RuleProvidersMap)
-        {
-            spec = new FieldSpec(ValueKind.Mapping, SchemaId.RuleProviderEntry);
-            return true;
-        }
-
-        var map = schema switch
-        {
-            SchemaId.Root => RootSchema,
-            SchemaId.Profile => ProfileSchema,
-            SchemaId.Tun => TunSchema,
-            SchemaId.Dns => DnsSchema,
-            SchemaId.DnsFallbackFilter => DnsFallbackFilterSchema,
-            SchemaId.Sniffer => SnifferSchema,
-            SchemaId.SnifferSniff => SnifferSniffSchema,
-            SchemaId.SnifferProtocolEntry => SnifferProtocolEntrySchema,
-            SchemaId.ProxyItem => ProxyItemSchema,
-            SchemaId.PluginOpts => PluginOptsSchema,
-            SchemaId.WsOpts => WsOptsSchema,
-            SchemaId.WsHeaders => WsHeadersSchema,
-            SchemaId.GrpcOpts => GrpcOptsSchema,
-            SchemaId.RealityOpts => RealityOptsSchema,
-            SchemaId.ProxyProviderEntry => ProxyProviderEntrySchema,
-            SchemaId.ProxyProviderHealthCheck => ProxyProviderHealthCheckSchema,
-            SchemaId.ProxyGroupItem => ProxyGroupItemSchema,
-            SchemaId.RuleProviderEntry => RuleProviderEntrySchema,
-            _ => null,
-        };
-
-        if (map is not null && map.TryGetValue(key, out spec))
-        {
-            return true;
-        }
-
-        spec = default;
-        return false;
     }
 
     private static UnitResult ValidateSafeTextCharacters(string text)
@@ -1427,26 +1495,6 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
         return true;
     }
 
-    private static FrozenDictionary<string, FieldSpec> CreateSchema(
-        ReadOnlySpan<(string Key, ValueKind Kind, SchemaId ChildSchema)> entries)
-    {
-        var dict = new Dictionary<string, FieldSpec>(entries.Length, StringComparer.OrdinalIgnoreCase);
-        foreach (var (key, kind, childSchema) in entries)
-        {
-            dict.Add(key, new FieldSpec(kind, childSchema));
-        }
-
-        return dict.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
-    }
-
-    private enum ValueKind
-    {
-        Scalar,
-        Mapping,
-        SequenceOfScalars,
-        SequenceOfMappings,
-    }
-
     private enum FrameKind
     {
         Mapping,
@@ -1454,35 +1502,14 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
         SequenceOfMappings,
     }
 
-    private enum SchemaId
-    {
-        Root,
-        Profile,
-        Tun,
-        Dns,
-        DnsFallbackFilter,
-        Sniffer,
-        SnifferSniff,
-        SnifferProtocolEntry,
-        ProxyItem,
-        PluginOpts,
-        WsOpts,
-        WsHeaders,
-        GrpcOpts,
-        RealityOpts,
-        ProxyProvidersMap,
-        ProxyProviderEntry,
-        ProxyProviderHealthCheck,
-        ProxyGroupItem,
-        RuleProvidersMap,
-        RuleProviderEntry,
-    }
-
-    private readonly record struct FieldSpec(ValueKind Kind, SchemaId ChildSchema);
-
     private readonly record struct ParsedScalar(string Value, bool IsQuoted);
 
-    private sealed class ParseFrame(FrameKind kind, SchemaId schema, int indent, int minIndent)
+    private sealed class ParseFrame(
+        FrameKind kind,
+        SchemaId schema,
+        int indent,
+        int minIndent,
+        List<NetworkCidr>? cidrTarget = null)
     {
         public FrameKind Kind { get; } = kind;
 
@@ -1492,14 +1519,40 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
 
         public int MinIndent { get; } = minIndent;
 
+        public List<NetworkCidr>? CidrTarget { get; } = cidrTarget;
+
         public HashSet<string> SeenKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public List<string> ExactSeenKeys { get; } = [];
 
         public int ItemCount { get; set; }
 
         public bool SawGeoAutoUpdateFalse { get; set; }
 
+        public bool SawTunSection { get; set; }
+
+        public bool? AllowLan { get; set; }
+
+        public string? BindAddress { get; set; }
+
+        public bool? TunEnable { get; set; }
+
+        public bool? TunAutoRoute { get; set; }
+
+        public bool SawTunDnsModeDisabled { get; set; }
+
+        public List<NetworkCidr> TunRouteAddresses { get; } = [];
+
+        public List<NetworkCidr> TunRouteExcludeAddresses { get; } = [];
+
+        public string? ProxyType { get; set; }
+
         public bool SawProviderTypeFile { get; set; }
 
         public bool SawProviderPath { get; set; }
+
+        public bool SawProxiesSection { get; set; }
+
+        public bool SawPayloadSection { get; set; }
     }
 }

@@ -41,6 +41,8 @@ public abstract class DarwinFiles
         return result;
     }
 
+    internal string PhysicalPath(string path) => CheckedPath(path);
+
     protected string CheckedPath(string path)
     {
         if (!Path.IsPathFullyQualified(path) || path != Path.GetFullPath(path) ||

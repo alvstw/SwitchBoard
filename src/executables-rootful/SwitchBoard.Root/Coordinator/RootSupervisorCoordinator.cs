@@ -38,6 +38,7 @@ public sealed partial class RootSupervisorCoordinator : IAsyncDisposable
     private volatile ConfigRevisionState _revision = ConfigRevisionState.Initial;
     private volatile GuardState _guard = GuardState.Initial;
     private volatile RevisionOutcomeRecord? _outcome;
+    private volatile NetworkManagementPlan? _activePlan;
     private long _operationId;
     private int _disposed;
 

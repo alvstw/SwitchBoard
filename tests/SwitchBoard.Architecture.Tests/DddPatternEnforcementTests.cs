@@ -25,8 +25,8 @@ using SwitchBoard.Network.Http;
 using SwitchBoard.Network.Internal.Configuration;
 using SwitchBoard.Network.MacOS;
 using SwitchBoard.Network.Mihomo;
-using SwitchBoard.Network.Mihomo.Compiler;
 using SwitchBoard.Network.Mihomo.Control;
+using SwitchBoard.Network.Mihomo.Importer;
 using SwitchBoard.Network.Persistence;
 using SwitchBoard.Platform.Abstractions;
 using SwitchBoard.Platform.Application.Messaging;
@@ -74,7 +74,7 @@ public sealed class DddPatternEnforcementTests
     private static readonly Assembly NetworkMacOsAssembly = typeof(MacRouteTableReader).Assembly;
     private static readonly Assembly NetworkHttpAssembly = typeof(OutboundAddressPolicy).Assembly;
     private static readonly Assembly NetworkMihomoAssembly = typeof(MihomoConstants).Assembly;
-    private static readonly Assembly NetworkMihomoCompilerAssembly = typeof(MihomoConfigCompiler).Assembly;
+    private static readonly Assembly NetworkMihomoImporterAssembly = typeof(MihomoConfigImporter).Assembly;
     private static readonly Assembly NetworkMihomoControlAssembly = typeof(MihomoSocketControllerClient).Assembly;
 
     private static readonly Assembly MachineContractsAssembly = typeof(Protection).Assembly;
@@ -122,7 +122,7 @@ public sealed class DddPatternEnforcementTests
         NetworkMacOsAssembly,
         NetworkHttpAssembly,
         NetworkMihomoAssembly,
-        NetworkMihomoCompilerAssembly,
+        NetworkMihomoImporterAssembly,
         NetworkMihomoControlAssembly,
         .. MachineAssemblies,
     ];
@@ -472,20 +472,22 @@ public sealed class DddPatternEnforcementTests
     }
 
     [Fact]
-    public void MihomoVerifierAndCompiler_AreMutuallyDecoupled()
+    public void MihomoAdapterAndLegacyImporter_AreMutuallyDecoupled()
     {
-        var verifierRefs = GetReferencedAssemblyNames(NetworkMihomoAssembly);
-        var compilerRefs = GetReferencedAssemblyNames(NetworkMihomoCompilerAssembly);
+        var adapterRefs = GetReferencedAssemblyNames(NetworkMihomoAssembly);
+        var importerRefs = GetReferencedAssemblyNames(NetworkMihomoImporterAssembly);
 
-        Assert.Contains("SwitchBoard.Kernel", verifierRefs);
-        Assert.Contains("SwitchBoard.Network.Internal", verifierRefs);
-        Assert.Contains("SwitchBoard.Kernel", compilerRefs);
-        Assert.Contains("SwitchBoard.Network.Internal", compilerRefs);
+        Assert.Contains("SwitchBoard.Kernel", adapterRefs);
+        Assert.Contains("SwitchBoard.Network.Internal", adapterRefs);
+        Assert.Contains("SwitchBoard.Kernel", importerRefs);
+        Assert.Contains("SwitchBoard.Network.Internal", importerRefs);
 
-        Assert.DoesNotContain("SwitchBoard.Network.Mihomo.Compiler", verifierRefs);
-        Assert.DoesNotContain("SwitchBoard.Network.Mihomo", compilerRefs);
-        Assert.DoesNotContain("SwitchBoard.Network.Mihomo.Control", verifierRefs);
-        Assert.DoesNotContain("SwitchBoard.Network.Mihomo.Control", compilerRefs);
+        Assert.DoesNotContain("SwitchBoard.Network.Mihomo.Importer", adapterRefs);
+        Assert.DoesNotContain("SwitchBoard.Network.Mihomo", importerRefs);
+        Assert.DoesNotContain("SwitchBoard.Network.Mihomo.Control", adapterRefs);
+        Assert.DoesNotContain("SwitchBoard.Network.Mihomo.Control", importerRefs);
+        Assert.DoesNotContain("SwitchBoard.Network.Mihomo.Importer", GetReferencedAssemblyNames(RootAssembly));
+        Assert.DoesNotContain("SwitchBoard.Network.Mihomo.Importer", GetReferencedAssemblyNames(InstallerAssembly));
     }
 
     [Fact]

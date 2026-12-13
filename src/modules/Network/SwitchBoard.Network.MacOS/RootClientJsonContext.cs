@@ -23,7 +23,7 @@ internal sealed record RevisionOutcomeRecord(long ActiveRevision, long PreviousG
     string LastOutcome, DateTimeOffset UpdatedAtUtc, int SchemaVersion = 1, long? InFlightRevision = null);
 
 internal sealed record ConfigSubmitRevisionRequest(long Revision, long ExpectedActiveRevision, string ContentDigest,
-    string CompiledYaml, bool RequiresRestart)
+    string CanonicalSnapshotJson, IReadOnlyDictionary<Guid, string>? ResolvedSecrets = null)
 {
     // SECURITY INVARIANT: INV-SECRETS-ISOLATED
     public override string ToString() => $"ConfigSubmitRevisionRequest({Revision})";

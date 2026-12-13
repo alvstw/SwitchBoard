@@ -85,6 +85,10 @@ internal sealed class ControlSocketServer(ControlSocketLease lease, ControlDispa
         {
             // Peer disconnected, the read/write deadline elapsed or shutdown interrupted the exchange.
         }
+        catch (Exception)
+        {
+            // Isolate unexpected connection faults to this peer so the server loop and shutdown stay clean.
+        }
     }
 
     private static async Task ReplyAsync(NetworkStream stream, IpcResponseFrame response, CancellationToken stop)

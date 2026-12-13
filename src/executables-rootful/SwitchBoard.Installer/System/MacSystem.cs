@@ -4,10 +4,12 @@ using System.Globalization;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using SwitchBoard.Installer.Layout;
+using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Mihomo;
 using SwitchBoard.Release;
 using SwitchBoard.Transport;
@@ -283,38 +285,141 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
         }
     }
 
-    public void VerifyEngineConfigOffline(string enginePath, string configPath)
+    // SECURITY INVARIANT: PRES-ROOT-PLACEMENT & INV-ROOT-CLOSED-CONFIG & INV-NO-PRIV-DOWNLOADS
+    // Resolve active.yaml strictly to engine/revisions/rev-<N>/config.yaml, verify its pin and schema,
+    // stage a private snapshot plus required geodata inside engine/, and validate offline under sandbox-exec.
+    public void VerifyEngineConfigOffline(string enginePath, string configPath) =>
+        new OfflineConfigVerifier(this, _layout, (executable, arguments, environment) => RunWithEnvironment(executable, environment, arguments))
+            .Verify(enginePath, configPath);
+
+    internal sealed class OfflineConfigVerifier(
+        DarwinFiles files,
+        InstallerLayout layout,
+        Action<string, string[], IReadOnlyDictionary<string, string>?> run)
     {
-        if (configPath != _layout.ActiveConfigPath || !enginePath.StartsWith(_layout.ReleasesDir + "/", StringComparison.Ordinal))
+        internal OfflineConfigVerifier(DarwinFiles files, InstallerLayout layout, Action<string, string[]> run)
+            : this(files, layout, (executable, arguments, _) => run(executable, arguments))
         {
-            throw new IOException("Unexpected validation paths.");
+        }
+        internal void Verify(string enginePath, string configPath)
+        {
+            if (configPath != layout.ActiveConfigPath || !enginePath.StartsWith(layout.ReleasesDir + "/", StringComparison.Ordinal))
+            {
+                throw new IOException("Unexpected validation paths.");
+            }
+
+            var target = files.ReadLink(configPath);
+            if (target is null)
+            {
+                return; // No configuration has been activated yet.
+            }
+
+            if (Native.LinkStatus(files.PhysicalPath(configPath), out var link) != 0 ||
+                !link.IsSymbolicLink || (!files.IsSandbox && link.Owner != 0))
+            {
+                throw new IOException("Unsafe active configuration link.");
+            }
+
+            var revision = ParseRevision(Path.GetFileName(Path.GetDirectoryName(target)));
+            if (revision == 0)
+            {
+                throw new IOException("Active configuration link does not point to a valid revision.");
+            }
+
+            var revisionDir = FormattableString.Invariant($"{layout.EngineRevisionsDir}/rev-{revision}");
+            var revisionConfig = revisionDir + "/config.yaml";
+            var revisionPin = revisionDir + "/sha256";
+            if (!string.Equals(target, files.PhysicalPath(revisionConfig), StringComparison.Ordinal))
+            {
+                throw new IOException("Active configuration link escapes the revisions directory.");
+            }
+
+            if (!files.HasPermissions(revisionConfig, Modes.PrivateFile, RootUser, WheelGroup) ||
+                !files.HasPermissions(revisionPin, Modes.PrivateFile, RootUser, WheelGroup))
+            {
+                throw new IOException("Unsafe active configuration permissions.");
+            }
+
+            var configBytes = files.ReadFileBounded(revisionConfig, NetworkLimits.MaxCompiledConfigBytes);
+            var pinBytes = files.ReadFileBounded(revisionPin, 64);
+            var expectedDigest = Encoding.ASCII.GetString(pinBytes);
+            var actualDigest = Convert.ToHexStringLower(SHA256.HashData(configBytes));
+            if (configBytes.Length == 0 || !string.Equals(actualDigest, expectedDigest, StringComparison.Ordinal))
+            {
+                throw new IOException("Active configuration digest mismatch.");
+            }
+
+            if (MihomoConfigVerifier.VerifyYaml(configBytes, layout.EngineProvidersDir).IsFailure)
+            {
+                throw new IOException("Active configuration failed structural verification.");
+            }
+
+            if (!files.HasPermissions(enginePath, Modes.PublicDir, RootUser, WheelGroup))
+            {
+                throw new IOException("Unsafe staged engine permissions.");
+            }
+
+            var scratch = layout.EngineDir + "/verify-" + Guid.NewGuid().ToString("N");
+            var physicalScratch = files.PhysicalPath(scratch);
+            if (physicalScratch.Any(ch => ch is '"' or '\\' || char.IsControl(ch)))
+            {
+                throw new IOException("Unsafe validation directory path.");
+            }
+
+            files.EnsureDirectory(scratch, Modes.PrivateDir, RootUser, WheelGroup);
+            try
+            {
+                var stagedConfig = scratch + "/active.yaml";
+                files.PlaceFileAtomically(stagedConfig, configBytes, Modes.PrivateFile, RootUser, WheelGroup);
+
+                var yaml = Encoding.UTF8.GetString(configBytes);
+                foreach (var asset in MihomoGeodataCatalog.RequiredAssets(yaml))
+                {
+                    var source = layout.EngineGeodataDir + "/" + asset.StoredFileName;
+                    if (!files.Exists(source) && asset.EngineFileName != asset.StoredFileName)
+                    {
+                        source = layout.EngineGeodataDir + "/" + asset.EngineFileName;
+                    }
+
+                    if (!files.Exists(source))
+                    {
+                        throw new IOException("Required geodata asset is not installed.");
+                    }
+
+                    var assetBytes = files.ReadFileBounded(source, MihomoGeodataCatalog.MaxAssetBytes);
+                    files.PlaceFileAtomically(scratch + "/" + asset.EngineFileName, assetBytes,
+                        Modes.PrivateFile, RootUser, WheelGroup);
+                }
+
+                var safeProviders = files.PhysicalPath(layout.EngineProvidersDir);
+                if (safeProviders.Contains(':', StringComparison.Ordinal))
+                {
+                    throw new IOException("Unsafe providers directory path.");
+                }
+
+                run("/usr/bin/sandbox-exec",
+                [
+                    "-p",
+                    "(version 1)(allow default)(deny network*)(deny process-fork)(deny file-write*)" +
+                    "(allow file-write* (subpath \"" + physicalScratch + "\"))",
+                    files.PhysicalPath(enginePath),
+                    "-d",
+                    physicalScratch,
+                    "-t",
+                    "-f",
+                    files.PhysicalPath(stagedConfig),
+                ],
+                new Dictionary<string, string>(StringComparer.Ordinal) { ["SAFE_PATHS"] = safeProviders });
+            }
+            finally
+            {
+                files.DeleteDirectoryRecursive(scratch);
+            }
         }
 
-        if (!Exists(configPath))
-        {
-            return; // No configuration has been activated yet.
-        }
-
-        if (Native.LinkStatus(configPath, out var config) != 0 || !config.IsRegularFile ||
-            config.Links != 1 || config.Owner != 0 || (config.Mode & 0x3F) != 0 ||
-            Native.LinkStatus(enginePath, out var engine) != 0 || !engine.IsRegularFile ||
-            engine.Links != 1 || engine.Owner != 0 || (engine.Mode & 0x12) != 0)
-        {
-            throw new IOException("Unsafe active configuration or staged engine permissions.");
-        }
-
-        var scratch = _layout.StateDir + "/verify-" + Guid.NewGuid().ToString("N");
-        EnsureDirectory(scratch, Modes.PrivateDir, RootUser, WheelGroup);
-        try
-        {
-            Run("/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)(deny process-fork)" +
-                "(deny file-write*)(allow file-write* (subpath \"" + scratch + "\"))",
-                enginePath, "-d", scratch, "-t", "-f", configPath);
-        }
-        finally
-        {
-            DeleteDirectoryRecursive(scratch);
-        }
+        private static long ParseRevision(string? name) =>
+            name is not null && name.StartsWith("rev-", StringComparison.Ordinal) && name.Length > 4 && name[4] != '0' &&
+            long.TryParse(name.AsSpan(4), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0 ? n : 0;
     }
 
     public void RequestRootLocalUnseal(string localSockPath)
@@ -374,14 +479,26 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
         }
     }
 
-    private static string Run(string executable, params string[] arguments)
+    internal static string Run(string executable, params string[] arguments) =>
+        RunWithEnvironment(executable, null, arguments);
+
+    internal static string RunWithEnvironment(
+        string executable,
+        IReadOnlyDictionary<string, string>? environment,
+        params string[] arguments)
     {
-        var result = Execute(executable, arguments);
+        var result = Execute(executable, environment, arguments);
         return result.ExitCode == 0 ? result.Output :
             throw new IOException($"{Path.GetFileName(executable)} failed with exit code {result.ExitCode}.");
     }
 
-    private static (int ExitCode, string Output, string Error) Execute(string executable, params string[] arguments)
+    private static (int ExitCode, string Output, string Error) Execute(string executable, params string[] arguments) =>
+        Execute(executable, null, arguments);
+
+    private static (int ExitCode, string Output, string Error) Execute(
+        string executable,
+        IReadOnlyDictionary<string, string>? environment,
+        params string[] arguments)
     {
         var start = new ProcessStartInfo(executable)
         {
@@ -393,6 +510,13 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
         };
         start.Environment.Clear();
         start.Environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin";
+        if (environment is not null)
+        {
+            foreach (var (key, value) in environment)
+            {
+                start.Environment[key] = value;
+            }
+        }
         foreach (var argument in arguments)
         {
             start.ArgumentList.Add(argument);

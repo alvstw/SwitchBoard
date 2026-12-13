@@ -7,18 +7,19 @@ using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Internal.Configuration;
 
-namespace SwitchBoard.Network.Mihomo.Compiler;
+namespace SwitchBoard.Network.Mihomo;
 
 /// <summary>
 /// Deterministic zero-NuGet compiler translating a validated <see cref="NetworkConfiguration"/> aggregate
-/// and in-memory resolved exit secrets into a closed block-YAML <c>mihomo v1.19.34</c> configuration payload.
+/// and in-memory resolved exit secrets into a closed block-YAML <c>mihomo v1.19.35</c> configuration payload,
+/// strictly aligned with <see cref="MihomoProjectionWhitelist"/> and self-verified through <see cref="IEngineConfigVerifier"/>.
 /// </summary>
 public sealed class MihomoConfigCompiler : IEngineConfigCompiler
 {
-    public const string DefaultProviderRootPath = "/Library/Application Support/SwitchBoard/engine/providers";
+    public const string DefaultProviderRootPath = MihomoConstants.DefaultProviderRootPath;
 
-    private const string ProxyProviderSubdirectory = "proxy";
-    private const string RuleProviderSubdirectory = "rule";
+    private const string ProxyProviderSubdirectory = MihomoConstants.ProxyProviderSubdirectory;
+    private const string RuleProviderSubdirectory = MihomoConstants.RuleProviderSubdirectory;
     private const int MaxProviderSlugLength = 32;
     private const int ProviderHashPrefixHexLength = 12;
 
@@ -29,9 +30,10 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
         SniffProtocol.Quic,
     ];
 
-    private readonly IEngineConfigVerifier? _verifier;
+    private readonly IEngineConfigVerifier _verifier;
 
-    public MihomoConfigCompiler(IEngineConfigVerifier? verifier = null) => _verifier = verifier;
+    public MihomoConfigCompiler(IEngineConfigVerifier? verifier = null) =>
+        _verifier = verifier ?? new MihomoConfigVerifier();
 
     public Result<CompiledEngineConfig> Compile(
         NetworkConfiguration configuration,
@@ -50,15 +52,16 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
             return new InvalidValueError(rootPathError, nameof(materializedProviderRootPath));
         }
 
-        var engineTunnelRoutes = ExtractCidrValues(configuration.EffectiveEngineTunnelRoutes());
-        var routeExclusions = ExtractCidrValues(configuration.EffectiveRouteExclusions());
-        var guardTunnelRoutes = ExtractCidrValues(configuration.EffectiveGuardTunnelRoutes());
+        var plan = configuration.CreateManagementPlan();
+        var engineTunnelRoutes = ExtractCidrValues(plan.EngineTunnelRoutes);
+        var routeExclusions = ExtractCidrValues(plan.EngineRouteExclusions);
+        var guardTunnelRoutes = ExtractCidrValues(plan.GuardTunnelRoutes);
 
         var sb = new StringBuilder(4096);
 
         RenderBasicSection(sb, configuration.Basic);
         RenderProfileSection(sb, configuration.Profile);
-        RenderTunSection(sb, configuration, engineTunnelRoutes, routeExclusions);
+        RenderTunSection(sb, configuration.Tunnel, plan, engineTunnelRoutes, routeExclusions);
         RenderDnsSection(sb, configuration.Dns);
         RenderSnifferSection(sb, configuration.Sniffer);
 
@@ -76,14 +79,14 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
         var utf8Bytes = Encoding.UTF8.GetBytes(yaml);
 
         // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG
-        // Enforce the compiled payload byte cap and optionally self-check through IEngineConfigVerifier.
+        // Enforce the compiled payload byte cap and always self-verify against the closed whitelist and guard policy.
         if (utf8Bytes.Length > NetworkLimits.MaxCompiledConfigBytes)
         {
             return new SecurityViolationError(
                 $"Compiled engine configuration exceeds maximum size of {NetworkLimits.MaxCompiledConfigBytes.ToString(CultureInfo.InvariantCulture)} bytes.");
         }
 
-        if (_verifier is not null && _verifier.Verify(yaml, providerRootPath).TryGetError(out var verifyError))
+        if (_verifier.Verify(yaml, providerRootPath, plan.EffectiveGuardMode).TryGetError(out var verifyError))
         {
             return verifyError;
         }
@@ -242,26 +245,19 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
 
     private static void RenderTunSection(
         StringBuilder sb,
-        NetworkConfiguration configuration,
+        TunnelSettings tun,
+        NetworkManagementPlan plan,
         string[] engineTunnelRoutes,
         string[] routeExclusions)
     {
-        var tun = configuration.Tunnel;
-        var effectiveEnable = configuration.Traffic.Mode == TrafficMode.Tun && tun.Enable;
-        var guardTunnelActive = configuration.Traffic.Mode == TrafficMode.Tun
-            && configuration.Traffic.GuardMode == GuardMode.GuardTunnel;
-
         // SECURITY INVARIANT: INV-GUARD-ROUTES-DISJOINT
         // Strategy 2 projects auto-route: false and omits route-address/route-exclude-address under GuardTunnel
-        // so SwitchBoard.Root exclusively installs /(k+1) routes on the engine tunnel interface, and always
-        // projects dns-mode: disabled so sing-tun never competes with Root's session-scoped SCDynamicStore DNS.
-        var effectiveAutoRoute = effectiveEnable && !guardTunnelActive && tun.AutoRoute;
-
+        // so SwitchBoard.Root exclusively installs /(k+1) routes on the engine tunnel interface, omits Linux-only
+        // auto-redirect, and always projects dns-mode: disabled so sing-tun never competes with session DNS.
         AppendLine(sb, "tun:");
-        AppendLine(sb, $"  enable: {FormatBool(effectiveEnable)}");
+        AppendLine(sb, $"  enable: {FormatBool(plan.EngineTunnelEnabled)}");
         AppendLine(sb, $"  stack: {FormatTunnelStack(tun.Stack)}");
-        AppendLine(sb, $"  auto-route: {FormatBool(effectiveAutoRoute)}");
-        AppendLine(sb, $"  auto-redirect: {FormatBool(tun.AutoRedirect)}");
+        AppendLine(sb, $"  auto-route: {FormatBool(plan.EngineAutoRouteEnabled)}");
         AppendLine(sb, $"  auto-detect-interface: {FormatBool(tun.AutoDetectInterface)}");
         AppendLine(sb, $"  strict-route: {FormatBool(tun.StrictRoute)}");
         AppendLine(sb, $"  mtu: {tun.Mtu.ToString(CultureInfo.InvariantCulture)}");
@@ -269,7 +265,7 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
         AppendLine(sb, "  dns-mode: disabled");
         RenderStringList(sb, "  ", "dns-hijack", tun.DnsHijack);
 
-        if (effectiveAutoRoute)
+        if (plan.EngineAutoRouteEnabled)
         {
             if (engineTunnelRoutes.Length > 0)
             {
@@ -367,7 +363,7 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
         foreach (var exit in exits)
         {
             AppendLine(sb, $"  - name: {EscapeYamlString(exit.Name.Value)}");
-            AppendLine(sb, $"    type: {FormatExitProtocol(exit.Protocol)}");
+            AppendLine(sb, $"    type: {MihomoProjectionWhitelist.FormatExitProtocol(exit.Protocol)}");
             AppendLine(sb, $"    server: {EscapeYamlString(exit.Server.Value)}");
             AppendLine(sb, $"    port: {exit.Port.Value.ToString(CultureInfo.InvariantCulture)}");
 
@@ -912,7 +908,7 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
             || rawRoot.Trim().Length != rawRoot.Length
             || !rawRoot.StartsWith('/')
             || rawRoot.Contains('\\', StringComparison.Ordinal)
-            || ContainsPathTraversal(rawRoot)
+            || MihomoConfigVerifier.ContainsPathTraversal(rawRoot)
             || ContainsDisallowedChars(rawRoot))
         {
             error = "Materialized provider root path must be a safe absolute path without '..', backslashes, or control/Bidi characters.";
@@ -931,29 +927,6 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
         return true;
     }
 
-    private static bool ContainsPathTraversal(string value)
-    {
-        var remaining = value.AsSpan();
-        while (!remaining.IsEmpty)
-        {
-            var sep = remaining.IndexOfAny('/', '\\');
-            var segment = sep < 0 ? remaining : remaining[..sep];
-            if (segment is "..")
-            {
-                return true;
-            }
-
-            if (sep < 0)
-            {
-                break;
-            }
-
-            remaining = remaining[(sep + 1)..];
-        }
-
-        return false;
-    }
-
     private static bool ContainsDisallowedChars(string value)
     {
         for (var i = 0; i < value.Length; i++)
@@ -963,7 +936,7 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
                 return true;
             }
 
-            if (Rune.IsControl(rune) || IsDisallowedFormatOrBidi(rune))
+            if (Rune.IsControl(rune) || MihomoConfigVerifier.IsDisallowedFormatOrBidi(rune))
             {
                 return true;
             }
@@ -973,14 +946,6 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
 
         return false;
     }
-
-    private static bool IsDisallowedFormatOrBidi(Rune rune) =>
-        rune.Value is 0x061C or 0x200E or 0x200F or (>= 0x202A and <= 0x202E) or (>= 0x2066 and <= 0x2069)
-        || Rune.GetUnicodeCategory(rune) is UnicodeCategory.Format
-            or UnicodeCategory.Surrogate
-            or UnicodeCategory.PrivateUse
-            or UnicodeCategory.LineSeparator
-            or UnicodeCategory.ParagraphSeparator;
 
     private static bool IsSafePathSegment(string value)
     {
@@ -1092,20 +1057,6 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
         SniffProtocol.Tls => "TLS",
         SniffProtocol.Quic => "QUIC",
         _ => throw new ArgumentOutOfRangeException(nameof(protocol), protocol, "Unknown sniffer protocol."),
-    };
-
-    private static string FormatExitProtocol(ExitProtocol protocol) => protocol switch
-    {
-        ExitProtocol.Shadowsocks => "ss",
-        ExitProtocol.Trojan => "trojan",
-        ExitProtocol.VMess => "vmess",
-        ExitProtocol.VLess => "vless",
-        ExitProtocol.Hysteria2 => "hysteria2",
-        ExitProtocol.WireGuard => "wireguard",
-        ExitProtocol.Socks5 => "socks5",
-        ExitProtocol.Http => "http",
-        ExitProtocol.Tuic => "tuic",
-        _ => throw new ArgumentOutOfRangeException(nameof(protocol), protocol, "Unknown exit protocol."),
     };
 
     private static string SecretFieldKeyFor(ExitProtocol protocol) => protocol switch

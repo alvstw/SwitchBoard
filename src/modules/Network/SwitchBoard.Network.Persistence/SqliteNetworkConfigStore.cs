@@ -3,7 +3,6 @@ using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Internal.Configuration;
 using SwitchBoard.Platform.Abstractions;
-using static SwitchBoard.Network.Persistence.NetworkConfigSnapshotCodec;
 using static SwitchBoard.Network.Persistence.StoredValue;
 
 namespace SwitchBoard.Network.Persistence;
@@ -58,7 +57,7 @@ public sealed partial class SqliteNetworkConfigStore(IStorageLocation location, 
     private static StoredConfigRevision ReadRevision(SqliteStatement row)
     {
         var json = row.Text(1);
-        _ = Require(Deserialize(json));
+        _ = Require(CanonicalConfigJsonCodec.Deserialize(json, requireCanonicalEncoding: true));
         return new(row.Long(0), json, Require(ContentDigest.Create(row.Text(2))).Value, row.Bool(3),
             row.Text(4), row.Text(5), row.Utc(6), row.Bool(7));
     }
@@ -76,21 +75,43 @@ public sealed partial class SqliteNetworkConfigStore(IStorageLocation location, 
             return revisions;
         });
 
+    // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+    // Never load a secret by secret_id alone; require an exact (secret_id, owner_kind, owner_id) match.
     public ValueTask<Result<IReadOnlyDictionary<SecretReference, string>>> LoadSecretsForReferencesAsync(
-        IReadOnlyCollection<SecretReference> secretReferences, CancellationToken cancellationToken = default) =>
+        IReadOnlyCollection<SecretOwnerLookup> secretReferences, CancellationToken cancellationToken = default) =>
         SqliteStoreConnection.Read<IReadOnlyDictionary<SecretReference, string>>(location, cancellationToken, db =>
         {
             var secrets = new Dictionary<SecretReference, string>();
-            foreach (var reference in secretReferences.Distinct())
+            var ownersBySecret = new Dictionary<SecretReference, (SecretOwnerKind Kind, Guid OwnerId)>();
+            foreach (var lookup in secretReferences)
             {
-                using var row = db.Prepare("SELECT payload_json, created_at_utc FROM cfg_secrets WHERE secret_id = ?",
-                    reference.Value);
+                if (lookup is null)
+                {
+                    throw new StoreFailure(new InvalidValueError("Secret lookup entry must not be null."));
+                }
+
+                if (ownersBySecret.TryGetValue(lookup.SecretId, out var existingOwner))
+                {
+                    if (existingOwner != (lookup.OwnerKind, lookup.OwnerId))
+                    {
+                        throw new StoreFailure(new InvalidValueError("A secret version must have a single owner."));
+                    }
+
+                    continue;
+                }
+
+                ownersBySecret.Add(lookup.SecretId, (lookup.OwnerKind, lookup.OwnerId));
+                using var row = db.Prepare("""
+                    SELECT payload_json, created_at_utc FROM cfg_secrets
+                    WHERE secret_id = ? AND owner_kind = ? AND owner_id = ?
+                    """, lookup.SecretId.Value, Owner(lookup.OwnerKind), lookup.OwnerId);
                 if (!row.Read())
                 {
                     throw new StoreFailure(new NotFoundError("A referenced secret version was not found."));
                 }
+
                 _ = row.Utc(1);
-                secrets.Add(reference, row.Text(0));
+                secrets.Add(lookup.SecretId, row.Text(0));
             }
             return secrets;
         });
@@ -107,11 +128,11 @@ public sealed partial class SqliteNetworkConfigStore(IStorageLocation location, 
         ContentDigest compiledDigest, bool requiresRestart, string createdBy, string summary, DateTimeOffset nowUtc,
         long? requestedRevision = null)
     {
-        if (Serialize(configuration) != canonicalSnapshotJson)
+        if (CanonicalConfigJsonCodec.Serialize(configuration) != canonicalSnapshotJson)
         {
             throw new InvalidDataException();
         }
-        var validated = Require(Deserialize(canonicalSnapshotJson));
+        var validated = Require(CanonicalConfigJsonCodec.Deserialize(canonicalSnapshotJson, requireCanonicalEncoding: true));
         _ = LiveConfiguration.Sections(ConfigSnapshot.Capture(validated));
         var state = State(db);
         var next = checked(state.LastRevisionNumber + 1);
@@ -169,11 +190,11 @@ public sealed partial class SqliteNetworkConfigStore(IStorageLocation location, 
 
     private static void VerifyReferences(SqliteStoreConnection db, NetworkConfiguration configuration)
     {
-        foreach (var (secretId, kind, ownerId) in References(configuration))
+        foreach (var reference in CanonicalConfigJsonCodec.EnumerateSecretReferences(configuration))
         {
             using var row = db.Prepare("""
                 SELECT created_at_utc FROM cfg_secrets WHERE secret_id = ? AND owner_kind = ? AND owner_id = ?
-                """, secretId, Owner(kind), ownerId);
+                """, reference.SecretId.Value, Owner(reference.OwnerKind), reference.OwnerId);
             if (!row.Read())
             {
                 throw new StoreFailure(new SecurityViolationError("A secret reference has no matching owner."));
@@ -229,7 +250,7 @@ public sealed partial class SqliteNetworkConfigStore(IStorageLocation location, 
                 {
                     throw new StoreFailure(new ConflictError("The observed revision does not match the candidate."));
                 }
-                Commit(db, pending, Serialize(promotedConfiguration), completedAtUtc);
+                Commit(db, pending, CanonicalConfigJsonCodec.Serialize(promotedConfiguration), completedAtUtc);
             }
             Finish(db, pending.OperationId, outcome, completedAtUtc, detail);
         });
@@ -268,7 +289,7 @@ public sealed partial class SqliteNetworkConfigStore(IStorageLocation location, 
         NetworkConfiguration activeConfiguration, long? previousGoodRevisionNumber, DateTimeOffset nowUtc,
         CancellationToken cancellationToken = default) =>
         SqliteStoreConnection.Write(location, cancellationToken, db =>
-            Promote(db, authoritativeActiveRevisionNumber, Serialize(activeConfiguration), previousGoodRevisionNumber, nowUtc));
+            Promote(db, authoritativeActiveRevisionNumber, CanonicalConfigJsonCodec.Serialize(activeConfiguration), previousGoodRevisionNumber, nowUtc));
 
     private static void Promote(SqliteStoreConnection db, long revision, string? expectedSnapshot,
         long? previousGood, DateTimeOffset nowUtc)
@@ -284,7 +305,7 @@ public sealed partial class SqliteNetworkConfigStore(IStorageLocation location, 
         {
             throw new StoreFailure(new ConflictError("The configuration differs from the staged revision."));
         }
-        var validated = Require(Deserialize(snapshot));
+        var validated = Require(CanonicalConfigJsonCodec.Deserialize(snapshot, requireCanonicalEncoding: true));
         LiveConfiguration.Replace(db, validated, nowUtc);
         db.Execute("UPDATE cfg_revisions SET materialized_on_root = 1 WHERE revision_no = ?", revision);
         if (db.Execute("""
@@ -300,7 +321,7 @@ public sealed partial class SqliteNetworkConfigStore(IStorageLocation location, 
         SqliteStoreConnection.Write(location, cancellationToken, db =>
         {
             var utc = clock.GetUtcNow();
-            Stage(db, EntityId.NewGuidV7(utc), configuration, Serialize(configuration), [], payloadDigest,
+            Stage(db, EntityId.NewGuidV7(utc), configuration, CanonicalConfigJsonCodec.Serialize(configuration), [], payloadDigest,
                 NetworkConfiguration.RequiresProcessRestart(LiveConfiguration.Load(db), configuration),
                 "SwitchBoard", string.Empty, utc, revision.Value);
         });

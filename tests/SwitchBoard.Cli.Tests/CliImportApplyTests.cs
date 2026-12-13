@@ -2,6 +2,7 @@ using System.Text.Json;
 using SwitchBoard.Kernel;
 using SwitchBoard.Network.Mihomo.Control;
 using SwitchBoard.Root.MacOS.Dns;
+using SwitchBoard.Root.MacOS.Network;
 using SwitchBoard.Root.MacOS.Routing;
 using SwitchBoard.Root.MacOS.SystemProxy;
 using SwitchBoard.Root.Runtime;
@@ -172,12 +173,21 @@ public sealed class CliImportApplyTests
 
         public ValueTask<Result<string>> GetVersionAsync(CancellationToken cancellationToken) =>
             ValueTask.FromResult<Result<string>>("1.19.0");
+        public ValueTask<Result<string?>> GetTunnelDeviceAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Result.Success<string?>("utun43"));
         public Result<IGuardTunnelHandle> OpenGuardTunnel(bool blockIpv6, IReadOnlyList<RoutePrefix> guardRoutes,
             Action<long> onDropped) => new Tunnel();
+        public UnitResult VerifyEngineTunnelInterface(string engineInterfaceName, string guardInterfaceName, string expectedIpv4Address) =>
+            string.Equals(engineInterfaceName, guardInterfaceName, StringComparison.Ordinal)
+                ? new SecurityViolationError("Engine interface collides with guard tunnel.")
+                : UnitResult.Success();
+        public UnitResult VerifyEngineProxyListeners(int enginePid, int? httpPort, int? socksPort) => UnitResult.Success();
+        public Result<PrimaryGateways> ReadPrimaryGateways(string? guardInterfaceName, string? engineInterfaceName) =>
+            new PrimaryGateways("192.0.2.1", "2001:db8::1");
         public UnitResult ApplySystemProxy(int? httpPort, int? socksPort, IReadOnlyList<string> bypassHosts, long generation) =>
             UnitResult.Success();
         public Result<SystemProxyRestoreReport> RestoreSystemProxy() => new SystemProxyRestoreReport(0, [], []);
-        public Result<ISessionDnsHandle> OpenSessionDns(string dnsTargetIpv4) => throw new NotSupportedException();
+        public Result<ISessionDnsHandle> OpenSessionDns(string dnsTargetIpv4) => new Dns();
         public UnitResult SendSigKill(int pid) => throw new NotSupportedException();
         public ValueTask<UnitResult> HotReloadActiveConfigAsync(string expectedActiveConfigPath, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
@@ -189,6 +199,12 @@ public sealed class CliImportApplyTests
             CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 
+    private sealed class Dns : ISessionDnsHandle
+    {
+        public string Key => "fixture";
+        public void Dispose() { }
+    }
+
     private sealed class Tunnel : IGuardTunnelHandle
     {
         public string InterfaceName => "utun42";
@@ -197,8 +213,10 @@ public sealed class CliImportApplyTests
         public bool IsDraining { get; private set; } = true;
         public void Dispose() => IsDraining = false;
         public void InstallEngineSplitRoutes(string engineInterfaceName, IReadOnlyList<RoutePrefix> engineRoutes,
-            IReadOnlyList<RoutePrefix> excludeRoutes, string? primaryIpv4Gateway, string? primaryIpv6Gateway) =>
-            throw new NotSupportedException();
-        public void RemoveEngineSplitRoutes() => throw new NotSupportedException();
+            IReadOnlyList<RoutePrefix> excludeRoutes, string? primaryIpv4Gateway, string? primaryIpv6Gateway)
+        {
+        }
+        public bool VerifyEngineSplitRoutes() => true;
+        public void RemoveEngineSplitRoutes() { }
     }
 }

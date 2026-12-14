@@ -11,19 +11,20 @@ internal static class WatchedFiles
     private const int MostEntriesPerFolder = 4 * TamperingLimits.MostMembers;
 
     public static UnitResult ReadHosts(WatchedMembers members, string path) =>
-        BoundedFile.Read(path, MostBytes).Bind(bytes => members.Add("hosts", Fingerprint.Of(bytes)));
+        BoundedFile.Read(path, MostBytes).Bind(bytes => members.Add("hosts", DomainSeparatedFingerprint(0x00, bytes)));
 
     public static UnitResult ReadOptional(WatchedMembers members, string path, string identity)
     {
         var read = BoundedFile.Read(path, MostBytes);
         return read.IsFailure && read.Error is SourceReadError { Fault: ReadFault.NotThere }
             ? UnitResult.Success()
-            : read.Bind(bytes => members.Add(identity, Fingerprint.Of(bytes)));
+            : read.Bind(bytes => members.Add(identity, DomainSeparatedFingerprint(0x00, bytes)));
     }
 
     public static UnitResult ReadFolder(WatchedMembers members, string folder, string scope,
         string suffix, CancellationToken cancellationToken, bool required = false, bool skipLinks = true,
-        Func<string, Result<Fingerprint>>? whenRefused = null, Func<string, UnitResult>? readSubfolder = null)
+        Func<string, Result<Fingerprint>>? whenRefused = null, Func<string, UnitResult>? readSubfolder = null,
+        bool recordLinks = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!Path.IsPathFullyQualified(folder))
@@ -53,9 +54,25 @@ internal static class WatchedFiles
             if (entry is DirectoryInfo)
             {
                 // A link whose target is a directory is returned as a DirectoryInfo on macOS.
-                if (!skipLinks && (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
                 {
-                    return new SourceReadError(ReadFault.Link, "The watched folder contains a directory link.");
+                    if (recordLinks && entry.Name.EndsWith(suffix, StringComparison.Ordinal))
+                    {
+                        var recorded = RecordSymlink(members, scope, entry);
+                        if (recorded.IsFailure)
+                        {
+                            return recorded;
+                        }
+
+                        continue;
+                    }
+
+                    if (!skipLinks)
+                    {
+                        return new SourceReadError(ReadFault.Link, "The watched folder contains a directory link.");
+                    }
+
+                    continue;
                 }
 
                 if (readSubfolder is not null)
@@ -76,15 +93,28 @@ internal static class WatchedFiles
             }
 
             var read = BoundedFile.Read(entry.FullName, MostBytes);
-            if (read.IsFailure && read.Error is SourceReadError failure
-                && (failure.Fault == ReadFault.NotAFile || (skipLinks && failure.Fault == ReadFault.Link)))
+            if (read.IsFailure && read.Error is SourceReadError failure)
             {
-                continue;
+                if (failure.Fault == ReadFault.Link && recordLinks)
+                {
+                    var recorded = RecordSymlink(members, scope, entry);
+                    if (recorded.IsFailure)
+                    {
+                        return recorded;
+                    }
+
+                    continue;
+                }
+
+                if (failure.Fault == ReadFault.NotAFile || (skipLinks && failure.Fault == ReadFault.Link))
+                {
+                    continue;
+                }
             }
 
             var fingerprint = whenRefused is not null && read.IsFailure && read.Error is SourceReadError { Fault: ReadFault.Refused }
                 ? whenRefused(entry.FullName)
-                : read.Map(static bytes => Fingerprint.Of(bytes));
+                : read.Map(static bytes => DomainSeparatedFingerprint(0x00, bytes));
             var added = fingerprint.Bind(value => members.Add($"{scope}/{entry.Name}", value));
             if (added.IsFailure)
             {
@@ -93,5 +123,21 @@ internal static class WatchedFiles
         }
 
         return BoundedFile.IsAFolder(folder);
+    }
+
+    // SECURITY INVARIANT: PRES-MACHINE-READERS
+    // Record symlinks by their raw readlink target bytes, domain-separated (0x01 vs 0x00 regular file),
+    // without ever opening, following, or lossily UTF-8 decoding the target.
+    private static UnitResult RecordSymlink(WatchedMembers members, string scope, FileSystemInfo entry) =>
+        BoundedFile.ReadLinkTargetBytes(entry.FullName)
+            .Map(static targetBytes => DomainSeparatedFingerprint(0x01, targetBytes))
+            .Bind(value => members.Add($"{scope}/{entry.Name}", value));
+
+    private static Fingerprint DomainSeparatedFingerprint(byte kindTag, ReadOnlySpan<byte> payload)
+    {
+        var framed = new byte[payload.Length + 1];
+        framed[0] = kindTag;
+        payload.CopyTo(framed.AsSpan(1));
+        return Fingerprint.Of(framed);
     }
 }

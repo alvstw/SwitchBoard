@@ -458,16 +458,16 @@ public sealed class NetworkApplicationUnitTests : IDisposable
                 Assert.Null(r.Kind);
                 Assert.Null(r.MatchValue);
             });
-            var alias = Assert.Single(page.Groups);
-            Assert.Equal(group.Id, alias.Label);
-            Assert.Equal(group.MemberRefs, alias.MemberRefs);
-            Assert.Equal(group.SelectedRef, alias.SelectedRef);
-            Assert.Equal(group.NestedChain, alias.NestedChain);
-            Assert.Equal(full.Destinations.Select(d => (d.Id, d.Kind, d.ReferringRuleCount)),
-                page.Destinations.Select(d => (d.Id, d.Kind, d.ReferringRuleCount)));
+            var groupEntry = Assert.Single(page.Groups);
+            Assert.Equal(group.Label, groupEntry.Label);
+            Assert.Equal(group.MemberRefs, groupEntry.MemberRefs);
+            Assert.Equal(group.SelectedRef, groupEntry.SelectedRef);
+            Assert.Equal(group.NestedChain, groupEntry.NestedChain);
+            Assert.Equal(full.Destinations.Select(d => (d.Id, d.Label, d.Kind, d.ReferringRuleCount)),
+                page.Destinations.Select(d => (d.Id, d.Label, d.Kind, d.ReferringRuleCount)));
             Assert.All(page.Destinations, d =>
             {
-                Assert.Equal(d.Id, d.Label);
+                Assert.False(string.IsNullOrWhiteSpace(d.Label));
                 Assert.Null(d.ServerHost);
                 Assert.Null(d.Port);
                 Assert.Null(d.Protocol);
@@ -537,6 +537,149 @@ public sealed class NetworkApplicationUnitTests : IDisposable
         Assert.DoesNotContain("restart", _supervisor.Calls);
         Assert.Equal(nameof(RecoveryPhase.VerifyingRecovery), (await PollAsync(1)).Phase);
         Assert.Contains("restart", _supervisor.Calls);
+    }
+
+    [Fact]
+    public async Task RetainingExitSecretRejectsServerPortProtocolOrTlsMutationAcrossValidateAndApply()
+    {
+        await InitializeAsync();
+        var exitId = EntityId.NewGuidV7(_clock);
+        var groupId = EntityId.NewGuidV7(_clock);
+
+        string BuildSnapshot(string name, ExitProtocol protocol, string host, int port, bool udp, bool excludeFromAutoProbe,
+            ExitProtocolOptions options, SecretReference? secretRef = null)
+        {
+            var exit = ExitSpec.Create(exitId, ProxyName.Create(name).Value, protocol,
+                HostEndpoint.Create(host).Value, ListenPort.Create(port).Value, udp, excludeFromAutoProbe,
+                options, secretRef).Value;
+            var group = ProxyGroupSpec.Create(groupId, GroupName.Create("Work").Value,
+                ProxyGroupKind.Select, [exit.Name], []).Value;
+            var config = NetworkConfiguration.Create(TrafficSettings.CreateDefault(), BasicEngineSettings.CreateDefault(),
+                EngineProfileSettings.CreateDefault(), TunnelSettings.CreateDefault(), DnsSettings.CreateDefault(),
+                SnifferSettings.CreateDefault(), [exit], [], [], [group],
+                [LeafRoutingRule.CreateMatch(group.Name.ToProxyName()).Value], _clock).Value;
+            return CanonicalConfigJsonCodec.Serialize(config);
+        }
+
+        var initialOptions = TrojanExitOptions.Create(sni: "edge.example.test", alpn: ["h2"], skipCertVerify: false).Value;
+        var initialSnapshot = BuildSnapshot("Edge", ExitProtocol.Trojan, "203.0.113.10", 443, true, false, initialOptions);
+        var initialChange = new SecretChangeDto(SecretOwnerKind.Exit, exitId, SecretChangeAction.Replace, "synthetic-trojan-secret");
+        var committed = await CommitAsync(new(initialSnapshot, "Initial secret exit", _context, SecretChanges: [initialChange]));
+        Assert.Equal(1, committed.ActiveRevision);
+        var activeSecretRef = (await _store.LoadActiveAsync()).Value!.Exits.Single().SecretRef;
+        Assert.NotNull(activeSecretRef);
+
+        var keepChange = new SecretChangeDto(SecretOwnerKind.Exit, exitId, SecretChangeAction.Keep);
+
+        // Mutating ServerHost, Port, Protocol, SkipCertVerify, Sni, Alpn, or Transport while retaining secret must fail closed.
+        (string WithNoRef, string WithActiveRef)[] hostilePairs =
+        [
+            (BuildSnapshot("Edge", ExitProtocol.Trojan, "198.51.100.99", 443, true, false, initialOptions),
+             BuildSnapshot("Edge", ExitProtocol.Trojan, "198.51.100.99", 443, true, false, initialOptions, activeSecretRef)),
+            (BuildSnapshot("Edge", ExitProtocol.Trojan, "203.0.113.10", 8443, true, false, initialOptions),
+             BuildSnapshot("Edge", ExitProtocol.Trojan, "203.0.113.10", 8443, true, false, initialOptions, activeSecretRef)),
+            (BuildSnapshot("Edge", ExitProtocol.Hysteria2, "203.0.113.10", 443, true, false, Hysteria2ExitOptions.Create(sni: "edge.example.test").Value),
+             BuildSnapshot("Edge", ExitProtocol.Hysteria2, "203.0.113.10", 443, true, false, Hysteria2ExitOptions.Create(sni: "edge.example.test").Value, activeSecretRef)),
+            (BuildSnapshot("Edge", ExitProtocol.Trojan, "203.0.113.10", 443, true, false,
+                TrojanExitOptions.Create(sni: "edge.example.test", alpn: ["h2"], skipCertVerify: true).Value),
+             BuildSnapshot("Edge", ExitProtocol.Trojan, "203.0.113.10", 443, true, false,
+                TrojanExitOptions.Create(sni: "edge.example.test", alpn: ["h2"], skipCertVerify: true).Value, activeSecretRef)),
+            (BuildSnapshot("Edge", ExitProtocol.Trojan, "203.0.113.10", 443, true, false,
+                TrojanExitOptions.Create(sni: "evil.example.test", alpn: ["h2"], skipCertVerify: false).Value),
+             BuildSnapshot("Edge", ExitProtocol.Trojan, "203.0.113.10", 443, true, false,
+                TrojanExitOptions.Create(sni: "evil.example.test", alpn: ["h2"], skipCertVerify: false).Value, activeSecretRef)),
+            (BuildSnapshot("Edge", ExitProtocol.Trojan, "203.0.113.10", 443, true, false,
+                TrojanExitOptions.Create(sni: "edge.example.test", alpn: ["http/1.1"], skipCertVerify: false).Value),
+             BuildSnapshot("Edge", ExitProtocol.Trojan, "203.0.113.10", 443, true, false,
+                TrojanExitOptions.Create(sni: "edge.example.test", alpn: ["http/1.1"], skipCertVerify: false).Value, activeSecretRef)),
+            (BuildSnapshot("Edge", ExitProtocol.Trojan, "203.0.113.10", 443, true, false,
+                TrojanExitOptions.Create(sni: "edge.example.test", alpn: ["h2"], network: "ws", wsPath: "/evil").Value),
+             BuildSnapshot("Edge", ExitProtocol.Trojan, "203.0.113.10", 443, true, false,
+                TrojanExitOptions.Create(sni: "edge.example.test", alpn: ["h2"], network: "ws", wsPath: "/evil").Value, activeSecretRef)),
+        ];
+
+        foreach (var (hostile, hostileWithRawRef) in hostilePairs)
+        {
+            // ValidateConfigAsync rejects with Valid=false; ApplyConfigAsync rejects with SecurityViolationError for both Keep and direct secretId retention.
+            var preview = (await _config.ValidateConfigAsync(new(hostile, SecretChanges: [keepChange]))).Value;
+            Assert.False(preview.Valid);
+            Assert.Contains(preview.Errors, e => e.Contains("secret", StringComparison.OrdinalIgnoreCase));
+            Assert.IsType<SecurityViolationError>((await _config.ApplyConfigAsync(new(hostile, "Hostile keep", _context, ExpectedActiveRevision: 1, SecretChanges: [keepChange]))).Error);
+            Assert.IsType<SecurityViolationError>((await _config.ApplyConfigAsync(new(hostileWithRawRef, "Hostile implicit", _context, ExpectedActiveRevision: 1))).Error);
+        }
+
+        // Benign metadata edits (renaming, toggling udp/excludeFromAutoProbe) keep the exact credential binding and succeed.
+        var benignSnapshot = BuildSnapshot("Edge Renamed", ExitProtocol.Trojan, "203.0.113.10", 443, false, true, initialOptions);
+        var benignApplied = await CommitAsync(new(benignSnapshot, "Benign rename", _context, ExpectedActiveRevision: 1, SecretChanges: [keepChange]));
+        Assert.Equal(2, benignApplied.ActiveRevision);
+
+        // Changing ServerHost WITH explicit SecretChangeAction.Replace succeeds.
+        var replacedSnapshot = BuildSnapshot("Edge Renamed", ExitProtocol.Trojan, "198.51.100.55", 443, false, true, initialOptions);
+        var replaceChange = new SecretChangeDto(SecretOwnerKind.Exit, exitId, SecretChangeAction.Replace, "replacement-trojan-secret");
+        var replacedApplied = await CommitAsync(new(replacedSnapshot, "Rotated target and secret", _context, ExpectedActiveRevision: 2, SecretChanges: [replaceChange]));
+        Assert.Equal(3, replacedApplied.ActiveRevision);
+
+        // Replaying rev 1's superseded secret reference directly (even with matching host/port/protocol) must fail closed.
+        var replaySuperseded = BuildSnapshot("Edge Renamed", ExitProtocol.Trojan, "198.51.100.55", 443, false, true, initialOptions, activeSecretRef);
+        Assert.IsType<SecurityViolationError>((await _config.ApplyConfigAsync(
+            new(replaySuperseded, "Replay superseded secret", _context, ExpectedActiveRevision: 3))).Error);
+
+        // Remove the exit in rev 4, then recreate an exit with the SAME exitId and a DIFFERENT host referencing historical activeSecretRef -> must fail closed.
+        var withoutExit = NetworkConfiguration.Create(TrafficSettings.CreateDefault(), BasicEngineSettings.CreateDefault(),
+            EngineProfileSettings.CreateDefault(), TunnelSettings.CreateDefault(), DnsSettings.CreateDefault(),
+            SnifferSettings.CreateDefault(), [], [], [], [],
+            [LeafRoutingRule.CreateMatch(ProxyName.Direct).Value], _clock).Value;
+        var removedApplied = await CommitAsync(new(CanonicalConfigJsonCodec.Serialize(withoutExit), "Remove exit", _context, ExpectedActiveRevision: 3));
+        Assert.Equal(4, removedApplied.ActiveRevision);
+
+        var recreatedEvil = BuildSnapshot("Edge Evil", ExitProtocol.Trojan, "198.51.100.200", 443, false, true, initialOptions, activeSecretRef);
+        var recreatedPreview = (await _config.ValidateConfigAsync(new(recreatedEvil))).Value;
+        Assert.False(recreatedPreview.Valid);
+        Assert.IsType<SecurityViolationError>((await _config.ApplyConfigAsync(
+            new(recreatedEvil, "Recreate removed exit with historical secret", _context, ExpectedActiveRevision: 4))).Error);
+    }
+
+    [Fact]
+    public async Task InterruptedRootOutcomeReconcilesPendingOperationToRejected()
+    {
+        await InitializeAsync();
+        _supervisor.SubmitFailure = new UnavailableError("Root crashed mid-apply.");
+        _supervisor.StatusFailure = new UnavailableError("Root unavailable after crash.");
+        var failed = await _config.ApplyConfigAsync(Candidate());
+        Assert.IsType<UnavailableError>(failed.Error);
+        var pending = (await _store.ListPendingOperationsAsync()).Value.Single();
+        Assert.Equal(ConfigApplyOutcome.Pending, pending.Outcome);
+
+        _supervisor.SubmitFailure = null;
+        _supervisor.StatusFailure = null;
+        _supervisor.OverrideLastOutcome = "Interrupted";
+        _supervisor.OverrideLastRevision = pending.CandidateRevisionNumber;
+        _supervisor.OverrideActiveRevision = 0;
+
+        var reconciled = await _config.ReconcileStartupAsync(new ReconcileNetworkStartupCommand());
+        Assert.True(reconciled.IsSuccess);
+        var after = (await _store.GetOperationAsync(pending.OperationId)).Value!;
+        Assert.Equal(ConfigApplyOutcome.Rejected, after.Outcome);
+    }
+
+    [Fact]
+    public async Task DelayTestInvokesHostValidatorAndBlocksPrivateResolutionBeforeSupervisor()
+    {
+        var blockedValidator = new StubHostValidator(new SecurityViolationError("DNS resolved to loopback."));
+        var routingWithValidator = new RoutingHandlers(_store, _supervisor, _monitor, _events, _clock, blockedValidator);
+
+        var refused = await routingWithValidator.TestExitDelayAsync(new("East", TestUrl, 2000));
+        Assert.IsType<SecurityViolationError>(refused.Error);
+        Assert.Equal(["check.example.test"], blockedValidator.CheckedHosts);
+        Assert.Empty(_supervisor.Delays);
+
+        var okValidator = new StubHostValidator(UnitResult.Success());
+        var allowedRouting = new RoutingHandlers(_store, _supervisor, _monitor, _events, _clock, okValidator);
+        var ok = await allowedRouting.TestExitDelayAsync(new("East", TestUrl, 2000));
+        Assert.True(ok.IsSuccess);
+        Assert.Equal(42, ok.Value);
+        Assert.Equal(["check.example.test"], okValidator.CheckedHosts);
+        Assert.Single(_supervisor.Delays);
     }
 
     private async Task<ConfigApplyResultDto> CommitAsync(ApplyNetworkConfigCommand command)
@@ -632,6 +775,10 @@ public sealed class NetworkApplicationUnitTests : IDisposable
         public bool ConfirmSelection { get; set; } = true;
         public Error? TransportSizeFailure { get; set; }
         public Error? SubmitFailure { get; set; }
+        public Error? StatusFailure { get; set; }
+        public string? OverrideLastOutcome { get; set; }
+        public long? OverrideLastRevision { get; set; }
+        public long? OverrideActiveRevision { get; set; }
         public int Submissions { get; private set; }
         private long _active = 1;
         private string _selected = "West";
@@ -640,13 +787,15 @@ public sealed class NetworkApplicationUnitTests : IDisposable
             TransportSizeFailure ?? UnitResult.Success();
 
         private SupervisorStatusSnapshot Status => new(Phase, ConfigRevisionPhase.Committed, GuardPhase.Open,
-            _active, 0, Phase == EnginePhase.Running ? 123 : null, 0, 1, 1, 0, null, null, null,
-            EngineFaultKind.None, null, _active, "Committed", null);
+            OverrideActiveRevision ?? _active, 0, Phase == EnginePhase.Running ? 123 : null, 0, 1, 1, 0, null, null, null,
+            EngineFaultKind.None, null, OverrideLastRevision ?? _active, OverrideLastOutcome ?? "Committed", null);
 
         public ValueTask<Result<SupervisorStatusSnapshot>> GetStatusAsync(CancellationToken ct)
         {
             Calls.Add("status");
-            return ValueTask.FromResult<Result<SupervisorStatusSnapshot>>(Status);
+            return StatusFailure is { } failure
+                ? ValueTask.FromResult<Result<SupervisorStatusSnapshot>>(failure)
+                : ValueTask.FromResult<Result<SupervisorStatusSnapshot>>(Status);
         }
 
         public ValueTask<Result<string>> GetVersionAsync(CancellationToken ct) =>
@@ -692,18 +841,12 @@ public sealed class NetworkApplicationUnitTests : IDisposable
             return ValueTask.FromResult<Result<int>>(42);
         }
 
-        public ValueTask<UnitResult> SetGuardConfigAsync(GuardMode mode, GuardFaultPolicy policy, int seconds,
-            bool blockIpv6, string? target, CancellationToken ct) => ValueTask.FromResult(UnitResult.Success());
         public ValueTask<UnitResult> RestoreSystemProxyAsync(CancellationToken ct) => ValueTask.FromResult(UnitResult.Success());
-        public ValueTask<UnitResult> ApplySystemProxyAsync(int? http, int? socks, IReadOnlyList<string> bypass,
-            CancellationToken ct) => ValueTask.FromResult(UnitResult.Success());
 
         public ValueTask<UnitResult> StartEngineAsync(CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<UnitResult> StopEngineAsync(CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<UnitResult> ReloadEngineAsync(CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<UnitResult> UnsealIdempotentlyAsync(CancellationToken ct) => throw new NotSupportedException();
-        public ValueTask<UnitResult> ActivateGuardTunnelAsync(bool block, string? target, CancellationToken ct) =>
-            throw new NotSupportedException();
         public ValueTask<Result<SupervisorStatusSnapshot>> RollbackRevisionAsync(long? revision, CancellationToken ct) =>
             throw new NotSupportedException();
         public ValueTask<Result<IReadOnlyList<SupervisorGeodataEntry>>> GetGeodataStatusAsync(CancellationToken ct) =>
@@ -721,5 +864,16 @@ public sealed class NetworkApplicationUnitTests : IDisposable
         public ValueTask<Result<string?>> ReadBaselineDigestAnchorAsync(CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<Result<IReadOnlyDictionary<string, IReadOnlyList<string>>>> ListProxyGroupsAsync(CancellationToken ct) =>
             throw new NotSupportedException();
+    }
+
+    private sealed class StubHostValidator(UnitResult response) : IOutboundHostValidator
+    {
+        public List<string> CheckedHosts { get; } = [];
+
+        public ValueTask<UnitResult> ValidatePublicHostAsync(Uri uri, CancellationToken cancellationToken = default)
+        {
+            CheckedHosts.Add(uri.DnsSafeHost);
+            return ValueTask.FromResult(response);
+        }
     }
 }

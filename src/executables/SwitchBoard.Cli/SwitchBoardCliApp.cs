@@ -52,18 +52,19 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
 
             if (input.Kind == IpcCommandKind.MachineTamperingApprove)
             {
-                // SECURITY INVARIANT: INV-ROOT-ANCHORS. Match the observed inventory before
-                // forwarding only the computed anchor in a new operator request directly to Root.
+                // SECURITY INVARIANT: INV-ROOT-ANCHORS. The anchor digest is deterministic over the exact
+                // inspected inventory content, so Daemon cannot trick the CLI into pinning a forged digest.
                 // A prepared baseline is never reported as pinned until Root acknowledges it.
                 var json = CliJsonContext.Default;
                 var prepared = JsonSerializer.Deserialize(response.Value, json.PreparedBaselineApprovalDto);
                 if (prepared is null || prepared.BaselineId == Guid.Empty ||
                     prepared.ObservedInventoryDigest != input.SeenDigest ||
-                    !CliArguments.IsDigest(prepared.ComputedAnchorDigest) ||
-                    prepared.ComputedAnchorDigest.Any(char.IsAsciiLetterUpper))
+                    prepared.ComputedAnchorDigest != input.SeenDigest ||
+                    !CliArguments.IsDigest(input.SeenDigest) ||
+                    input.SeenDigest.Any(char.IsAsciiLetterUpper))
                     return Fail("ProtocolViolation: Invalid baseline approval. Run switchboard machine tampering scan.");
 
-                var anchor = JsonSerializer.Serialize(new AnchorRequest(prepared.ComputedAnchorDigest), json.AnchorRequest);
+                var anchor = JsonSerializer.Serialize(new AnchorRequest(input.SeenDigest), json.AnchorRequest);
                 var pinned = await SendAsync(input.SandboxRoot, IpcSocketKind.RootLocal,
                     IpcCommandKind.AnchorApproveBaselineDigest, anchor, ct);
                 if (pinned.TryGetError(out var pinError))
@@ -72,7 +73,7 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
                     ack.EnumerateObject().Any())
                     return Fail("ProtocolViolation: Unexpected baseline acknowledgement. Check switchboard machine tampering show.");
                 stdout.WriteLine(input.Json ? response.Value :
-                    $"Baseline {prepared.BaselineId:D}\nRoot-pinned anchor {prepared.ComputedAnchorDigest}");
+                    $"Baseline {prepared.BaselineId:D}\nRoot-pinned anchor {input.SeenDigest}");
                 return 0;
             }
 

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Routing;
 using SwitchBoard.Composition;
 using SwitchBoard.Daemon.Ipc;
 using SwitchBoard.Kernel;
@@ -25,7 +26,11 @@ internal sealed class NoTraceContext : DistributedContextPropagator
 internal sealed record RouteAccess(AccessPermission? Required, bool LargeBody, bool AcceptsBody);
 internal sealed record Caller(ActorDto Actor, BrowserSessionDto? Session);
 
-internal sealed class SecurityMiddleware(SwitchBoardRuntime runtime, bool sandbox, DashboardStaticAssets? dashboard = null)
+internal sealed class SecurityMiddleware(
+    SwitchBoardRuntime runtime,
+    bool sandbox,
+    DashboardStaticAssets? dashboard = null,
+    RefusalLog? refusals = null)
 {
     internal const string CookieName = "__Host-sb_session";
     internal const int SmallBodyLimit = 64 * 1024;
@@ -49,6 +54,7 @@ internal sealed class SecurityMiddleware(SwitchBoardRuntime runtime, bool sandbo
             if (!request.IsHttps || !(host == HostName || host == $"{HostName}:{port}" ||
                 sandbox && (host == $"127.0.0.1:{port}" || host == $"[::1]:{port}")))
             {
+                refusals?.Record(RefusalReason.InvalidHost);
                 await FailAsync(http, new ProtocolViolationError("Invalid HTTPS host."));
                 return;
             }
@@ -58,6 +64,7 @@ internal sealed class SecurityMiddleware(SwitchBoardRuntime runtime, bool sandbo
             var hasSession = request.Cookies.ContainsKey(CookieName);
             if (hasSession && request.Headers.ContainsKey("Authorization"))
             {
+                refusals?.Record(RefusalReason.MixedAuth);
                 await FailAsync(http, new ProtocolViolationError("Supply only one authentication method."));
                 return;
             }
@@ -67,6 +74,7 @@ internal sealed class SecurityMiddleware(SwitchBoardRuntime runtime, bool sandbo
                 (origin.Count != 1 || !(origin[0] == (port == 443 ? $"https://{HostName}" : $"https://{HostName}:{port}") ||
                     sandbox && origin[0] == $"https://127.0.0.1:{port}")))
             {
+                refusals?.Record(RefusalReason.ForbiddenOrigin);
                 await FailAsync(http, new ForbiddenError("Origin refused."));
                 return;
             }
@@ -75,6 +83,7 @@ internal sealed class SecurityMiddleware(SwitchBoardRuntime runtime, bool sandbo
             {
                 // Anonymous bundle reads share the HTTPS guards but can never replace a routed endpoint.
                 if (http.GetEndpoint() is null && dashboard is not null && await dashboard.TryServeAsync(http)) return;
+                refusals?.Record(RefusalReason.RouteNotFound);
                 await FailAsync(http, new NotFoundError("Route not found."));
                 return;
             }
@@ -84,6 +93,7 @@ internal sealed class SecurityMiddleware(SwitchBoardRuntime runtime, bool sandbo
                 body.MaxRequestBodySize = limit;
             if (request.ContentLength > limit)
             {
+                refusals?.Record(RefusalReason.BodyTooLarge);
                 await FailAsync(http, new ProtocolViolationError("Request body too large."), 413);
                 return;
             }
@@ -93,6 +103,7 @@ internal sealed class SecurityMiddleware(SwitchBoardRuntime runtime, bool sandbo
                 var caller = await AuthenticateAsync(request, http.RequestAborted);
                 if (caller is null)
                 {
+                    refusals?.Record(RefusalReason.Unauthorized);
                     await FailAsync(http, new UnauthorizedError("Valid credentials required."));
                     return;
                 }
@@ -101,12 +112,15 @@ internal sealed class SecurityMiddleware(SwitchBoardRuntime runtime, bool sandbo
                     (!request.Headers.TryGetValue("X-SwitchBoard-Csrf", out var csrf) || csrf.Count != 1 ||
                      csrf[0] is not { } token || !runtime.ValidateCsrf(session.SessionId, token)))
                 {
+                    refusals?.Record(RefusalReason.InvalidCsrf);
                     await FailAsync(http, new ForbiddenError("Invalid session CSRF token."));
                     return;
                 }
 
                 if (!HasPermission(caller.Actor, permission))
                 {
+                    var declaredRoute = (http.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText;
+                    refusals?.Record(RefusalReason.InsufficientPermission, caller.Actor.Identifier, declaredRoute);
                     await FailAsync(http, new ForbiddenError("Insufficient permission."));
                     return;
                 }
@@ -122,10 +136,12 @@ internal sealed class SecurityMiddleware(SwitchBoardRuntime runtime, bool sandbo
         catch (OperationCanceledException) when (http.RequestAborted.IsCancellationRequested) { }
         catch (BadHttpRequestException error) when (!http.Response.HasStarted)
         {
+            refusals?.Record(error.StatusCode == 413 ? RefusalReason.BodyTooLarge : RefusalReason.InvalidRequest);
             await FailAsync(http, new ProtocolViolationError("Invalid request body."), error.StatusCode);
         }
         catch (JsonException) when (!http.Response.HasStarted)
         {
+            refusals?.Record(RefusalReason.InvalidRequest);
             await FailAsync(http, new ProtocolViolationError("Invalid JSON request."));
         }
         catch (Exception)

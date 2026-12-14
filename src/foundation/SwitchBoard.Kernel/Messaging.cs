@@ -33,6 +33,10 @@ public enum ControlActionKind
     RecoveryCircuitReset = 11,
     GuardUnsealed = 12,
     BaselineApproved = 13,
+    PostureRegressed = 14,
+    TamperingDriftDetected = 15,
+    BaselineAnchorMismatch = 16,
+    RecoveryActionRecorded = 17,
 }
 
 /// <summary>

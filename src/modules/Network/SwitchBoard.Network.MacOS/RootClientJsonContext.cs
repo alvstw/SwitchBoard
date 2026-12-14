@@ -20,7 +20,8 @@ internal sealed record BaselineDigestAnchor(int SchemaVersion, string DigestSha2
     DateTimeOffset ApprovedAtUtc);
 
 internal sealed record RevisionOutcomeRecord(long ActiveRevision, long PreviousGoodRevision, long LastOperationId,
-    string LastOutcome, DateTimeOffset UpdatedAtUtc, int SchemaVersion = 1, long? InFlightRevision = null);
+    string LastOutcome, DateTimeOffset UpdatedAtUtc, int SchemaVersion = 1, long? InFlightRevision = null,
+    bool IsRollback = false);
 
 internal sealed record ConfigSubmitRevisionRequest(long Revision, long ExpectedActiveRevision, string ContentDigest,
     string CanonicalSnapshotJson, IReadOnlyDictionary<Guid, string>? ResolvedSecrets = null)
@@ -34,9 +35,6 @@ internal sealed record GeodataInstallStagedRequest(GeodataKind Kind, string Stag
 internal sealed record GeodataStatusResponse(IReadOnlyList<SupervisorGeodataEntry> Entries);
 internal sealed record ProviderInstallStagedRequest(string ProviderKind, string FileName, string StagedSourcePath,
     string ExpectedSha256Hex);
-internal sealed record GuardSetConfigRequest(GuardMode Mode, GuardFaultPolicy FaultPolicy,
-    int FaultReleaseTimeoutSeconds, bool BlockIpv6, string? DnsTargetIpv4);
-internal sealed record SystemProxyApplyRequest(int? HttpPort, int? SocksPort, IReadOnlyList<string> BypassHosts, long Generation);
 internal sealed record ProxyService(string LocationId, string ServiceId);
 internal sealed record PreservedProxyEdit(ProxyService Service, string Key);
 internal sealed record SystemProxyRestoreResponse(int RestoredCount, IReadOnlyList<PreservedProxyEdit> PreservedAdminEdits,
@@ -61,8 +59,6 @@ internal sealed record EngineControllerDelayResponse(int DelayMilliseconds);
 [JsonSerializable(typeof(GeodataInstallStagedRequest))]
 [JsonSerializable(typeof(GeodataStatusResponse))]
 [JsonSerializable(typeof(ProviderInstallStagedRequest))]
-[JsonSerializable(typeof(GuardSetConfigRequest))]
-[JsonSerializable(typeof(SystemProxyApplyRequest))]
 [JsonSerializable(typeof(SystemProxyRestoreResponse))]
 [JsonSerializable(typeof(AnchorAdvanceAuditTipRequest))]
 [JsonSerializable(typeof(EngineControllerSelectProxyRequest))]

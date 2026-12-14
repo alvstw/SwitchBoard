@@ -114,6 +114,8 @@ public sealed partial class RoutingHandlers
         int offset, int limit, DateTimeOffset? observed)
     {
         // SECURITY INVARIANT: All map references, including counts and nested chains, use the same opaque IDs.
+        // Group and exit labels are visible to Observe callers (ADR-016 Decision 1C), while rule matchers
+        // and exit server/port/protocol details remain strictly Administer-gated.
         var groups = graph.Groups.ToDictionary(g => g.Group.Name.Value, StringComparer.Ordinal);
         var exits = config.Exits.ToDictionary(e => e.Name.Value, StringComparer.Ordinal);
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -122,7 +124,7 @@ public sealed partial class RoutingHandlers
         number = 0;
         foreach (var name in graph.Exits) ids.Add(name, FormattableString.Invariant($"exit-{++number:D2}"));
         string Id(string name) => RoutingGraph.IsBuiltIn(name) ? name.ToUpperInvariant() : ids[name];
-        string Label(string name) => disclose ? name : Id(name);
+        string Label(string name) => name;
 
         var paths = groups.Keys.ToDictionary(name => name, graph.Resolve, StringComparer.Ordinal);
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);

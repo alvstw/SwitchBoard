@@ -168,8 +168,8 @@ public sealed class DaemonHttpAndSseTests
             Assert.Equal(JsonValueKind.Null, routes.GetProperty("routes").ValueKind);
             Assert.DoesNotContain("192.0.2.1", routes.GetRawText());
             Assert.Equal("restricted", rule.GetProperty("matcherSummary").GetString());
-            Assert.Equal(work.GetProperty("id").GetString(), work.GetProperty("label").GetString());
-            foreach (var hidden in new[] { "Work", "Tokyo 01", "Singapore 01", "git.example.com", "tokyo.example.test" })
+            Assert.Equal("Work", work.GetProperty("label").GetString());
+            foreach (var hidden in new[] { "git.example.com", "tokyo.example.test" })
                 Assert.DoesNotContain(hidden, map.GetRawText());
             Assert.Equal(JsonValueKind.Null, reading.GetProperty("members").ValueKind);
             Assert.DoesNotContain("fixture-admin", posture.GetRawText());

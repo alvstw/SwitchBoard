@@ -77,6 +77,8 @@ internal static class PfRouteTable
     internal static bool Contains(ReadOnlySpan<byte> table, RouteEntry route)
     {
         const int scoped = 0x1000000;
+        const int reject = 0x8;
+        const int blackhole = 0x1000;
         var prefix = route.Prefix;
         var family = prefix.IsIpv6 ? Ipv6 : Ipv4;
         var offset = prefix.IsIpv6 ? 8 : 4;
@@ -93,7 +95,7 @@ internal static class PfRouteTable
             var record = table[..size];
             table = table[size..];
             var flags = BinaryPrimitives.ReadInt32LittleEndian(record[8..]);
-            if ((flags & (scoped | Static | 1)) != (Static | 1) || (record[12] & 7) != 7 ||
+            if ((flags & (scoped | Static | 1 | reject | blackhole)) != (Static | 1) || (record[12] & 7) != 7 ||
                 ((flags & Gateway) != 0) != (gateway is not null))
             {
                 continue;
@@ -119,8 +121,9 @@ internal static class PfRouteTable
             if (gateway is null
                 ? BinaryPrimitives.ReadUInt16LittleEndian(record[4..]) == route.Index &&
                     hop.Length >= 4 && hop[1] == Link && BinaryPrimitives.ReadUInt16LittleEndian(hop[2..]) == route.Index
-                : MatchesGateway(hop, gateway.AsSpan(HeaderLength + (prefix.IsIpv6 ? 28 : 16)), family,
-                    BinaryPrimitives.ReadUInt16LittleEndian(record[4..])))
+                : (route.Index == 0 || BinaryPrimitives.ReadUInt16LittleEndian(record[4..]) == route.Index) &&
+                    MatchesGateway(hop, gateway.AsSpan(HeaderLength + (prefix.IsIpv6 ? 28 : 16)), family,
+                        BinaryPrimitives.ReadUInt16LittleEndian(record[4..])))
             {
                 return true;
             }
@@ -213,10 +216,12 @@ internal static class PfRouteTable
         Func<ushort, string?>? resolveInterfaceName = null)
     {
         const int rtfUp = 0x1;
+        const int rtfReject = 0x8;
+        const int rtfBlackhole = 0x1000;
         const int rtfScoped = 0x1000000;
         var resolveName = resolveInterfaceName ?? (static idx => DarwinNative.TryGetInterfaceName(idx));
-        string? ipv4Gateway = null;
-        string? ipv6Gateway = null;
+        PrimaryGateway? ipv4Gateway = null;
+        PrimaryGateway? ipv6Gateway = null;
         Span<byte> addrBytes = stackalloc byte[16];
 
         while (!table.IsEmpty)
@@ -231,7 +236,7 @@ internal static class PfRouteTable
             table = table[size..];
 
             var flags = BinaryPrimitives.ReadInt32LittleEndian(record[8..]);
-            if ((flags & (rtfUp | Gateway | rtfScoped)) != (rtfUp | Gateway))
+            if ((flags & (rtfUp | Gateway | rtfScoped | rtfReject | rtfBlackhole)) != (rtfUp | Gateway))
             {
                 continue;
             }
@@ -243,8 +248,10 @@ internal static class PfRouteTable
             }
 
             var ifIndex = BinaryPrimitives.ReadUInt16LittleEndian(record[4..]);
-            if (ifIndex == 0 || ifIndex == guardIfIndex || ifIndex == engineIfIndex
-                || !IsPhysicalInterfaceName(resolveName(ifIndex)))
+            var ifName = ifIndex == 0 || ifIndex == guardIfIndex || ifIndex == engineIfIndex
+                ? null
+                : resolveName(ifIndex);
+            if (!IsPhysicalInterfaceName(ifName))
             {
                 continue;
             }
@@ -266,7 +273,7 @@ internal static class PfRouteTable
                 var b0 = hop[4];
                 if (b0 is not (0 or 127 or >= 224))
                 {
-                    ipv4Gateway = candidate.ToString();
+                    ipv4Gateway = new PrimaryGateway(candidate.ToString(), ifIndex, ifName!);
                 }
             }
             else if (ipv6Gateway is null
@@ -295,12 +302,12 @@ internal static class PfRouteTable
                         var scope = explicitScope != 0 ? explicitScope : (embeddedScope != 0 ? embeddedScope : ifIndex);
                         if (scope is > 0 and <= ushort.MaxValue)
                         {
-                            ipv6Gateway = $"{candidate}%{scope.ToString(CultureInfo.InvariantCulture)}";
+                            ipv6Gateway = new PrimaryGateway($"{candidate}%{scope.ToString(CultureInfo.InvariantCulture)}", ifIndex, ifName!);
                         }
                     }
                     else
                     {
-                        ipv6Gateway = candidate.ToString();
+                        ipv6Gateway = new PrimaryGateway(candidate.ToString(), ifIndex, ifName!);
                     }
                 }
             }

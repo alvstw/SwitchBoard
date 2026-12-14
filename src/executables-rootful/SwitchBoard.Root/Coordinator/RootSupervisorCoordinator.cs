@@ -95,9 +95,13 @@ public sealed partial class RootSupervisorCoordinator : IAsyncDisposable
         var id = request.RequestId;
         // SECURITY INVARIANT: INV-ROOT-ANCHORS & INV-IPC-BOUNDED
         // Even a valid DaemonControl command has no authority on these sockets.
+        // On local.sock, uid == 0 is admitted solely so switchboard-installer can inspect status and unseal;
+        // operator-only baseline approval and runtime overrides require a non-root _switchboard_ops operator.
         if (context.SocketKind is not (IpcSocketKind.RootLocal or IpcSocketKind.RootDaemon) ||
             !IpcSocketPolicy.IsAllowed(context.SocketKind, command) ||
-            command == AnchorApproveBaselineDigest && context.SocketKind != IpcSocketKind.RootLocal)
+            command == AnchorApproveBaselineDigest && context.SocketKind != IpcSocketKind.RootLocal ||
+            context.SocketKind == IpcSocketKind.RootLocal && context.Peer.Uid == 0 &&
+            command is not (RootGetStatus or GuardUnseal))
         {
             return Failure(id, ErrorCode.Forbidden);
         }
@@ -173,10 +177,6 @@ public sealed partial class RootSupervisorCoordinator : IAsyncDisposable
                 return Reply(id, await SubmitAsync(Read(request, Json.ConfigSubmitRevisionRequest), epoch, ct));
             case ConfigRollback:
                 return Reply(id, await RollbackAsync(Read(request, Json.ConfigRollbackRequest), epoch, ct));
-            case GuardSetConfig:
-                return Reply(id, SetGuard(Read(request, Json.GuardSetConfigRequest), epoch));
-            case SystemProxyApply:
-                return Reply(id, ApplyProxy(Read(request, Json.SystemProxyApplyRequest), epoch));
             case SystemProxyRestore:
                 Read(request, Json.EmptyRequest);
                 return RestoreProxy(id);
@@ -192,11 +192,23 @@ public sealed partial class RootSupervisorCoordinator : IAsyncDisposable
                 return Reply(id, _assets.GetGeodataStatus(), Json.GeodataStatusResponse);
             case GeodataInstallStaged:
                 var geo = Read(request, Json.GeodataInstallStagedRequest);
-                return Reply(id, _assets.InstallGeodata(geo.Kind, geo.StagedSourcePath, geo.ExpectedSha256Hex));
+                return Reply(id, await _assets.InstallGeodataAsync(
+                    geo.Kind,
+                    geo.StagedSourcePath,
+                    geo.ExpectedSha256Hex,
+                    (bytes, token) => _runtime.ValidateStagedGeodataOfflineAsync(geo.Kind, bytes, token),
+                    ct));
             case ProviderInstallStaged:
                 var provider = Read(request, Json.ProviderInstallStagedRequest);
-                return Reply(id, _assets.InstallProvider(provider.ProviderKind, provider.FileName, provider.StagedSourcePath,
-                    provider.ExpectedSha256Hex));
+                return Reply(id, await _assets.InstallProviderAsync(
+                    provider.ProviderKind,
+                    provider.FileName,
+                    provider.StagedSourcePath,
+                    provider.ExpectedSha256Hex,
+                    _revision.ActiveRevision,
+                    (kind, bytes, token) => _runtime.ValidateStagedGeodataOfflineAsync(kind, bytes, token),
+                    _runtime.ResolveVerifiedEngineDigestForGeodata,
+                    ct));
             // SECURITY INVARIANT: INV-ROOT-CONTROLLER-ISOLATED
             // No caller-selected controller method, path, socket, or response body crosses this boundary.
             case EngineControllerGetVersion:

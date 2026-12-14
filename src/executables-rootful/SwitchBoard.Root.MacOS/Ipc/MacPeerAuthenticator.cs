@@ -6,7 +6,6 @@ namespace SwitchBoard.Root.MacOS.Ipc;
 
 public sealed class MacPeerAuthenticator(uint expectedServiceUid) : IPeerAuthenticator
 {
-    // SECURITY INVARIANT: INV-IPC-PEER-AUTH
     // SECURITY INVARIANT: INV-ROOT-PEERCRED
     // Only kernel credentials identify the peer. The supplementary group list in xucred is truncated.
     public PeerIdentity? Authenticate(Socket socket, IpcSocketKind socketKind)

@@ -35,6 +35,8 @@ export const actionLabels: Record<ControlActionKind, string> = {
   ConfigurationApplied: 'Apply configuration', ConfigurationRolledBack: 'Roll back configuration',
   ProxySelected: 'Select proxy', RecoveryModeChanged: 'Change recovery mode', RecoveryCircuitReset: 'Reset recovery circuit',
   GuardUnsealed: 'Unseal guard', BaselineApproved: 'Approve baseline',
+  PostureRegressed: 'Posture regressed', TamperingDriftDetected: 'Tampering drift',
+  BaselineAnchorMismatch: 'Anchor mismatch', RecoveryActionRecorded: 'Recovery action',
 }
 export const standingLabels: Record<ProtectionStanding, string> = {
   Protected: 'Protected', Exposed: 'Exposed', NotRead: 'Not read', NotJudged: 'Not judged', Unverified: 'Unverified',

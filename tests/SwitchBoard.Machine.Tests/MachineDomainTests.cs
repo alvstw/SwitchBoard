@@ -441,6 +441,21 @@ public sealed class MachineDomainTests
         var validRehydrate = MachineBaseline.Rehydrate(baseline.Id, baseline.Sets);
         Assert.True(validRehydrate.IsSuccess);
         Assert.Equal(anchor1, validRehydrate.Value.ComputeAnchorDigest());
+
+        // M5: anchor digest matches Inventory.Digest deterministically without random UUIDs,
+        // and partial re-approval refuses when any previously approved set is NotRead.
+        Assert.Equal(inventory.Digest, anchor1);
+        Assert.Equal(driftedInventory.Digest, updatedBaseline.ComputeAnchorDigest());
+        var partialReadings = allReadings
+            .Select(r => r.Set == WatchedSet.LaunchItems
+                ? SetReading.NotRead(WatchedSet.LaunchItems, NotReadReason.Refused, "src", FixedUtc, "refused")
+                : r)
+            .ToList();
+        var partialInventory = Inventory.From(FixedUtc, runningOs, partialReadings);
+        var partialReapproval = MachineBaseline.Approve(
+            partialInventory, partialInventory.Digest, "local-operator", clock, baseline);
+        Assert.True(partialReapproval.IsFailure);
+        Assert.IsType<ConflictError>(partialReapproval.Error);
     }
 
     private static MachinePosture BuildAllReadings(

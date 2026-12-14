@@ -85,6 +85,16 @@ public sealed class IpcFramingAndAllowlistTests
     }
 
     [Theory]
+    [InlineData(IpcCommandKind.GuardSetConfig)]
+    [InlineData(IpcCommandKind.SystemProxyApply)]
+    public void RemovedOutOfBandGuardAndSystemProxyMutatorsAreForbiddenOnEverySocket(IpcCommandKind command)
+    {
+        Assert.False(IpcSocketPolicy.IsAllowed(IpcSocketKind.RootDaemon, command));
+        Assert.False(IpcSocketPolicy.IsAllowed(IpcSocketKind.RootLocal, command));
+        Assert.False(IpcSocketPolicy.IsAllowed(IpcSocketKind.DaemonControl, command));
+    }
+
+    [Theory]
     [InlineData(IpcCommandKind.AnchorAdvanceAuditTip)]
     [InlineData(IpcCommandKind.ProviderInstallStaged)]
     [InlineData(IpcCommandKind.EngineControllerGetVersion)]
@@ -227,6 +237,14 @@ public sealed class IpcFramingAndAllowlistTests
         var decoded = IpcFraming.DecodeResponse(framed, IpcSocketKind.RootDaemon);
         Assert.True(decoded.IsFailure);
         Assert.Equal(ErrorCode.ProtocolViolation, decoded.Error.Code);
+    }
+
+    [Fact]
+    public void HeavyAssetAndRollbackCommandsReceiveExtendedDeadlines()
+    {
+        Assert.Equal(IpcSocketPolicy.ConfigApplyDeadline, IpcSocketPolicy.DeadlineFor(IpcCommandKind.ConfigRollback));
+        Assert.Equal(IpcSocketPolicy.AssetIoDeadline, IpcSocketPolicy.DeadlineFor(IpcCommandKind.GeodataInstallStaged));
+        Assert.Equal(IpcSocketPolicy.AssetIoDeadline, IpcSocketPolicy.DeadlineFor(IpcCommandKind.ProviderInstallStaged));
     }
 
     private static byte[] FramePayload(byte[] payload)

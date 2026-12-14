@@ -60,7 +60,9 @@ public sealed partial class RootSupervisorCoordinator
             return new NotFoundError("No committed revision.");
         }
 
-        var run = await RunEngineAsync(command != IpcCommandKind.EngineReload, null, plan, epoch, ct);
+        var targetRevision = _revision.ActiveRevision > 0 ? _revision.ActiveRevision : (long?)null;
+        var run = await RunEngineAsync(command != IpcCommandKind.EngineReload, null, plan, epoch, ct,
+            targetRevision, allowPendingTransition: false);
         if (run.IsFailure || plan is null)
         {
             return run;
@@ -91,7 +93,9 @@ public sealed partial class RootSupervisorCoordinator
         long? repairRevision,
         NetworkManagementPlan? plan,
         long epoch,
-        CancellationToken ct)
+        CancellationToken ct,
+        long? targetRevision,
+        bool allowPendingTransition)
     {
         if (ct.IsCancellationRequested || !Current(epoch))
         {
@@ -114,7 +118,7 @@ public sealed partial class RootSupervisorCoordinator
         {
             if (!restart && guarded == _engine.RequiresGuard)
             {
-                return await ReloadAsync(plan, epoch, ct);
+                return await ReloadAsync(plan, epoch, ct, targetRevision, allowPendingTransition);
             }
 
             if ((await StopAsync(guarded == _engine.RequiresGuard, epoch)).TryGetError(out var stopError))
@@ -142,13 +146,18 @@ public sealed partial class RootSupervisorCoordinator
             }
         }
 
-        return await StartVerifiedAsync(plan, epoch, ct);
+        return await StartVerifiedAsync(plan, epoch, ct, targetRevision, allowPendingTransition);
     }
 
     // SECURITY INVARIANT: INV-ENGINE-PINNED & INV-FSM-TOTAL & INV-GUARD-ROUTES-DISJOINT
     // The observed digest must match the selected binary before launch, and engine split routes must be verified
     // installed on the engine utun before transitioning to Running under GuardTunnel.
-    private async Task<UnitResult> StartVerifiedAsync(NetworkManagementPlan? plan, long epoch, CancellationToken ct)
+    private async Task<UnitResult> StartVerifiedAsync(
+        NetworkManagementPlan? plan,
+        long epoch,
+        CancellationToken ct,
+        long? targetRevision,
+        bool allowPendingTransition)
     {
         var verifying = _engine;
         if (verifying.Phase != EnginePhase.VerifyingBinary || _child is not null)
@@ -173,7 +182,7 @@ public sealed partial class RootSupervisorCoordinator
         var generation = _engine.EngineGeneration;
         var child = new Child(generation, epoch);
         _child = child;
-        var launched = _runtime.StartEngineProcess(executable, generation);
+        var launched = _runtime.StartEngineProcess(executable, generation, targetRevision, allowPendingTransition);
         if (!launched.TryGetValue(out var pid) || !StepEngine(new EngineProcessStarted(generation, pid)))
         {
             _child = null;
@@ -261,9 +270,28 @@ public sealed partial class RootSupervisorCoordinator
         }
     }
 
-    private async Task<UnitResult> ReloadAsync(NetworkManagementPlan? plan, long epoch, CancellationToken ct)
+    private async Task<UnitResult> ReloadAsync(
+        NetworkManagementPlan? plan,
+        long epoch,
+        CancellationToken ct,
+        long? targetRevision,
+        bool allowPendingTransition)
     {
-        if (_child is not { } child || !GuardReady(epoch) || !StepEngine(new EngineReloadRequested()))
+        if (_child is not { } child || !GuardReady(epoch))
+        {
+            return Interrupted;
+        }
+
+        // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
+        // Fail closed before invoking hot reload (and without triggering a fallback engine restart) if any active
+        // config asset, referenced rule provider, or required geodata file is missing or structurally invalid.
+        var assetsReady = _runtime.VerifyActiveConfigAssets(targetRevision, allowPendingTransition);
+        if (assetsReady.IsFailure)
+        {
+            return assetsReady;
+        }
+
+        if (!StepEngine(new EngineReloadRequested()))
         {
             return Interrupted;
         }
@@ -303,7 +331,7 @@ public sealed partial class RootSupervisorCoordinator
             return EngineUnavailable;
         }
 
-        return await StartVerifiedAsync(plan, epoch, ct);
+        return await StartVerifiedAsync(plan, epoch, ct, targetRevision, allowPendingTransition);
     }
 
     private async Task<bool> ConfirmReloadBindingsAsync(
@@ -335,7 +363,7 @@ public sealed partial class RootSupervisorCoordinator
     {
         if (_engine.Phase == EnginePhase.Stopped && _child is null)
         {
-            return UnitResult.Success();
+            return restart ? UnitResult.Success() : RestoreSystemProxyChecked();
         }
 
         if (_child is { } outstanding && _engine.Phase == EnginePhase.Faulted)
@@ -370,11 +398,21 @@ public sealed partial class RootSupervisorCoordinator
             StepEngine(new EngineStopRequested());
         }
 
+        if (!restart)
+        {
+            var restored = RestoreSystemProxyChecked();
+            if (restored.IsFailure)
+            {
+                return restored;
+            }
+        }
+
         return restart && !Current(epoch) ? Interrupted : UnitResult.Success();
     }
 
     private async Task<UnitResult> FinishStopAsync(Child child)
     {
+        RestoreSystemProxyBestEffort();
         DetachEngineSplitRoutes();
         if (_engine.Pid is not { } pid)
         {
@@ -445,6 +483,7 @@ public sealed partial class RootSupervisorCoordinator
 
         var code = await child.Exit.Task;
         _child = null;
+        RestoreSystemProxyBestEffort();
         DetachEngineSplitRoutes();
         StepEngine(new EngineProcessExited(child.Generation, code, GuardReady(child.Epoch)));
         ScheduleBackoff(child.Epoch);
@@ -487,7 +526,16 @@ public sealed partial class RootSupervisorCoordinator
 
                 if (StepEngine(new EngineBackoffTimerElapsed(state.OperationId, true)))
                 {
-                    await StartVerifiedAsync(plan, epoch, _shutdown.Token);
+                    var retryRevision = _revision.ActiveRevision > 0 ? _revision.ActiveRevision : (long?)null;
+                    var started = await StartVerifiedAsync(plan, epoch, _shutdown.Token, retryRevision, allowPendingTransition: false);
+                    if (started.IsSuccess && plan is not null)
+                    {
+                        var proxy = ReconcileSystemProxyForPlan(plan, _engine.OperationId, epoch);
+                        if (proxy.IsFailure)
+                        {
+                            await StopAsync(false, epoch);
+                        }
+                    }
                 }
             }
             finally

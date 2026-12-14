@@ -29,13 +29,14 @@ public sealed class PlatformStoreMigration : IStoreMigration
             tip_digest TEXT NOT NULL CHECK (octet_length(tip_digest) = 64),
             dropped_within_floor_count INTEGER NOT NULL CHECK (dropped_within_floor_count >= 0),
             last_dropped_sequence INTEGER CHECK (last_dropped_sequence IS NULL OR last_dropped_sequence >= 1),
-            last_dropped_digest TEXT CHECK (last_dropped_digest IS NULL OR octet_length(last_dropped_digest) = 64)
+            last_dropped_digest TEXT CHECK (last_dropped_digest IS NULL OR octet_length(last_dropped_digest) = 64),
+            last_anchored_sequence INTEGER CHECK (last_anchored_sequence IS NULL OR last_anchored_sequence >= 0)
         ) STRICT, WITHOUT ROWID;
         """,
         """
         INSERT INTO audit_state (id, tip_sequence, tip_digest, dropped_within_floor_count,
-                                 last_dropped_sequence, last_dropped_digest)
-        VALUES (1, 0, '0000000000000000000000000000000000000000000000000000000000000000', 0, NULL, NULL);
+                                 last_dropped_sequence, last_dropped_digest, last_anchored_sequence)
+        VALUES (1, 0, '0000000000000000000000000000000000000000000000000000000000000000', 0, NULL, NULL, NULL);
         """,
         """
         CREATE TABLE audit_entries (

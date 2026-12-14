@@ -86,7 +86,27 @@ public sealed class SqliteControlAuditRepository : IControlAuditRepository
             advance.Bind(1, entry.Sequence);
             advance.Bind(2, entry.EntryDigest.Value);
             advance.Execute();
-            Trim(db, _clock.GetUtcNow(), entry.Sequence, state.LastDroppedSequence ?? 0);
+            Trim(db, _clock.GetUtcNow(), entry.Sequence, state.LastDroppedSequence ?? 0, state.LastAnchoredSequence);
+        });
+
+    public ValueTask<UnitResult> RecordAnchoredSequenceAsync(long anchoredSequence, CancellationToken cancellationToken = default) =>
+        SqliteStoreConnection.Write(_location, cancellationToken, db =>
+        {
+            if (anchoredSequence < 0)
+            {
+                throw new StoreException(new InvalidValueError("Anchored sequence must be nonnegative."));
+            }
+
+            var state = State(db);
+            var bounded = Math.Min(anchoredSequence, state.TipSequence);
+            if (state.LastAnchoredSequence is { } existing && existing >= bounded)
+            {
+                return;
+            }
+
+            using var update = db.Prepare("UPDATE audit_state SET last_anchored_sequence = ?1 WHERE id = 1;");
+            update.Bind(1, bounded);
+            update.Execute();
         });
 
     public ValueTask<Result<IReadOnlyList<ControlAuditEntry>>> QueryAsync(
@@ -152,13 +172,18 @@ public sealed class SqliteControlAuditRepository : IControlAuditRepository
         SqliteStoreConnection.WriteCount(_location, cancellationToken, db =>
         {
             var state = State(db);
-            return Trim(db, nowUtc, state.TipSequence, state.LastDroppedSequence ?? 0);
+            return Trim(db, nowUtc, state.TipSequence, state.LastDroppedSequence ?? 0, state.LastAnchoredSequence);
         });
 
-    private int Trim(SqliteStoreConnection db, DateTimeOffset nowUtc, long tip, long lastDropped)
+    // SECURITY INVARIANT: INV-ROOT-ANCHORS & PRES-AUDIT-CHAIN (ADR-017 5A)
+    // Pin unanchored rows beyond last_anchored_sequence up to a 2x hard safety cap so sequential Root anchor
+    // catch-up survives outages while keeping disk growth strictly bounded.
+    private int Trim(SqliteStoreConnection db, DateTimeOffset nowUtc, long tip, long lastDropped, long? lastAnchoredSequence)
     {
         var cutoff = SqliteStatement.RequireUtc(nowUtc) - _retention;
         var floor = nowUtc - _floor;
+        var softKeepFrom = tip - _maxRows;
+        var hardKeepFrom = tip - ((long)_maxRows * 2);
         var through = lastDropped;
         var withinFloor = 0;
         AuditDigest? digest = null;
@@ -179,7 +204,11 @@ public sealed class SqliteControlAuditRepository : IControlAuditRepository
                 }
 
                 var occurred = rows.Utc(1);
-                if (sequence > tip - _maxRows && occurred >= cutoff)
+                var shouldDropByPolicy = sequence <= softKeepFrom || occurred < cutoff;
+                var pinnedForAnchor = lastAnchoredSequence is { } anchored
+                    && sequence > anchored
+                    && sequence > hardKeepFrom;
+                if (!shouldDropByPolicy || pinnedForAnchor)
                 {
                     break;
                 }
@@ -222,16 +251,19 @@ public sealed class SqliteControlAuditRepository : IControlAuditRepository
     private static AuditStoreState State(SqliteStoreConnection db)
     {
         using var row = db.Prepare("""
-            SELECT tip_sequence, tip_digest, dropped_within_floor_count, last_dropped_sequence, last_dropped_digest
+            SELECT tip_sequence, tip_digest, dropped_within_floor_count, last_dropped_sequence, last_dropped_digest,
+                   last_anchored_sequence
             FROM audit_state WHERE id = 1;
             """);
         row.RequireRow();
         var state = new AuditStoreState(row.Integer(0), Digest(row, 1), row.Integer(2),
-            row.IsNull(3) ? null : row.Integer(3), row.IsNull(4) ? null : Digest(row, 4));
+            row.IsNull(3) ? null : row.Integer(3), row.IsNull(4) ? null : Digest(row, 4),
+            row.IsNull(5) ? null : row.Integer(5));
         if (state.TipSequence < 0 || (state.TipSequence == 0 && state.TipDigest != AuditDigest.Genesis) ||
             state.LastDroppedSequence.HasValue != (state.LastDroppedDigest is not null) ||
             state.LastDroppedSequence is < 1 || state.LastDroppedSequence > state.TipSequence ||
-            state.DroppedWithinFloorCount < 0 || state.DroppedWithinFloorCount > (state.LastDroppedSequence ?? 0))
+            state.DroppedWithinFloorCount < 0 || state.DroppedWithinFloorCount > (state.LastDroppedSequence ?? 0) ||
+            state.LastAnchoredSequence is < 0 || state.LastAnchoredSequence > state.TipSequence)
         {
             throw new InvalidDataException();
         }

@@ -8,6 +8,7 @@ using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Domain.Connectivity;
 using SwitchBoard.Network.Domain.Routing;
 using SwitchBoard.Network.Internal.Configuration;
+using SwitchBoard.Network.Internal.Connectivity;
 using SwitchBoard.Network.Internal.Engine;
 using SwitchBoard.Platform.Abstractions;
 using SwitchBoard.Platform.Contracts.Access;
@@ -19,7 +20,8 @@ public sealed partial class RoutingHandlers(
     IRootSupervisorGateway supervisor,
     NetworkMonitorHost monitor,
     IEventStreamHub events,
-    TimeProvider clock)
+    TimeProvider clock,
+    IOutboundHostValidator? hostValidator = null)
 {
     private readonly SemaphoreSlim _selectionGate = new(1, 1);
     private long _selectionVersion;
@@ -129,9 +131,16 @@ public sealed partial class RoutingHandlers(
         TestExitDelayCommand command, CancellationToken cancellationToken = default)
     {
         if (!ValidName(command.ExitName) || !ProxyName.Create(command.ExitName).TryGetValue(out var exit) || exit.IsBuiltIn
-            || !SafeHttpUrl.Create(command.TestUrl).TryGetValue(out var url) || !url.IsHttps || url.IsLoopbackHost
+            || !SafeHttpUrl.Create(command.TestUrl).TryGetValue(out var url)
+            || !Uri.TryCreate(url.Value, UriKind.Absolute, out var parsed)
+            || !OutboundUrlPolicy.IsAllowed(parsed)
             || command.TimeoutMilliseconds is < 500 or > 10000)
-            return new InvalidValueError("Expected one exit, a non-local secure URL and a timeout of 500..10000 ms.");
+            return new InvalidValueError("Expected one exit, a public HTTPS URL and a timeout of 500..10000 ms.");
+        if (hostValidator is not null)
+        {
+            var hostCheck = await hostValidator.ValidatePublicHostAsync(parsed, cancellationToken);
+            if (hostCheck.IsFailure) return hostCheck.Error;
+        }
         return await supervisor.TestSingleExitDelayAsync(exit.Value, url.Value,
             TimeSpan.FromMilliseconds(command.TimeoutMilliseconds), cancellationToken);
     }

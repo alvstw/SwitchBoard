@@ -19,6 +19,7 @@ public sealed class SwitchBoardDaemonHost : IAsyncDisposable
     private ControlSocketLease? _lease;
     private X509Certificate2? _ownedCertificate;
     private WebApplication? _app;
+    private RefusalLog? _refusals;
     private Task _control = Task.CompletedTask;
     private bool _stopped;
 
@@ -84,11 +85,17 @@ public sealed class SwitchBoardDaemonHost : IAsyncDisposable
 
     private WebApplication BuildApplication(X509Certificate2 certificate)
     {
+        // SECURITY INVARIANT: PRES-LISTENER-BOUNDS
+        // Install NoTraceContext globally before host creation so neither inbound HTTPS nor outbound HTTP
+        // accepts caller-chosen trace identities or injects trace/baggage headers.
+        var noTrace = new NoTraceContext();
+        System.Diagnostics.DistributedContextPropagator.Current = noTrace;
+
         // Empty configuration prevents inherited settings from adding listeners or enabling request logging.
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { EnvironmentName = Environments.Production });
         builder.WebHost.UseKestrelCore();
         builder.Services.AddRoutingCore();
-        builder.Services.AddSingleton<System.Diagnostics.DistributedContextPropagator>(new NoTraceContext());
+        builder.Services.AddSingleton<System.Diagnostics.DistributedContextPropagator>(noTrace);
         if (_options.UseLaunchdSocketActivation)
             builder.Services.Configure<SocketTransportOptions>(transport => transport.CreateBoundListenSocket = _activation.TakeListener);
         builder.WebHost.ConfigureKestrel(server =>
@@ -108,7 +115,9 @@ public sealed class SwitchBoardDaemonHost : IAsyncDisposable
 
         var app = builder.Build();
         app.UseRouting();
-        var security = new SecurityMiddleware(Runtime, _options.SandboxRoot is not null, DashboardStaticAssets.Create(_options));
+        _refusals = new RefusalLog(_clock);
+        var security = new SecurityMiddleware(Runtime, _options.SandboxRoot is not null,
+            DashboardStaticAssets.Create(_options), _refusals);
         app.Use(security.InvokeAsync);
         new DaemonHttpEndpoints(app, Runtime, _clock, security).Map();
         return app;
@@ -143,6 +152,8 @@ public sealed class SwitchBoardDaemonHost : IAsyncDisposable
             try
             {
                 if (_app is not null) await _app.DisposeAsync();
+                _refusals?.Dispose();
+                _refusals = null;
                 await _control;
             }
             finally

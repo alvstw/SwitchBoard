@@ -309,6 +309,86 @@ public sealed class InstallerSandboxRehearsalTests
     });
 
     [Theory]
+    [InlineData("local.switchboard.daemon.plist")]
+    [InlineData("local.switchboard.engine.plist")]
+    public void FreshInstallRefusesLeftoverLegacyLaunchDaemons(string legacyPlist) => Rehearse(s =>
+    {
+        var legacyDir = s.Layout.RootPrefix + "/Library/LaunchDaemons";
+        Directory.CreateDirectory(legacyDir);
+        File.WriteAllText(Path.Combine(legacyDir, legacyPlist), "<plist/>");
+        var result = s.Installer.Install(new(Version: "1.0.0"));
+        var error = Assert.IsType<UnavailableError>(result.Error);
+        Assert.Contains("legacy", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(s.Store.ReadReleaseState());
+    });
+
+    [Fact]
+    public void InstallTlsPersistsTrustIntentBeforeMutationAndRollbackCallsRemoveScopedSystemTrustOnFailure() => Rehearse(s =>
+    {
+        s.Install();
+        Assert.False(s.Trust.InstalledToSystemTrust);
+
+        var failingSystem = new FailingTrustRehearsalSystem(s.Layout.RootPrefix);
+        var store = new InstallerStateStore(failingSystem, s.Layout);
+        var tls = new InstallerTls(failingSystem, s.Layout, store, Clock);
+
+        Assert.Throws<IOException>(() => tls.Reconcile(trustSystemCa: true, installing: false));
+        // InstalledToSystemTrust must already be persisted before InstallScopedSystemTrust threw.
+        Assert.True(store.ReadCaTrustRecord()!.InstalledToSystemTrust);
+
+        tls.Remove(forceRemoveRecordedCa: true);
+        Assert.False(store.ReadCaTrustRecord()!.InstalledToSystemTrust);
+        Assert.Contains(failingSystem.Operations, op => op.StartsWith("RemoveScopedSystemTrust", StringComparison.Ordinal));
+    });
+
+    [Fact]
+    public void FailedUpgradeTlsOptInCanBeRolledBackWithoutDeletingCaFiles() => Rehearse(s =>
+    {
+        s.Install();
+        Assert.False(s.Trust.InstalledToSystemTrust);
+
+        var liveSystem = new LiveTrustRehearsalSystem(s.Layout.RootPrefix);
+        var store = new InstallerStateStore(liveSystem, s.Layout);
+        var tls = new InstallerTls(liveSystem, s.Layout, store, Clock);
+        Assert.True(InstallerTls.ShouldRollbackNewTrust(sandbox: false, trustSystemCa: true, store.ReadCaTrustRecord()));
+
+        tls.Reconcile(trustSystemCa: true, installing: false);
+        Assert.True(s.Trust.InstalledToSystemTrust);
+        Assert.Contains(liveSystem.Operations, op => op.StartsWith("InstallScopedSystemTrust", StringComparison.Ordinal));
+
+        tls.Remove();
+        Assert.False(s.Trust.InstalledToSystemTrust);
+        Assert.Contains(liveSystem.Operations, op => op.StartsWith("RemoveScopedSystemTrust", StringComparison.Ordinal));
+        Assert.True(File.Exists(s.Layout.CaPemPath));
+        Assert.True(File.Exists(s.Layout.LeafPemPath));
+    });
+
+    [Fact]
+    public void RollbackRemovesSystemTrustEvenWhenJobRollbackThrows() => Rehearse(s =>
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+        var source = s.SignedSource(key, "1.0.0", 7, machO: true);
+        var trustRing = PinnedReleaseTrust.CreatePinnedTrustRing("active", key.ExportSubjectPublicKeyInfoPem()).Value;
+        var liveSystem = new FailingRollbackRehearsalSystem(s.Layout.RootPrefix)
+        {
+            FailNextTlsCheck = true,
+            FailStopJobDuringRollback = true,
+        };
+        var installer = new InstallerOrchestrator(liveSystem, Clock, trustRing);
+        var store = new InstallerStateStore(liveSystem, s.Layout);
+
+        var result = installer.Install(source with { TrustSystemCa = true });
+        Assert.IsType<UnavailableError>(result.Error);
+        // Even though job rollback threw during cutover restoration, RemoveScopedSystemTrust must still run,
+        // while staged binaries must be preserved because `current` still points at them.
+        Assert.Contains(liveSystem.Operations, op => op.StartsWith("InstallScopedSystemTrust", StringComparison.Ordinal));
+        Assert.Contains(liveSystem.Operations, op => op.StartsWith("RemoveScopedSystemTrust", StringComparison.Ordinal));
+        Assert.False(store.ReadCaTrustRecord()!.InstalledToSystemTrust);
+        Assert.Equal(s.Release("1.0.0"), liveSystem.ReadLink(s.Layout.CurrentLinkPath));
+        Assert.True(Directory.Exists(s.Release("1.0.0")));
+    });
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void SignedReleaseExpiringNowIsRefusedBeforeStaging(bool upgrade) => Rehearse(s =>
@@ -630,6 +710,17 @@ public sealed class InstallerSandboxRehearsalTests
     });
 
     [Fact]
+    public void FreshInstallRefusesLeftoverLegacyLaunchdJobs() => Rehearse(s =>
+    {
+        var launchdDir = Path.GetDirectoryName(s.Layout.RootPlistPath)!;
+        Directory.CreateDirectory(launchdDir);
+        File.WriteAllText(Path.Combine(launchdDir, "local.switchboard.daemon.plist"), "<plist/>");
+        var failure = s.Installer.Install(new());
+        Assert.True(failure.IsFailure);
+        Assert.Contains("legacy", failure.Error.Message, StringComparison.OrdinalIgnoreCase);
+    });
+
+    [Fact]
     public void ExternalSourceRequiresAPinnedSignatureAndEveryPlacedBinaryMustMatchIt() => Rehearse(s =>
     {
         s.Install();
@@ -707,7 +798,7 @@ public sealed class InstallerSandboxRehearsalTests
         internal InstallerOrchestrator WithTrust(ECDsa key) =>
             new(Files, Clock, PinnedReleaseTrust.CreatePinnedTrustRing("active", key.ExportSubjectPublicKeyInfoPem()).Value);
 
-        internal InstallerOptions SignedSource(ECDsa key, string version, long? sequence, DateTimeOffset? expiry = null)
+        internal InstallerOptions SignedSource(ECDsa key, string version, long? sequence, DateTimeOffset? expiry = null, bool machO = false)
         {
             var source = Layout.RootPrefix + "/source";
             Directory.CreateDirectory(source + "/bin");
@@ -730,7 +821,21 @@ public sealed class InstallerSandboxRehearsalTests
             string Write(string name)
             {
                 var path = source + "/" + name;
-                File.WriteAllText(path, $"Sandbox {name} {version}");
+                if (machO)
+                {
+                    var header = new byte[64];
+                    global::System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0, 4), 0xFEEDFACFu);
+                    global::System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(4, 4),
+                        rid == "osx-arm64" ? 0x0100000Cu : 0x01000007u);
+                    global::System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(12, 4), 2u);
+                    Encoding.UTF8.GetBytes(name).AsSpan(0, Math.Min(name.Length, 32)).CopyTo(header.AsSpan(32));
+                    File.WriteAllBytes(path, header);
+                }
+                else
+                {
+                    File.WriteAllText(path, $"Sandbox {name} {version}");
+                }
+
                 return Hash(path);
             }
         }
@@ -794,7 +899,7 @@ public sealed class InstallerSandboxRehearsalTests
         }
     }
 
-    private sealed class RehearsalSystem(string root) : SandboxSystem(root)
+    private class RehearsalSystem(string root) : SandboxSystem(root)
     {
         internal bool FailNextTlsCheck { get; set; }
         internal bool RejectConfiguration { get; set; }
@@ -818,6 +923,58 @@ public sealed class InstallerSandboxRehearsalTests
             {
                 throw new IOException("Simulated incompatible configuration.");
             }
+        }
+    }
+
+    // Simulates live-host IsSandbox=false trust orchestration while keeping every filesystem and keychain call inside SandboxSystem.
+    private sealed class LiveTrustRehearsalSystem(string root) : RehearsalSystem(root), ISystem
+    {
+        bool ISystem.IsSandbox => false;
+    }
+
+    private sealed class FailingTrustRehearsalSystem(string root) : RehearsalSystem(root), ISystem
+    {
+        bool ISystem.IsSandbox => false;
+
+        void ISystem.InstallScopedSystemTrust(string caPemPath, string caSha256Hex, string policyString) =>
+            throw new IOException("Simulated trust-settings failure after keychain mutation.");
+    }
+
+    private sealed class FailingRollbackRehearsalSystem(string root) : RehearsalSystem(root), ISystem
+    {
+        internal bool FailStopJobDuringRollback { get; set; }
+        private bool _liveTrustPhase;
+        private bool _tlsFailed;
+        bool ISystem.IsSandbox => !_liveTrustPhase;
+
+        void ISystem.EnsureServiceAccountAndGroup()
+        {
+            base.EnsureServiceAccountAndGroup();
+            // Switch to live trust orchestration after sandbox release verification so InstallScopedSystemTrust and rollback run.
+            _liveTrustPhase = true;
+        }
+
+        public override void CheckDaemonTlsKey(string host, int port, string expectedLeafPublicKeyHash)
+        {
+            try
+            {
+                base.CheckDaemonTlsKey(host, port, expectedLeafPublicKeyHash);
+            }
+            catch (TimeoutException)
+            {
+                _tlsFailed = true;
+                throw;
+            }
+        }
+
+        void ISystem.UnloadServiceJob(string label, string plistPath)
+        {
+            if (_tlsFailed && FailStopJobDuringRollback)
+            {
+                throw new IOException("Simulated launchctl bootout failure during rollback.");
+            }
+
+            base.UnloadServiceJob(label, plistPath);
         }
     }
 }

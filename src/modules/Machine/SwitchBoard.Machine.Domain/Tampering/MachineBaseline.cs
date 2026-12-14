@@ -70,12 +70,22 @@ public sealed class MachineBaseline
             return new NothingReadToApproveError();
         }
 
+        // SECURITY INVARIANT: INV-ROOT-ANCHORS
+        // Never silently carry over unread sets from an older baseline or drop prior coverage;
+        // every approved baseline commits the exact read sets verified by the operator's seen digest.
+        if (previous is not null)
+        {
+            var readSetIds = read.Select(static reading => reading.Set).ToHashSet();
+            if (previous._sets.Keys.Any(existing => !readSetIds.Contains(existing)))
+            {
+                return new ConflictError("Cannot approve baseline while a previously approved watched set was not read.");
+            }
+        }
+
         var approver = approverResult.Value;
         var instant = ToTheMillisecond(clock.GetUtcNow());
         var baselineId = MachineBaselineId.New(clock);
-        var nextSets = previous is not null
-            ? new Dictionary<WatchedSet, ApprovedSet>(previous._sets)
-            : new Dictionary<WatchedSet, ApprovedSet>(read.Count);
+        var nextSets = new Dictionary<WatchedSet, ApprovedSet>(read.Count);
 
         foreach (var reading in read)
         {
@@ -220,29 +230,25 @@ public sealed class MachineBaseline
     }
 
     // SECURITY INVARIANT: INV-ROOT-ANCHORS
-    // Computes deterministic SHA-256 digest of the approved baseline pinned in SwitchBoard.Root
-    // so a compromised daemon rewriting the baseline store cannot forge a matching root anchor.
+    // Computes deterministic SHA-256 digest over the exact canonical watched-set content (matching Inventory.Digest)
+    // with zero random UUIDs or timestamps, so the operator CLI verifies ComputedAnchorDigest == --seen-digest
+    // before pinning it directly with SwitchBoard.Root over local.sock.
     public Fingerprint ComputeAnchorDigest()
     {
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var orderedSets = Sets;
-        WriteInt32(digest, orderedSets.Count);
 
-        Span<byte> guidBytes = stackalloc byte[16];
-        foreach (var set in orderedSets)
+        foreach (var watchedSet in Enum.GetValues<WatchedSet>().Order())
         {
-            WriteInt32(digest, (int)set.Set);
-            set.Id.Value.TryWriteBytes(guidBytes, bigEndian: true, out _);
-            digest.AppendData(guidBytes);
-            WriteInt64(digest, set.At.UtcTicks);
-            WriteLengthPrefixedUtf8(digest, set.By.Value);
-            WriteLengthPrefixedUtf8(digest, set.On?.ToString() ?? string.Empty);
+            WriteInt32(digest, (int)watchedSet);
+            if (!_sets.TryGetValue(watchedSet, out var set))
+            {
+                WriteInt32(digest, -1);
+                continue;
+            }
 
             WriteInt32(digest, set.Members.Count);
             foreach (var member in set.Members)
             {
-                member.Id.Value.TryWriteBytes(guidBytes, bigEndian: true, out _);
-                digest.AppendData(guidBytes);
                 WriteLengthPrefixedUtf8(digest, member.Member.Identity.Value);
                 digest.AppendData(Convert.FromHexString(member.Member.Fingerprint.Value));
             }

@@ -116,7 +116,8 @@ public sealed class RootStatePermissionsTests : IDisposable
 
     private static ReleaseArtifactRecord Artifact(string version) =>
         new(Rid, $"switchboard-{version}-{Rid}.zip", 8192, new('a', 64), new('b', 64), new('c', 64),
-            new('d', 64), new('e', 64), "1.19.0", new('f', 64), new('1', 64), 4096);
+            new('d', 64), new('e', 64), "1.19.0", new('f', 64), new('1', 64), 4096,
+            DownloadUrl: $"{PinnedReleaseTrust.DefaultDownloadUrlPrefix}v{version}/switchboard-{version}-{Rid}.zip");
 
     private sealed class FixedClock : TimeProvider
     {

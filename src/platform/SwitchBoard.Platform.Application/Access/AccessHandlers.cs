@@ -44,7 +44,9 @@ public sealed class AccessHandlers(
             return Unauthorized();
         }
 
-        return new ActorDto(ActorKind.AccessToken, token.Label.Value, token.Permission);
+        // SECURITY INVARIANT: PRES-AUDIT-CHAIN
+        // Use a disjoint token:<uuid> actor namespace so token labels can never collide with LocalOperator uid:<n>.
+        return new ActorDto(ActorKind.AccessToken, $"token:{token.Id.Value:D}", token.Permission);
     }
 
     public async ValueTask<Result<IssuedAccessTokenDto>> IssueAsync(

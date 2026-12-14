@@ -6,6 +6,7 @@ using System.Text.Json.Serialization.Metadata;
 using System.Text.Unicode;
 using SwitchBoard.Kernel;
 using SwitchBoard.Network.Domain.Configuration;
+using SwitchBoard.Network.Domain.Connectivity;
 using SwitchBoard.Network.Internal.Engine;
 
 namespace SwitchBoard.Network.Mihomo.Control;
@@ -238,45 +239,10 @@ public sealed class MihomoSocketControllerClient : IRootEngineController, IDispo
         ProxyName.Create(value).TryGetValue(out var name) && name.Value == value && value != "."
         && !value.Contains('/') && !value.Contains('\\') && !value.Contains("..", StringComparison.Ordinal);
 
-    private static bool IsAllowedDelayTestUrl(string value)
-    {
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri))
-        {
-            return false;
-        }
-
-        var host = uri.DnsSafeHost.TrimEnd('.');
-        if (string.IsNullOrEmpty(host)
-            || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        if (IPAddress.TryParse(host, out var ip))
-        {
-            if (ip.IsIPv4MappedToIPv6)
-            {
-                ip = ip.MapToIPv4();
-            }
-
-            if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any) || ip.IsIPv6LinkLocal)
-            {
-                return false;
-            }
-
-            if (ip.AddressFamily == AddressFamily.InterNetwork)
-            {
-                Span<byte> bytes = stackalloc byte[4];
-                if (ip.TryWriteBytes(bytes, out _) && (bytes[0] is 0 or 127 || (bytes[0] == 169 && bytes[1] == 254)))
-                {
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
+    // SECURITY INVARIANT: INV-OUTBOUND-SSRF-GUARD
+    // Enforce the shared public-HTTPS SSRF policy on Root's far side of the boundary too (ADR-016 Decision 3A).
+    private static bool IsAllowedDelayTestUrl(string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && OutboundUrlPolicy.IsAllowed(uri);
 
     private static bool IsVisible(string? value) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= 128

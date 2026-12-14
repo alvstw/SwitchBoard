@@ -419,7 +419,7 @@ public sealed class NetworkPersistenceTests
         var local = ProxyProviderSpec.Create(EntityId.NewGuidV7(clock), ProviderName.Create("Local").Value,
             ProviderSourceKind.LocalFile, localFilePath: SafeRelativeFilePath.Create("proxies/local.yaml").Value).Value;
         var domains = RuleProviderSpec.Create(ruleVersion.OwnerId, ProviderName.Create("Domains").Value,
-            ProviderSourceKind.Remote, RuleSetBehavior.Domain, RuleSetFormat.Binary,
+            ProviderSourceKind.Remote, RuleSetBehavior.Domain, RuleSetFormat.Structured,
             remoteUrlSecretRef: ruleVersion.SecretId, refreshIntervalSeconds: 1800).Value;
         var addresses = RuleProviderSpec.Create(EntityId.NewGuidV7(clock), ProviderName.Create("Addresses").Value,
             ProviderSourceKind.LocalFile, RuleSetBehavior.IpCidr, RuleSetFormat.PlainText,

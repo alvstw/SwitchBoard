@@ -22,6 +22,7 @@ using SwitchBoard.Root.MacOS.Network;
 using SwitchBoard.Root.MacOS.Routing;
 using SwitchBoard.Root.MacOS.SystemProxy;
 using SwitchBoard.Root.Runtime;
+using SwitchBoard.Root.Storage;
 using SwitchBoard.Transport;
 using static SwitchBoard.Transport.IpcCommandKind;
 using static SwitchBoard.Transport.IpcSocketKind;
@@ -33,7 +34,6 @@ public sealed class RootSupervisorCoordinatorTests
     private static readonly RootJsonContext Json = RootJsonContext.Default;
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
-    private static readonly GuardSetConfigRequest Guard = new(GuardMode.GuardTunnel, DnsTargetIpv4: "198.51.100.2");
     private static readonly string First = new('a', 64);
     private static readonly string Second = new('b', 64);
 
@@ -93,6 +93,44 @@ public sealed class RootSupervisorCoordinatorTests
     }
 
     [Fact]
+    public async Task GenesisAuditTipRejectsArbitrarySequenceAndEmptyPreviousHashAndRootLocalUidZeroIsStrictlyScoped()
+    {
+        await using var rig = new Supervisor();
+        Task<IpcResponseFrame> Advance(long sequence, string previous, string next) =>
+            rig.SendAsync(AnchorAdvanceAuditTip, new AnchorAdvanceAuditTipRequest(sequence, previous, next));
+
+        // M2: genesis must start at sequence 1 with exact 64-zero previous hash.
+        Refused(await Advance(long.MaxValue, new string('0', 64), First), ErrorCode.Conflict);
+        Refused(await Advance(2, new string('0', 64), First), ErrorCode.Conflict);
+        Refused(await Advance(1, string.Empty, First), ErrorCode.InvalidValue);
+        Refused(await Advance(1, First, Second), ErrorCode.SecurityViolation);
+        Assert.False(File.Exists(rig.Layout.AuditTipPath));
+
+        // M5: uid == 0 on RootLocal may call only RootGetStatus and GuardUnseal (never baseline approval or rollback).
+        var rootPeer = new PeerIdentity(0, 1);
+        var okStatus = await rig.Coordinator.HandleRequestAsync(new UdsRequestContext(
+            RootLocal, rootPeer, new IpcRequestFrame(1, RootGetStatus, "uid0-status", "{}")));
+        Ok(okStatus);
+        var okUnseal = await rig.Coordinator.HandleRequestAsync(new UdsRequestContext(
+            RootLocal, rootPeer, new IpcRequestFrame(1, GuardUnseal, "uid0-unseal", "{}")));
+        Ok(okUnseal);
+
+        var forbiddenCommands = new (IpcCommandKind Kind, string Payload)[]
+        {
+            (AnchorApproveBaselineDigest, $$"""{"digestSha256Hex":"{{First}}"}"""),
+            (ConfigRollback, """{"targetRevision":1,"expectedActiveRevision":1}"""),
+            (EngineRestart, "{}"),
+            (EngineStop, "{}"),
+        };
+        foreach (var (kind, payload) in forbiddenCommands)
+        {
+            var denied = await rig.Coordinator.HandleRequestAsync(new UdsRequestContext(
+                RootLocal, rootPeer, new IpcRequestFrame(1, kind, $"uid0-{kind}", payload)));
+            Refused(denied, ErrorCode.Forbidden);
+        }
+    }
+
+    [Fact]
     public async Task GuardAndDnsPrecedeVerifiedStartAndReloadPreservesTheChildUntilRestartAndStop()
     {
         await using var rig = new Supervisor();
@@ -102,7 +140,6 @@ public sealed class RootSupervisorCoordinatorTests
         var runtime = rig.Runtime;
         runtime.Calls.Clear();
 
-        Ok(await rig.SendAsync(GuardSetConfig, Guard));
         Ok(await rig.SendAsync(EngineStart));
         var running = await rig.StatusAsync();
         Assert.Equal(EnginePhase.Running, running.EnginePhase);
@@ -110,7 +147,7 @@ public sealed class RootSupervisorCoordinatorTests
         Assert.Equal(1, running.ActiveRevision);
         Assert.Equal(runtime.Pid, running.Pid);
         Assert.True(running.Pid > 0);
-        Assert.Equal(["tunnel", "dns:198.51.100.2", "verify", "start", "version", "tun-device", "verify-tun:utun43=198.18.0.1", "split-routes:utun43"], runtime.Calls);
+        Assert.Equal(["tunnel", "dns:198.18.0.2", "verify", "start", "version", "tun-device", "verify-tun:utun43=198.18.0.1", "split-routes:utun43"], runtime.Calls);
 
         Ok(await rig.SendAsync(EngineReload));
         var reloaded = await rig.StatusAsync();
@@ -153,9 +190,8 @@ public sealed class RootSupervisorCoordinatorTests
     {
         await using var rig = new Supervisor();
         rig.Runtime.Draining = false;
-        Refused(await rig.SendAsync(GuardSetConfig, Guard), ErrorCode.Unavailable);
+        Refused(await rig.SendAsync(ConfigSubmitRevision, Revision(1).Request), ErrorCode.Unavailable);
         Assert.True(rig.Runtime.Tunnel?.Disposed);
-        Refused(await rig.SendAsync(EngineStart), ErrorCode.Unavailable);
         Assert.Null(rig.Runtime.Dns);
         Assert.DoesNotContain("start", rig.Runtime.Calls);
         Assert.Equal(EnginePhase.Stopped, (await rig.StatusAsync()).EnginePhase);
@@ -232,7 +268,7 @@ public sealed class RootSupervisorCoordinatorTests
         else
         {
             Assert.Equal(previous.Pid, applying.Pid);
-            Assert.Equal(["verify", "validate", "reload", "tun-device", "verify-tun:utun43=198.18.0.1", "version"], runtime.Calls);
+            Assert.Equal(["verify", "validate", "verify-assets", "reload", "tun-device", "verify-tun:utun43=198.18.0.1", "version"], runtime.Calls);
         }
 
         var checks = runtime.VersionChecks;
@@ -316,16 +352,15 @@ public sealed class RootSupervisorCoordinatorTests
     public async Task LocalStatusAndEmergencyUnsealPreemptBlockedDaemonValidationAndFenceItsContinuation()
     {
         await using var rig = new Supervisor();
-        Ok(await rig.SendAsync(GuardSetConfig, Guard));
-        Ok(await rig.SendAsync(SystemProxyApply, new SystemProxyApplyRequest(8080, null, ["example.invalid"], 1)));
+        await rig.CommitAsync(Revision(1).Request);
         var runtime = rig.Runtime;
         var tunnel = Assert.IsType<TunnelHandle>(runtime.Tunnel);
         var dns = Assert.IsType<DnsHandle>(runtime.Dns);
         Assert.True(tunnel.IsDraining);
         Assert.False(dns.Disposed);
-        Assert.True(runtime.ProxyApplied);
+        var restoresBefore = runtime.RestoreCount;
         runtime.BlockValidation = true;
-        var submit = rig.SendAsync(ConfigSubmitRevision, Revision(1).Request);
+        var submit = rig.SendAsync(ConfigSubmitRevision, Revision(2).Request);
         try
         {
             await runtime.Validating.Task.WaitAsync(Deadline);
@@ -339,7 +374,7 @@ public sealed class RootSupervisorCoordinatorTests
             Assert.True(Stopwatch.GetElapsedTime(started) < bound);
             Assert.True(tunnel.Disposed);
             Assert.True(dns.Disposed);
-            Assert.Equal(1, runtime.RestoreCount);
+            Assert.Equal(restoresBefore + 1, runtime.RestoreCount);
             Assert.False(runtime.ProxyApplied);
             var unsealed = await rig.StatusAsync().WaitAsync(bound);
             Assert.Equal(GuardPhase.Open, unsealed.GuardPhase);
@@ -353,16 +388,20 @@ public sealed class RootSupervisorCoordinatorTests
 
         Refused(await submit, ErrorCode.Conflict);
         Assert.Equal(GuardPhase.Open, (await rig.StatusAsync()).GuardPhase);
-        Assert.DoesNotContain("start", runtime.Calls);
-        Assert.Null(rig.Files.ReadLink(rig.Layout.ActiveConfigPath));
-        Assert.False(Directory.Exists(rig.Layout.RevisionDir(1)));
+        rig.AssertPointers(1, 1);
+        Assert.False(Directory.Exists(rig.Layout.RevisionDir(2)));
     }
 
     [Fact]
-    public async Task GeodataStatusReportsTheVerifiedSnapshotAndAMismatchCannotReplaceIt()
+    public async Task GeodataStatusReportsTheVerifiedSnapshotAndAMismatchOrCorruptPayloadCannotReplaceIt()
     {
         await using var rig = new Supervisor();
-        var bytes = "synthetic geodata"u8.ToArray();
+        var corrupt = "synthetic geodata"u8.ToArray();
+        Refused(await rig.SendAsync(GeodataInstallStaged,
+            new GeodataInstallStagedRequest(GeodataKind.GeoIp, rig.Stage(corrupt), Digest(corrupt))),
+            ErrorCode.SecurityViolation);
+
+        var bytes = ValidGeoIpDatBytes();
         var source = rig.Stage(bytes);
         var request = new GeodataInstallStagedRequest(GeodataKind.GeoIp, source, Digest(bytes));
         Ok(await rig.SendAsync(GeodataInstallStaged, request));
@@ -478,10 +517,14 @@ public sealed class RootSupervisorCoordinatorTests
 
         var submit = rig.SendAsync(ConfigSubmitRevision, Revision(1).Request);
         // Advance monotonic clock past two 100ms startup retries so the 3rd probe succeeds.
-        for (var i = 0; i < 6 && !rig.Clock.WindowArmed.Task.IsCompleted; i++)
+        for (var i = 0; i < 200 && !rig.Clock.WindowArmed.Task.IsCompleted && !submit.IsCompleted; i++)
         {
-            await Task.Delay(15);
-            rig.Clock.Advance(TimeSpan.FromMilliseconds(100));
+            if (rig.Clock.HasPendingTimers)
+            {
+                rig.Clock.Advance(TimeSpan.FromMilliseconds(100));
+            }
+
+            await Task.Delay(10);
         }
 
         await rig.WaitForWindowAsync(submit);
@@ -576,10 +619,10 @@ public sealed class RootSupervisorCoordinatorTests
             new ProviderInstallStagedRequest("proxy", "sub.txt", rig.Stage(wrongExtension), Digest(wrongExtension))),
             ErrorCode.InvalidValue);
 
-        var badMrs = "not-a-zstd-frame"u8.ToArray();
+        var badMrs = new byte[] { 0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x01 };
         Refused(await rig.SendAsync(ProviderInstallStaged,
             new ProviderInstallStagedRequest("rule", "bad.mrs", rig.Stage(badMrs), Digest(badMrs))),
-            ErrorCode.SecurityViolation);
+            ErrorCode.InvalidValue);
 
         Assert.Equal(good, File.ReadAllBytes(installedPath));
         Assert.False(File.Exists(installedPath + ".prev"));
@@ -588,43 +631,22 @@ public sealed class RootSupervisorCoordinatorTests
     }
 
     [Fact]
-    public async Task GuardReconfigurationValidatesBeforeTeardownUpdatesPolicyInPlaceAndRefusesActiveEngineTeardown()
+    public async Task OutOfBandGuardAndSystemProxyMutatingVerbsAreForbiddenOnBothSockets()
     {
         await using var rig = new Supervisor();
-        await rig.CommitAsync(Revision(1).Request);
-        var tunnel = Assert.IsType<TunnelHandle>(rig.Runtime.Tunnel);
-        var dns = Assert.IsType<DnsHandle>(rig.Runtime.Dns);
+        var daemonPeer = new PeerIdentity(502, 456);
+        var localPeer = new PeerIdentity(501, 123);
 
-        // Invalid timeout and invalid DNS target must fail BEFORE any teardown.
-        Refused(await rig.SendAsync(GuardSetConfig,
-            new GuardSetConfigRequest(GuardMode.GuardTunnel, GuardFaultPolicy.ReleaseAfterTimeout, FaultReleaseTimeoutSeconds: 1, BlockIpv6: true, DnsTargetIpv4: "198.18.0.2")),
-            ErrorCode.InvalidValue);
-        Refused(await rig.SendAsync(GuardSetConfig,
-            new GuardSetConfigRequest(GuardMode.GuardTunnel, GuardFaultPolicy.HoldUntilUnseal, FaultReleaseTimeoutSeconds: 30, BlockIpv6: true, DnsTargetIpv4: "0.0.0.0")),
-            ErrorCode.InvalidValue);
-        Assert.False(tunnel.Disposed);
-        Assert.False(dns.Disposed);
-        Assert.Equal(GuardPhase.GuardTunnelActive, (await rig.StatusAsync()).GuardPhase);
+        foreach (var kind in new[] { GuardSetConfig, SystemProxyApply })
+        {
+            var deniedDaemon = await rig.Coordinator.HandleRequestAsync(new UdsRequestContext(
+                RootDaemon, daemonPeer, new IpcRequestFrame(1, kind, $"d-{kind}", "{}")));
+            Refused(deniedDaemon, ErrorCode.Forbidden);
 
-        // Policy-only change updates in place without tearing down the active utun or DNS.
-        Ok(await rig.SendAsync(GuardSetConfig,
-            new GuardSetConfigRequest(GuardMode.GuardTunnel, GuardFaultPolicy.ReleaseAfterTimeout, FaultReleaseTimeoutSeconds: 45, BlockIpv6: true, DnsTargetIpv4: "198.18.0.2")));
-        Assert.Same(tunnel, rig.Runtime.Tunnel);
-        Assert.Same(dns, rig.Runtime.Dns);
-        Assert.False(tunnel.Disposed);
-        Assert.False(dns.Disposed);
-        Assert.Equal(GuardPhase.GuardTunnelActive, (await rig.StatusAsync()).GuardPhase);
-
-        // Direct out-of-band mode or IPv6 teardown is refused while the engine is running.
-        Refused(await rig.SendAsync(GuardSetConfig,
-            new GuardSetConfigRequest(GuardMode.Off, GuardFaultPolicy.HoldUntilUnseal, FaultReleaseTimeoutSeconds: 30, BlockIpv6: false)),
-            ErrorCode.Conflict);
-        Refused(await rig.SendAsync(GuardSetConfig,
-            new GuardSetConfigRequest(GuardMode.GuardTunnel, GuardFaultPolicy.HoldUntilUnseal, FaultReleaseTimeoutSeconds: 30, BlockIpv6: false, DnsTargetIpv4: "198.18.0.2")),
-            ErrorCode.Conflict);
-        Assert.Same(tunnel, rig.Runtime.Tunnel);
-        Assert.False(tunnel.Disposed);
-        Assert.Equal("utun43", tunnel.InstalledEngineInterface);
+            var deniedLocal = await rig.Coordinator.HandleRequestAsync(new UdsRequestContext(
+                RootLocal, localPeer, new IpcRequestFrame(1, kind, $"l-{kind}", "{}")));
+            Refused(deniedLocal, ErrorCode.Forbidden);
+        }
     }
 
     [Fact]
@@ -768,10 +790,14 @@ public sealed class RootSupervisorCoordinatorTests
         rig.Runtime.TransientListenerMisses = 2;
         rig.Runtime.Calls.Clear();
         var retrySubmit = rig.SendAsync(ConfigSubmitRevision, SystemProxyRevision(3, expectedActiveRevision: 1, proxyPort: 7895).Request);
-        for (var i = 0; i < 6 && !rig.Clock.WindowArmed.Task.IsCompleted; i++)
+        for (var i = 0; i < 200 && !rig.Clock.WindowArmed.Task.IsCompleted && !retrySubmit.IsCompleted; i++)
         {
-            await Task.Delay(15);
-            rig.Clock.Advance(TimeSpan.FromMilliseconds(100));
+            if (rig.Clock.HasPendingTimers)
+            {
+                rig.Clock.Advance(TimeSpan.FromMilliseconds(100));
+            }
+
+            await Task.Delay(10);
         }
 
         await rig.WaitForWindowAsync(retrySubmit);
@@ -814,9 +840,809 @@ public sealed class RootSupervisorCoordinatorTests
         tunnel.SplitRoutesIntact = false;
         await rig.CommitAsync(RevisionWithUserExclusions(4, ["10.0.0.0/8"], keepAliveOffset: 30).Request);
         Assert.Equal(installsAfterFallback + 2, tunnel.InstallCount);
+
+        // 4. Same-IP gateway swap across distinct physical interfaces (en0 idx 4 -> en1 idx 7) must reinstall split routes.
+        rig.Runtime.Gateways = new PrimaryGateways(
+            new PrimaryGateway("192.0.2.99", 7, "en1"),
+            new PrimaryGateway("2001:db8::99", 7, "en1"));
+        await rig.CommitAsync(RevisionWithUserExclusions(5, ["10.0.0.0/8"], keepAliveOffset: 40).Request);
+        Assert.Equal(installsAfterFallback + 3, tunnel.InstallCount);
+        Assert.Equal((ushort)7, tunnel.InstalledIpv4InterfaceIndex);
+    }
+
+    [Fact]
+    public async Task SystemProxyIsRestoredOnEngineStopUnexpectedExitAbruptRootCrashAndFailedApply()
+    {
+        var sharedRoot = "/tmp/sb-h02-" + Guid.NewGuid().ToString("N")[..12];
+        var backend = new FakeProxyBackend();
+        var wifi = new ProxyService("office", "wifi");
+        backend.Services[wifi] = new ProxySettings(new()
+        {
+            ["HTTPEnable"] = new(Number: 0),
+            ["HTTPProxy"] = new(Text: "orig.example.invalid"),
+            ["HTTPPort"] = new(Number: 3128),
+            ["ExceptionsList"] = new(Strings: []),
+        });
+        try
+        {
+            await using (var rig = new Supervisor(rootPrefix: sharedRoot, deleteOnDispose: false, proxyBackend: backend))
+            {
+                await rig.CommitAsync(SystemProxyRevision(1, expectedActiveRevision: 0, proxyPort: 7890).Request);
+                Assert.True(rig.Runtime.ProxyApplied);
+                Assert.Equal(7890, backend.Services[wifi]!.Values["HTTPPort"].Number);
+
+                // 1. Explicit EngineStop must restore SystemProxy preferences and clear the journal.
+                Ok(await rig.SendAsync(EngineStop));
+                Assert.False(rig.Runtime.ProxyApplied);
+                Assert.Equal(3128, backend.Services[wifi]!.Values["HTTPPort"].Number);
+                Assert.False(rig.Files.Exists(SystemProxyReconciler.JournalPath));
+
+                // 2. Restart -> unexpected engine crash must restore SystemProxy immediately, then backoff restart re-applies it.
+                Ok(await rig.SendAsync(EngineStart));
+                Assert.True(rig.Runtime.ProxyApplied);
+                Assert.Equal(7890, backend.Services[wifi]!.Values["HTTPPort"].Number);
+
+                rig.Runtime.CrashEngine(exitCode: 1);
+                Assert.False(rig.Runtime.ProxyApplied);
+                Assert.Equal(3128, backend.Services[wifi]!.Values["HTTPPort"].Number);
+                Assert.False(rig.Files.Exists(SystemProxyReconciler.JournalPath));
+
+                rig.Clock.Advance(TimeSpan.FromSeconds(3));
+                for (var i = 0; i < 40 && !rig.Runtime.ProxyApplied; i++)
+                {
+                    await Task.Delay(15);
+                }
+
+                Assert.True(rig.Runtime.ProxyApplied);
+                Assert.Equal(7890, backend.Services[wifi]!.Values["HTTPPort"].Number);
+
+                // 3. Failed ApplySystemProxy (e.g. post-commit readback failure) must immediately compensate via RestoreSystemProxy.
+                rig.Runtime.FailNextApplySystemProxy = true;
+                var failedRev = SystemProxyRevision(2, expectedActiveRevision: 1, proxyPort: 7895);
+                var failedSubmit = rig.SendAsync(ConfigSubmitRevision, failedRev.Request);
+                await rig.WaitForWindowAsync(failedSubmit);
+                rig.Clock.Advance(Window);
+                Refused(await failedSubmit, ErrorCode.Unavailable);
+                // Rollback to rev 1 restores rev 1's SystemProxy cleanly after compensating the failed rev 2 attempt.
+                Assert.Equal(1, (await rig.StatusAsync()).ActiveRevision);
+                Assert.Equal(7890, backend.Services[wifi]!.Values["HTTPPort"].Number);
+            }
+
+            // 4. Abrupt Root crash simulation: re-apply SystemProxy journal directly on disk and cold-start a fresh coordinator.
+            var files = new RootFilesystem(sharedRoot);
+            var crashReconciler = new SystemProxyReconciler(backend, files);
+            crashReconciler.Apply(7890, 7890, ["localhost"], 99, TimeProvider.System);
+            Assert.True(files.Exists(SystemProxyReconciler.JournalPath));
+            Assert.Equal(7890, backend.Services[wifi]!.Values["HTTPPort"].Number);
+
+            await using var recovered = new Supervisor(rootPrefix: sharedRoot, deleteOnDispose: false, proxyBackend: backend);
+            Assert.False(recovered.Files.Exists(SystemProxyReconciler.JournalPath));
+            Assert.Equal(3128, backend.Services[wifi]!.Values["HTTPPort"].Number);
+        }
+        finally
+        {
+            if (Directory.Exists(sharedRoot))
+            {
+                Directory.Delete(sharedRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task GuardTunnelToGuardTunnelRevisionUpdatesInPlaceWithoutTearingDownGuardAndRollsBackPartialDelta()
+    {
+        await using var rig = new Supervisor();
+        await rig.CommitAsync(GuardTunnelRevision(1, expectedActiveRevision: 0, blockIpv6: true, fakeIpPool: "198.18.0.1/16",
+            faultPolicy: GuardFaultPolicy.HoldUntilUnseal, faultTimeoutSeconds: 30).Request);
+        var tunnel = Assert.IsType<TunnelHandle>(rig.Runtime.Tunnel);
+        var dns = Assert.IsType<DnsHandle>(rig.Runtime.Dns);
+        Assert.True(tunnel.BlockIpv6);
+        Assert.Equal("198.18.0.2", dns.CurrentTarget);
+
+        // 1. Toggle blockIpv6=false + change DNS target + change fault policy strictly in place (zero utun teardown).
+        await rig.CommitAsync(GuardTunnelRevision(2, expectedActiveRevision: 1, blockIpv6: false, fakeIpPool: "198.18.64.1/18",
+            faultPolicy: GuardFaultPolicy.ReleaseAfterTimeout, faultTimeoutSeconds: 45).Request);
+        Assert.Same(tunnel, rig.Runtime.Tunnel);
+        Assert.Same(dns, rig.Runtime.Dns);
+        Assert.False(tunnel.Disposed);
+        Assert.False(dns.Disposed);
+        Assert.Equal(1, tunnel.GuardRouteUpdateCount);
+        Assert.False(tunnel.BlockIpv6);
+        Assert.Equal(1, dns.UpdateCount);
+        Assert.Equal("198.18.64.2", dns.CurrentTarget);
+        Assert.Equal(GuardPhase.GuardTunnelActive, (await rig.StatusAsync()).GuardPhase);
+
+        // 2. Toggle blockIpv6=true back in place.
+        await rig.CommitAsync(GuardTunnelRevision(3, expectedActiveRevision: 2, blockIpv6: true, fakeIpPool: "198.18.64.1/18",
+            faultPolicy: GuardFaultPolicy.HoldUntilUnseal, faultTimeoutSeconds: 30).Request);
+        Assert.Same(tunnel, rig.Runtime.Tunnel);
+        Assert.False(tunnel.Disposed);
+        Assert.Equal(2, tunnel.GuardRouteUpdateCount);
+        Assert.True(tunnel.BlockIpv6);
+
+        // 3. Inject DNS update failure mid-reconfiguration (after SCDynamicStoreSetValue write, simulating failed readback):
+        //    both route delta AND pre-readback DNS mutation must roll back and guard must stay GuardTunnelActive.
+        rig.Runtime.FailNextDnsUpdateAfterWrite = true;
+        Refused(await rig.SendAsync(ConfigSubmitRevision,
+            GuardTunnelRevision(4, expectedActiveRevision: 3, blockIpv6: false, fakeIpPool: "198.18.0.1/16",
+                faultPolicy: GuardFaultPolicy.HoldUntilUnseal, faultTimeoutSeconds: 30).Request),
+            ErrorCode.Unavailable);
+        Assert.Same(tunnel, rig.Runtime.Tunnel);
+        Assert.Same(dns, rig.Runtime.Dns);
+        Assert.False(tunnel.Disposed);
+        Assert.False(dns.Disposed);
+        Assert.True(tunnel.BlockIpv6);
+        Assert.Equal("198.18.64.2", dns.CurrentTarget);
+        Assert.Equal(GuardPhase.GuardTunnelActive, (await rig.StatusAsync()).GuardPhase);
+    }
+
+    [Fact]
+    public async Task ExplicitEngineStopFailsClosedWhenSystemProxyRestorationFailsOrLeavesUnresolvedServices()
+    {
+        await using var rig = new Supervisor();
+        await rig.CommitAsync(SystemProxyRevision(1, expectedActiveRevision: 0, proxyPort: 7890).Request);
+        Assert.True(rig.Runtime.ProxyApplied);
+
+        // 1. Restoration transport/system failure must fail EngineStop and keep tracking the applied proxy.
+        rig.Runtime.FailRestoreSystemProxy = true;
+        Refused(await rig.SendAsync(EngineStop), ErrorCode.Unavailable);
+        Assert.True(rig.Runtime.ProxyApplied);
+        rig.Runtime.FailRestoreSystemProxy = false;
+
+        // 2. Unresolved macOS services during restoration must also fail EngineStop (never silently succeed).
+        rig.Runtime.UnresolvedRestoreService = "wifi";
+        Refused(await rig.SendAsync(EngineStop), ErrorCode.Unavailable);
+        Assert.True(rig.Runtime.ProxyApplied);
+
+        // 3. Once restoration resolves every service, EngineStop confirms success and clears tracking.
+        rig.Runtime.UnresolvedRestoreService = null;
+        Ok(await rig.SendAsync(EngineStop));
+        Assert.False(rig.Runtime.ProxyApplied);
+    }
+
+    [Fact]
+    public async Task PartialSystemProxyRestorationForcesJournalReconciliationAndReapplicationOnRestart()
+    {
+        var sharedRoot = "/tmp/sb-p-" + Guid.NewGuid().ToString("N")[..8];
+        var backend = new FakeProxyBackend();
+        var wifi = new ProxyService("office", "wifi");
+        var ethernet = new ProxyService("office", "ethernet");
+        backend.Services[wifi] = new ProxySettings(new()
+        {
+            ["HTTPEnable"] = new(Number: 0),
+            ["HTTPProxy"] = new(Text: "orig-wifi.example.invalid"),
+            ["HTTPPort"] = new(Number: 3128),
+            ["ExceptionsList"] = new(Strings: []),
+        });
+        backend.Services[ethernet] = new ProxySettings(new()
+        {
+            ["HTTPEnable"] = new(Number: 0),
+            ["HTTPProxy"] = new(Text: "orig-eth.example.invalid"),
+            ["HTTPPort"] = new(Number: 3129),
+            ["ExceptionsList"] = new(Strings: []),
+        });
+        try
+        {
+            await using var rig = new Supervisor(rootPrefix: sharedRoot, deleteOnDispose: false, proxyBackend: backend);
+            await rig.CommitAsync(SystemProxyRevision(1, expectedActiveRevision: 0, proxyPort: 7890).Request);
+            Assert.Equal(7890, backend.Services[wifi]!.Values["HTTPPort"].Number);
+            Assert.Equal(7890, backend.Services[ethernet]!.Values["HTTPPort"].Number);
+
+            // Simulate ethernet failing writes during stop: SystemProxyReconciler restores wifi back to 3128 while
+            // keeping ethernet unresolved in the journal.
+            backend.IgnoreWritesFor.Add(ethernet);
+            Refused(await rig.SendAsync(EngineStop), ErrorCode.Unavailable);
+            Assert.Equal(3128, backend.Services[wifi]!.Values["HTTPPort"].Number);
+            Assert.Equal(7890, backend.Services[ethernet]!.Values["HTTPPort"].Number);
+            Assert.True(rig.Files.Exists(SystemProxyReconciler.JournalPath));
+
+            // Starting the same committed revision while ethernet remains unresolved MUST fail closed (never skip proxy reconciliation).
+            Refused(await rig.SendAsync(EngineStart), ErrorCode.Unavailable);
+            Assert.Equal(3128, backend.Services[wifi]!.Values["HTTPPort"].Number);
+            Assert.Equal(EnginePhase.Stopped, (await rig.StatusAsync()).EnginePhase);
+
+            // Once ethernet becomes writable again, starting the same committed revision retires the journal AND
+            // re-applies port 7890 to BOTH wifi and ethernet.
+            backend.IgnoreWritesFor.Clear();
+            Ok(await rig.SendAsync(EngineStart));
+            Assert.Equal(7890, backend.Services[wifi]!.Values["HTTPPort"].Number);
+            Assert.Equal(7890, backend.Services[ethernet]!.Values["HTTPPort"].Number);
+            Assert.Equal(EnginePhase.Running, (await rig.StatusAsync()).EnginePhase);
+        }
+        finally
+        {
+            if (Directory.Exists(sharedRoot))
+            {
+                Directory.Delete(sharedRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task FailedInPlaceGuardCompensationInvalidatesCachedHealthAndForcesRollbackVerification()
+    {
+        await using var rig = new Supervisor();
+        await rig.CommitAsync(GuardTunnelRevision(1, expectedActiveRevision: 0, blockIpv6: true, fakeIpPool: "198.18.0.1/16",
+            faultPolicy: GuardFaultPolicy.HoldUntilUnseal, faultTimeoutSeconds: 30).Request);
+        var tunnel = Assert.IsType<TunnelHandle>(rig.Runtime.Tunnel);
+        var dns = Assert.IsType<DnsHandle>(rig.Runtime.Dns);
+
+        // Case A: Rev 2 removes IPv6 routes, fails DNS update, AND fails route rollback compensation once.
+        // Rollback to rev 1 must NOT short-circuit on cached _guardRoutes; it must explicitly re-apply rev 1's routes and DNS.
+        rig.Runtime.FailNextDnsUpdateAfterWrite = true;
+        rig.Runtime.FailNextGuardRouteUpdatesAfter = (Skip: 1, FailCount: 1);
+        rig.Runtime.Calls.Clear();
+        var rev2 = GuardTunnelRevision(2, expectedActiveRevision: 1, blockIpv6: false, fakeIpPool: "198.18.64.1/18",
+            faultPolicy: GuardFaultPolicy.HoldUntilUnseal, faultTimeoutSeconds: 30);
+        Refused(await rig.SendAsync(ConfigSubmitRevision, rev2.Request), ErrorCode.Unavailable);
+
+        // Rev 1 rollback re-verified both routes (True) and DNS (198.18.0.2) before confirming RolledBack.
+        Assert.Equal(1, (await rig.StatusAsync()).ActiveRevision);
+        Assert.Equal("RolledBack", (await rig.StatusAsync()).LastOutcome?.LastOutcome);
+        Assert.True(tunnel.BlockIpv6);
+        Assert.Equal("198.18.0.2", dns.CurrentTarget);
+        // 3 calls: rev2 forward (false), rev2 compensation (true -> threw), rev1 rollback forced verify (true -> succeeded).
+        Assert.Equal(3, rig.Runtime.Calls.Count(c => c.StartsWith("update-guard-routes:", StringComparison.Ordinal)));
+
+        // Case B: If guard route updates keep failing during both compensation AND rollback verification,
+        // rollback MUST fail closed into RollbackFailed instead of claiming healthy protection.
+        rig.Runtime.FailNextDnsUpdateAfterWrite = true;
+        rig.Runtime.FailNextGuardRouteUpdatesAfter = (Skip: 1, FailCount: 10);
+        var rev3 = GuardTunnelRevision(3, expectedActiveRevision: 1, blockIpv6: false, fakeIpPool: "198.18.64.1/18",
+            faultPolicy: GuardFaultPolicy.HoldUntilUnseal, faultTimeoutSeconds: 30);
+        Refused(await rig.SendAsync(ConfigSubmitRevision, rev3.Request), ErrorCode.Unavailable);
+
+        var failedStatus = await rig.StatusAsync();
+        Assert.Equal(ConfigRevisionPhase.RollbackFailed, failedStatus.RevisionPhase);
+        Assert.Equal("RollbackFailed", failedStatus.LastOutcome?.LastOutcome);
+        Assert.Equal(GuardPhase.HoldingOnFault, failedStatus.GuardPhase);
+    }
+
+    [Fact]
+    public async Task InPlaceGuardReconfigurationDuringHoldingOnFaultReschedulesFaultReleaseTimer()
+    {
+        await using var rig = new Supervisor();
+        await rig.CommitAsync(GuardTunnelRevision(1, expectedActiveRevision: 0, blockIpv6: true, fakeIpPool: "198.18.0.1/16",
+            faultPolicy: GuardFaultPolicy.ReleaseAfterTimeout, faultTimeoutSeconds: 30).Request);
+        var tunnel = Assert.IsType<TunnelHandle>(rig.Runtime.Tunnel);
+
+        // Exhaust automatic restart attempts (MaxRestartsInWindow = 5) so Engine enters Faulted and Guard enters HoldingOnFault (30s timer).
+        for (var attempt = 0; attempt < EngineLifecycleFsm.MaxRestartsInWindow; attempt++)
+        {
+            for (var wait = 0; wait < 40 && rig.Runtime.Pid is null; wait++)
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.NotNull(rig.Runtime.Pid);
+            rig.Runtime.CrashEngine(exitCode: 1);
+            if (attempt < EngineLifecycleFsm.MaxRestartsInWindow - 1)
+            {
+                for (var wait = 0; wait < 40 && (await rig.StatusAsync()).EnginePhase != EnginePhase.Backoff; wait++)
+                {
+                    await Task.Delay(10);
+                }
+
+                rig.Clock.Advance(TimeSpan.FromSeconds(16));
+            }
+        }
+
+        for (var wait = 0; wait < 40 && (await rig.StatusAsync()).GuardPhase != GuardPhase.HoldingOnFault; wait++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(GuardPhase.HoldingOnFault, (await rig.StatusAsync()).GuardPhase);
+        Assert.Equal(EnginePhase.Faulted, (await rig.StatusAsync()).EnginePhase);
+
+        // Advance 25s into the 30s fault timer (leaving 5s on the old deadline), then submit a repair revision
+        // extending the fault timeout to 60s while holding engine tunnel discovery briefly across the old 30s mark.
+        rig.Clock.Advance(TimeSpan.FromSeconds(25));
+        rig.Runtime.Calls.Clear();
+        rig.Runtime.TransientTunnelDeviceMisses = 50;
+        var repair = rig.SendAsync(ConfigSubmitRevision,
+            GuardTunnelRevision(2, expectedActiveRevision: 1, blockIpv6: true, fakeIpPool: "198.18.0.1/16",
+                faultPolicy: GuardFaultPolicy.ReleaseAfterTimeout, faultTimeoutSeconds: 60).Request);
+        for (var i = 0; i < 40 && !rig.Runtime.Calls.Contains("tun-device"); i++)
+        {
+            await Task.Delay(10);
+        }
+
+        // Advancing 7s (32s total since fault: past the old 30s timer, within the 10s engine start timeout and new 60s timer) must NOT unseal!
+        rig.Clock.Advance(TimeSpan.FromSeconds(7));
+        await Task.Delay(20);
+        Assert.False(tunnel.Disposed);
+        Assert.Equal(GuardPhase.HoldingOnFault, (await rig.StatusAsync()).GuardPhase);
+
+        // Let engine tunnel discovery finish so recovery completes in place without closing utun_guard.
+        rig.Runtime.TransientTunnelDeviceMisses = 0;
+        for (var i = 0; i < 200 && !rig.Clock.WindowArmed.Task.IsCompleted && !repair.IsCompleted; i++)
+        {
+            if (rig.Clock.HasPendingTimers)
+            {
+                rig.Clock.Advance(TimeSpan.FromMilliseconds(100));
+            }
+
+            await Task.Delay(10);
+        }
+
+        await rig.WaitForWindowAsync(repair);
+        rig.Clock.Advance(Window);
+        Ok(await repair);
+        Assert.Same(tunnel, rig.Runtime.Tunnel);
+        Assert.False(tunnel.Disposed);
+        Assert.Equal(GuardPhase.GuardTunnelActive, (await rig.StatusAsync()).GuardPhase);
+    }
+
+    [Fact]
+    public async Task RealMacRootRuntimeServicesVerifiesActiveRevisionSymlinkAndGeodataDependencies()
+    {
+        var tempRoot = "/private/tmp/sb-h04-real-" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            var layout = new RootLayout(tempRoot);
+            var files = new RootFilesystem(tempRoot);
+            var revisions = new RevisionStore(layout, files);
+            var promoter = new StagedAssetPromoter(layout, files);
+            using var runtime = new MacRootRuntimeServices(layout, files, new FakeTimeProvider());
+
+            string Stage(byte[] content)
+            {
+                var path = Path.Combine(tempRoot, "staged-" + Guid.NewGuid().ToString("N")[..8]);
+                Directory.CreateDirectory(tempRoot);
+                File.WriteAllBytes(path, content);
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                return path;
+            }
+
+            // 1. Install real minimal MMDB v2 + GeoSite .dat and verify immediate mirroring into engine/home/.
+            var countryMmdb = ValidMmdbBytes();
+            var geoSiteDat = ValidGeoSiteDatBytes();
+            Assert.True(promoter.InstallGeodata(GeodataKind.CountryMmdb, Stage(countryMmdb), Digest(countryMmdb)).IsSuccess);
+            Assert.True(promoter.InstallGeodata(GeodataKind.GeoSite, Stage(geoSiteDat), Digest(geoSiteDat)).IsSuccess);
+            Assert.True(files.VerifyRegularFile(layout.EngineHomeDir + "/Country.mmdb"));
+            Assert.True(files.VerifyRegularFile(layout.EngineHomeDir + "/geosite.dat"));
+
+            // 2. Promote a classical rule provider using spaced geo rules under the compiler's exact materialized basename.
+            var rulePayload = "payload:\n  - \"GEOIP , CN\"\n  - \"(AND,( GEOSITE , cn ),( DOMAIN , a.test ))\"\n"u8.ToArray();
+            var materializedRuleFile = Path.GetFileName(
+                MihomoConfigCompiler.BuildMaterializedProviderPath(layout.EngineProvidersDir, "rule", "geo", "yaml"));
+            Assert.True(promoter.InstallProvider("rule", materializedRuleFile, Stage(rulePayload), Digest(rulePayload)).IsSuccess);
+
+            // 3. Commit rev 1 referencing geo.yaml with active.yaml -> rev-1/config.yaml symlink and verify via real MacRootRuntimeServices.
+            var clock = new FakeTimeProvider();
+            var ruleProvider = RuleProviderSpec.Create(
+                EntityId.NewGuidV7(clock),
+                ProviderName.Create("geo").Value,
+                ProviderSourceKind.LocalFile,
+                RuleSetBehavior.Classical,
+                RuleSetFormat.Structured,
+                localFilePath: SafeRelativeFilePath.Create("geo.yaml").Value,
+                refreshIntervalSeconds: 3600).Value;
+            var cfg = NetworkConfiguration.Create(
+                TrafficSettings.CreateDefault(),
+                BasicEngineSettings.CreateDefault(),
+                EngineProfileSettings.CreateDefault(),
+                TunnelSettings.CreateDefault(),
+                DnsSettings.CreateDefault(),
+                SnifferSettings.CreateDefault(),
+                exits: [],
+                proxyProviders: [],
+                ruleProviders: [ruleProvider],
+                proxyGroups: [],
+                rules: [LeafRoutingRule.Create(RuleKind.RuleSet, "geo", ProxyName.Direct).Value, LeafRoutingRule.CreateMatch(ProxyName.Direct).Value],
+                clock).Value;
+            var snapshot = CanonicalConfigJsonCodec.Serialize(cfg);
+            var compiled = new MihomoConfigCompiler().Compile(cfg, new Dictionary<SecretReference, string>(),
+                materializedProviderRootPath: layout.EngineProvidersDir).Value;
+            var candidate = revisions.CompileCandidate(snapshot, null, compiled.PayloadSha256Hex, previous: null).Value;
+            Assert.True(revisions.WriteStaged(1, candidate).IsSuccess);
+            revisions.SwapActive(1);
+            revisions.SaveOutcome(new RevisionOutcomeRecord(1, 0, 1, "Committed", clock.GetUtcNow()));
+
+            var verified = runtime.VerifyActiveConfigAssets();
+            Assert.True(verified.IsSuccess, verified.IsFailure ? verified.Error.Message : null);
+
+            // 4. Corrupting installed country.mmdb must fail VerifyActiveConfigAssets closed.
+            files.PlaceFileAtomically(layout.EngineGeodataDir + "/country.mmdb", "corrupt"u8);
+            Assert.True(runtime.VerifyActiveConfigAssets().IsFailure);
+
+            // 5. Under active geodata-mode: true, installing a GEOIP rule provider requires geoip.dat (not country.mmdb).
+            var geoModeBasic = BasicEngineSettings.Create(ProxyPort.Default, null, null, false, BindHost.Loopback, null,
+                RoutingMode.Rule, false, EngineLogLevel.Info, true, true, 30, geodataMode: true).Value;
+            var geoModeCfg = NetworkConfiguration.Create(
+                TrafficSettings.CreateDefault(), geoModeBasic, EngineProfileSettings.CreateDefault(),
+                TunnelSettings.CreateDefault(), DnsSettings.CreateDefault(), SnifferSettings.CreateDefault(),
+                [], [], [], [], [LeafRoutingRule.CreateMatch(ProxyName.Direct).Value], clock).Value;
+            var geoModeSnap = CanonicalConfigJsonCodec.Serialize(geoModeCfg);
+            var geoModeCompiled = new MihomoConfigCompiler().Compile(geoModeCfg, new Dictionary<SecretReference, string>()).Value;
+            var geoModeCand = revisions.CompileCandidate(geoModeSnap, null, geoModeCompiled.PayloadSha256Hex, previous: null).Value;
+            Assert.True(revisions.WriteStaged(2, geoModeCand).IsSuccess);
+            revisions.SwapActive(2);
+            revisions.SaveOutcome(new RevisionOutcomeRecord(2, 1, 2, "Committed", clock.GetUtcNow()));
+            files.PlaceFileAtomically(layout.EngineGeodataDir + "/country.mmdb", countryMmdb);
+
+            var geoIpRule = "payload:\n  - \"GEOIP , CN\"\n"u8.ToArray();
+            Assert.IsType<BusinessRuleError>(promoter.InstallProvider("rule", "geo-dat.yaml", Stage(geoIpRule), Digest(geoIpRule)).Error);
+
+            // 5b. Displacing active.yaml to an older valid retained revision (rev-1 with geodata-mode: false)
+            //     while rev 2 is the authoritative active revision MUST fail closed (never downgrade geodata-mode).
+            revisions.SwapActive(1);
+            Assert.IsType<SecurityViolationError>(
+                promoter.InstallProvider("rule", "geo-displaced.yaml", Stage(geoIpRule), Digest(geoIpRule)).Error);
+            Assert.IsType<SecurityViolationError>(
+                (await promoter.InstallProviderAsync("rule", "geo-displaced2.yaml", Stage(geoIpRule), Digest(geoIpRule),
+                    authoritativeActiveRevision: 2)).Error);
+            Assert.IsType<SecurityViolationError>(runtime.VerifyActiveConfigAssets().Error);
+
+            // 5c. Deleting revision-state.json while active.yaml exists MUST also fail closed.
+            files.DeleteFileNoFollow(layout.RevisionStatePath);
+            Assert.IsType<SecurityViolationError>(
+                promoter.InstallProvider("rule", "geo-no-outcome.yaml", Stage(geoIpRule), Digest(geoIpRule)).Error);
+            Assert.IsType<SecurityViolationError>(runtime.VerifyActiveConfigAssets().Error);
+
+            // 5d. Pending transitions must pin the exact intended revision and refuse unapproved Pending records.
+            revisions.SaveOutcome(new RevisionOutcomeRecord(1, 0, 2, "Pending", clock.GetUtcNow(), InFlightRevision: 2, IsRollback: false));
+            revisions.SwapActive(1);
+            // Applying candidate rev 2 while active.yaml is displaced back to rev 1 MUST fail closed.
+            Assert.IsType<SecurityViolationError>(
+                runtime.VerifyActiveConfigAssets(expectedRevision: 2, allowPendingTransition: true).Error);
+            // Steady-state calls (allowPendingTransition: false) MUST refuse Pending records even when revision matches.
+            Assert.IsType<SecurityViolationError>(
+                runtime.VerifyActiveConfigAssets(expectedRevision: 1, allowPendingTransition: false).Error);
+            Assert.IsType<SecurityViolationError>(runtime.VerifyActiveConfigAssets().Error);
+            Assert.IsType<SecurityViolationError>(
+                promoter.InstallProvider("rule", "geo-pending.yaml", Stage(geoIpRule), Digest(geoIpRule)).Error);
+            revisions.SwapActive(2);
+            Assert.IsType<SecurityViolationError>(
+                runtime.VerifyActiveConfigAssets(expectedRevision: 2, allowPendingTransition: false).Error);
+            // Automatic rollback expecting rev 1 while active.yaml points to rev 2 MUST fail closed.
+            Assert.IsType<SecurityViolationError>(
+                runtime.VerifyActiveConfigAssets(expectedRevision: 1, allowPendingTransition: true).Error);
+            // Authorized Pending transition for the exact intended candidate rev 2 passes revision identity
+            // (and reaches geodata verification, requiring geoip.dat for geodata-mode: true).
+            Assert.IsType<BusinessRuleError>(
+                runtime.VerifyActiveConfigAssets(expectedRevision: 2, allowPendingTransition: true).Error);
+            var geoIpDat = ValidGeoIpDatBytes();
+            Assert.True(promoter.InstallGeodata(GeodataKind.GeoIp, Stage(geoIpDat), Digest(geoIpDat)).IsSuccess);
+            Assert.True(runtime.VerifyActiveConfigAssets(expectedRevision: 2, allowPendingTransition: true).IsSuccess);
+
+            // Restore authoritative rev 2 state and prove valid geoip.dat installation unblocks promotion.
+            revisions.SaveOutcome(new RevisionOutcomeRecord(2, 1, 2, "Committed", clock.GetUtcNow()));
+            revisions.SwapActive(2);
+            Assert.True(promoter.InstallProvider("rule", "geo-dat.yaml", Stage(geoIpRule), Digest(geoIpRule)).IsSuccess);
+
+            // 6. Tampered or unreadable active revision must fail closed (never fall back to accepting either GeoIP format).
+            files.PlaceFileAtomically(layout.RevisionConfigPath(2), "tampered: true\n"u8);
+            Assert.IsType<SecurityViolationError>(
+                promoter.InstallProvider("rule", "geo-tampered.yaml", Stage(geoIpRule), Digest(geoIpRule)).Error);
+
+            // 7. Missing active.yaml when revision-state.json records a committed revision must also fail closed.
+            files.DeleteFileNoFollow(layout.ActiveConfigPath);
+            revisions.SaveOutcome(new RevisionOutcomeRecord(2, 1, 2, "Committed", clock.GetUtcNow()));
+            Assert.IsType<SecurityViolationError>(
+                promoter.InstallProvider("rule", "geo-missing-active.yaml", Stage(geoIpRule), Digest(geoIpRule)).Error);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                Directory.Delete(tempRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentEmergencyUnsealDuringInPlaceGuardReconfigurationDoesNotDeadlock()
+    {
+        // Case 1: Unseal preempts in-place reconfiguration right as DNS update finishes and rev 2 enters the
+        // post-DNS commit check (!committed), while TunnelHandle.Dispose joins a drain thread calling onDropped -> _guardLock.
+        await using (var rig = new Supervisor())
+        {
+            await rig.CommitAsync(GuardTunnelRevision(1, expectedActiveRevision: 0, blockIpv6: true, fakeIpPool: "198.18.0.1/16",
+                faultPolicy: GuardFaultPolicy.HoldUntilUnseal, faultTimeoutSeconds: 30).Request);
+            var tunnel = Assert.IsType<TunnelHandle>(rig.Runtime.Tunnel);
+            using var enteredDnsUpdate = new ManualResetEventSlim(false);
+            using var enteredTunnelDispose = new ManualResetEventSlim(false);
+
+            rig.Runtime.OnBeforeDnsUpdate = () =>
+            {
+                enteredDnsUpdate.Set();
+                Assert.True(enteredTunnelDispose.Wait(TimeSpan.FromSeconds(3)));
+            };
+            rig.Runtime.OnTunnelDispose = onDropped =>
+            {
+                enteredTunnelDispose.Set();
+                var drain = new Thread(() =>
+                {
+                    Thread.Sleep(20);
+                    onDropped(1);
+                });
+                drain.Start();
+                drain.Join();
+            };
+
+            var submit = rig.SendAsync(ConfigSubmitRevision,
+                GuardTunnelRevision(2, expectedActiveRevision: 1, blockIpv6: false, fakeIpPool: "198.18.64.1/18",
+                    faultPolicy: GuardFaultPolicy.HoldUntilUnseal, faultTimeoutSeconds: 30).Request);
+            Assert.True(enteredDnsUpdate.Wait(TimeSpan.FromSeconds(3)));
+
+            var unseal = rig.SendAsync(GuardUnseal, socket: RootLocal);
+            await Task.WhenAll(submit, unseal).WaitAsync(TimeSpan.FromSeconds(3));
+
+            Ok(await unseal);
+            Refused(await submit, ErrorCode.Conflict);
+            Assert.True(tunnel.Disposed);
+            Assert.Equal(1, tunnel.GuardRouteUpdateCount);
+            Assert.Equal(GuardPhase.Open, (await rig.StatusAsync()).GuardPhase);
+        }
+
+        // Case 2: DNS update throws while Unseal concurrently tears down the tunnel and joins the drain thread.
+        await using (var rig = new Supervisor())
+        {
+            await rig.CommitAsync(GuardTunnelRevision(1, expectedActiveRevision: 0, blockIpv6: true, fakeIpPool: "198.18.0.1/16",
+                faultPolicy: GuardFaultPolicy.HoldUntilUnseal, faultTimeoutSeconds: 30).Request);
+            var tunnel = Assert.IsType<TunnelHandle>(rig.Runtime.Tunnel);
+            using var enteredDnsUpdate = new ManualResetEventSlim(false);
+            using var enteredTunnelDispose = new ManualResetEventSlim(false);
+
+            rig.Runtime.OnBeforeDnsUpdate = () =>
+            {
+                enteredDnsUpdate.Set();
+                Assert.True(enteredTunnelDispose.Wait(TimeSpan.FromSeconds(3)));
+                throw new IOException("Synthetic concurrent DNS update failure.");
+            };
+            rig.Runtime.OnTunnelDispose = onDropped =>
+            {
+                enteredTunnelDispose.Set();
+                var drain = new Thread(() =>
+                {
+                    Thread.Sleep(20);
+                    onDropped(1);
+                });
+                drain.Start();
+                drain.Join();
+            };
+
+            var submit = rig.SendAsync(ConfigSubmitRevision,
+                GuardTunnelRevision(2, expectedActiveRevision: 1, blockIpv6: false, fakeIpPool: "198.18.64.1/18",
+                    faultPolicy: GuardFaultPolicy.HoldUntilUnseal, faultTimeoutSeconds: 30).Request);
+            Assert.True(enteredDnsUpdate.Wait(TimeSpan.FromSeconds(3)));
+
+            var unseal = rig.SendAsync(GuardUnseal, socket: RootLocal);
+            await Task.WhenAll(submit, unseal).WaitAsync(TimeSpan.FromSeconds(3));
+
+            Ok(await unseal);
+            Assert.False((await submit).Ok);
+            Assert.True(tunnel.Disposed);
+            Assert.Equal(1, tunnel.GuardRouteUpdateCount);
+            Assert.Equal(GuardPhase.Open, (await rig.StatusAsync()).GuardPhase);
+        }
+    }
+
+    [Fact]
+    public void MacGuardTunnelDeviceReconcileCoreRemovesSurvivingPartialIpv6RouteAndFailsIfObsoleteRemains()
+    {
+        const uint utunIndex = 42;
+        var v4a = RoutePrefix.Create("0.0.0.0/1").Value;
+        var v4b = RoutePrefix.Create("128.0.0.0/1").Value;
+        var v6a = RoutePrefix.Create("2000::/3").Value;
+        var v6b = RoutePrefix.Create("fc00::/7").Value;
+
+        var kernel = new HashSet<RouteEntry> { new(v4a, utunIndex), new(v4b, utunIndex) };
+        var tracked = new List<RoutePrefix> { v4a, v4b };
+        var known = new HashSet<RoutePrefix> { v4a, v4b };
+        var failAdd = new HashSet<RoutePrefix> { v6b };
+        var failDelete = new HashSet<RoutePrefix> { v6a };
+        var silentNoOpDelete = new HashSet<RoutePrefix>();
+
+        HashSet<RouteEntry> ReadSnapshot() => [.. kernel];
+        static bool Contains(HashSet<RouteEntry> snap, RouteEntry entry) => snap.Contains(entry);
+        void Change(RouteEntry entry, RouteOperation op)
+        {
+            if (op == RouteOperation.Add)
+            {
+                if (failAdd.Contains(entry.Prefix))
+                {
+                    throw new IOException("Synthetic PF_ROUTE add failure.");
+                }
+
+                kernel.Add(entry);
+            }
+            else
+            {
+                if (failDelete.Contains(entry.Prefix))
+                {
+                    throw new IOException("Synthetic PF_ROUTE delete failure.");
+                }
+
+                if (!silentNoOpDelete.Contains(entry.Prefix))
+                {
+                    kernel.Remove(entry);
+                }
+            }
+        }
+
+        // 1. Adding IPv6 fails on fc00::/7 AND compensation fails to delete 2000::/3 -> 2000::/3 survives in kernel.
+        Assert.Throws<IOException>(() => MacGuardTunnelDevice.ReconcileGuardRoutesCore(
+            ReadSnapshot, Contains, Change, tracked, known, utunIndex, blockIpv6: true, [v4a, v4b, v6a, v6b], () => { }));
+        Assert.Contains(new RouteEntry(v6a, utunIndex), kernel);
+        Assert.Contains(v6a, tracked);
+
+        // 2. Even if tracked bookkeeping were stale (IPv4-only), rolling back while 2000::/3 cannot be deleted MUST fail closed.
+        tracked.Clear();
+        tracked.AddRange([v4a, v4b]);
+        Assert.Throws<IOException>(() => MacGuardTunnelDevice.ReconcileGuardRoutesCore(
+            ReadSnapshot, Contains, Change, tracked, known, utunIndex, blockIpv6: false, [v4a, v4b], () => { }));
+        Assert.Contains(new RouteEntry(v6a, utunIndex), kernel);
+
+        // 3. Silent no-op delete that leaves obsolete 2000::/3 in the kernel MUST fail VerifyPresenceAndAbsence.
+        failDelete.Clear();
+        silentNoOpDelete.Add(v6a);
+        Assert.Throws<IOException>(() => MacGuardTunnelDevice.ReconcileGuardRoutesCore(
+            ReadSnapshot, Contains, Change, tracked, known, utunIndex, blockIpv6: false, [v4a, v4b], () => { }));
+        Assert.Contains(new RouteEntry(v6a, utunIndex), kernel);
+
+        // 4. Once delete succeeds, IPv4-only reconciliation discovers and removes surviving 2000::/3 and verifies absence.
+        silentNoOpDelete.Clear();
+        MacGuardTunnelDevice.ReconcileGuardRoutesCore(
+            ReadSnapshot, Contains, Change, tracked, known, utunIndex, blockIpv6: false, [v4a, v4b], () => { });
+        Assert.Equal([new RouteEntry(v4a, utunIndex), new RouteEntry(v4b, utunIndex)], kernel.OrderBy(r => r.Prefix.Cidr));
+        Assert.Equal([v4a, v4b], tracked);
+
+        // 5. Partial silent delete during IPv6 disable (2000::/3 deleted, fc00::/7 silently retained):
+        //    VerifyPresenceAndAbsence throws AND rebuilds tracked bookkeeping from the live kernel snapshot.
+        failAdd.Clear();
+        MacGuardTunnelDevice.ReconcileGuardRoutesCore(
+            ReadSnapshot, Contains, Change, tracked, known, utunIndex, blockIpv6: true, [v4a, v4b, v6a, v6b], () => { });
+        Assert.Equal(4, kernel.Count);
+        Assert.Equal(4, tracked.Count);
+
+        silentNoOpDelete.Add(v6b);
+        Assert.Throws<IOException>(() => MacGuardTunnelDevice.ReconcileGuardRoutesCore(
+            ReadSnapshot, Contains, Change, tracked, known, utunIndex, blockIpv6: false, [v4a, v4b], () => { }));
+        Assert.DoesNotContain(v6a, tracked);
+        Assert.Contains(v6b, tracked);
+        Assert.Equal([v4a, v4b, v6b], tracked.OrderBy(p => p.Cidr));
+
+        silentNoOpDelete.Clear();
+        MacGuardTunnelDevice.ReconcileGuardRoutesCore(
+            ReadSnapshot, Contains, Change, tracked, known, utunIndex, blockIpv6: false, [v4a, v4b], () => { });
+        Assert.Equal([new RouteEntry(v4a, utunIndex), new RouteEntry(v4b, utunIndex)], kernel.OrderBy(r => r.Prefix.Cidr));
+        Assert.Equal([v4a, v4b], tracked);
+    }
+
+    [Fact]
+    public async Task InterruptedOperatorRollbackPreservesCommittedTargetRevisionAndRecordsInterrupted()
+    {
+        var sharedRoot = "/private/tmp/sb-m05-rb-" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await using (var rig = new Supervisor(rootPrefix: sharedRoot, deleteOnDispose: false))
+            {
+                await rig.CommitAsync(Revision(1).Request);
+                await rig.CommitAsync(Revision(2).Request);
+                Assert.True(File.Exists(rig.Layout.RevisionConfigPath(1)));
+                Assert.True(File.Exists(rig.Layout.RevisionConfigPath(2)));
+            }
+
+            // Simulate a Root crash while rolling back from rev 2 to rev 1 (Pending + IsRollback=true).
+            var layout = new RootLayout(sharedRoot);
+            var files = new RootFilesystem(sharedRoot);
+            var store = new RevisionStore(layout, files);
+            store.SaveOutcome(new RevisionOutcomeRecord(
+                ActiveRevision: 2,
+                PreviousGoodRevision: 1,
+                LastOperationId: 9,
+                LastOutcome: "Pending",
+                UpdatedAtUtc: new DateTimeOffset(2026, 10, 1, 12, 0, 0, TimeSpan.Zero),
+                SchemaVersion: 1,
+                InFlightRevision: 1,
+                IsRollback: true));
+
+            await using var recovered = new Supervisor(rootPrefix: sharedRoot, deleteOnDispose: false);
+            var status = await recovered.StatusAsync();
+            Assert.Equal(2, status.ActiveRevision);
+            Assert.Equal("Interrupted", status.LastOutcome?.LastOutcome);
+            Assert.Equal(1, status.LastOutcome?.InFlightRevision);
+            Assert.True(status.LastOutcome?.IsRollback);
+            // Target historical revision 1 MUST NOT have been deleted during interrupted-rollback recovery.
+            Assert.True(File.Exists(layout.RevisionConfigPath(1)));
+
+            // Operator can immediately retry ConfigRollback to rev 1 cleanly.
+            Ok(await recovered.SendAsync(ConfigRollback, new ConfigRollbackRequest(1)));
+            Assert.Equal(1, (await recovered.StatusAsync()).ActiveRevision);
+        }
+        finally
+        {
+            if (Directory.Exists(sharedRoot))
+            {
+                Directory.Delete(sharedRoot, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task RuleProviderWithClassicalGeoRulesRequiresVerifiedGeodataAtPromotionAndHotReload()
+    {
+        await using var rig = new Supervisor();
+        var geoYaml = "payload:\n  - \"GEOSITE,cn\"\n  - \"GEOIP,US\"\n  - \"IP-ASN,13335\"\n"u8.ToArray();
+        var geoTxt = "GEOSITE,cn\n"u8.ToArray();
+
+        // Missing geodata must fail promotion for both .yaml and .txt rule providers.
+        Refused(await rig.SendAsync(ProviderInstallStaged,
+            new ProviderInstallStagedRequest("rule", "geo.yaml", rig.Stage(geoYaml), Digest(geoYaml))),
+            ErrorCode.BusinessRule);
+        Refused(await rig.SendAsync(ProviderInstallStaged,
+            new ProviderInstallStagedRequest("rule", "geo.txt", rig.Stage(geoTxt), Digest(geoTxt))),
+            ErrorCode.BusinessRule);
+
+        // Install structurally valid geodata assets; promotion must now succeed.
+        var validSite = ValidGeoSiteDatBytes();
+        var validMmdb = ValidMmdbBytes();
+        Ok(await rig.SendAsync(GeodataInstallStaged, new GeodataInstallStagedRequest(GeodataKind.GeoSite, rig.Stage(validSite), Digest(validSite))));
+        Ok(await rig.SendAsync(GeodataInstallStaged, new GeodataInstallStagedRequest(GeodataKind.CountryMmdb, rig.Stage(validMmdb), Digest(validMmdb))));
+        Ok(await rig.SendAsync(GeodataInstallStaged, new GeodataInstallStagedRequest(GeodataKind.AsnMmdb, rig.Stage(validMmdb), Digest(validMmdb))));
+
+        Ok(await rig.SendAsync(ProviderInstallStaged,
+            new ProviderInstallStagedRequest("rule", "geo.yaml", rig.Stage(geoYaml), Digest(geoYaml))));
+        Ok(await rig.SendAsync(ProviderInstallStaged,
+            new ProviderInstallStagedRequest("rule", "geo.txt", rig.Stage(geoTxt), Digest(geoTxt))));
+
+        // Hot reload must abort BEFORE PUT /configs when active asset verification detects missing/corrupt assets.
+        await rig.CommitAsync(Revision(1).Request);
+        rig.Runtime.Calls.Clear();
+        rig.Runtime.ActiveAssetVerifyResult = new SecurityViolationError("Active geodata failed verification.");
+        Refused(await rig.SendAsync(EngineReload), ErrorCode.SecurityViolation);
+        Assert.Contains("verify-assets", rig.Runtime.Calls);
+        Assert.DoesNotContain("reload", rig.Runtime.Calls);
     }
 
     private static string Digest(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static byte[] ValidGeoIpDatBytes() =>
+    [
+        0x0A, 0x10,
+        0x0A, 0x02, (byte)'C', (byte)'N',
+        0x12, 0x08, 0x0A, 0x04, 198, 51, 100, 0, 0x10, 24,
+        0x18, 0x00,
+    ];
+
+    private static byte[] ValidGeoSiteDatBytes() =>
+    [
+        0x0A, 0x14,
+        0x0A, 0x02, (byte)'C', (byte)'N',
+        0x12, 0x0E, 0x08, 0x02, 0x12, 0x0A, .. "example.cn"u8,
+    ];
+
+    private static byte[] ValidMmdbBytes()
+    {
+        using var ms = new MemoryStream();
+        ms.Write([0x00, 0x00, 0x01, 0x00, 0x00, 0x01]);
+        ms.Write(new byte[16]);
+        ms.Write([0xAB, 0xCD, 0xEF, .. "MaxMind.com"u8]);
+        void WriteStr(string s)
+        {
+            var utf8 = Encoding.UTF8.GetBytes(s);
+            ms.WriteByte((byte)(0x40 | utf8.Length));
+            ms.Write(utf8);
+        }
+
+        ms.WriteByte(0xE6);
+        WriteStr("node_count");
+        ms.Write([0xC1, 0x01]);
+        WriteStr("record_size");
+        ms.Write([0xA1, 0x18]);
+        WriteStr("ip_version");
+        ms.Write([0xA1, 0x06]);
+        WriteStr("binary_format_major_version");
+        ms.Write([0xA1, 0x02]);
+        WriteStr("binary_format_minor_version");
+        ms.Write([0xA0]);
+        WriteStr("database_type");
+        WriteStr("GeoLite2-Country");
+        return ms.ToArray();
+    }
 
     private sealed record TestRevision(ConfigSubmitRevisionRequest Request, string ExpectedYaml);
 
@@ -994,6 +1820,46 @@ public sealed class RootSupervisorCoordinatorTests
         return new(new ConfigSubmitRevisionRequest(number, expectedActiveRevision, compiled.PayloadSha256Hex, snapshot), compiled.Payload);
     }
 
+    private static TestRevision GuardTunnelRevision(int number, long expectedActiveRevision, bool blockIpv6,
+        string fakeIpPool, GuardFaultPolicy faultPolicy, int faultTimeoutSeconds)
+    {
+        var clock = new FakeTimeProvider();
+        var traffic = TrafficSettings.Create(
+            TrafficMode.Tun,
+            GuardMode.GuardTunnel,
+            faultPolicy,
+            TimeSpan.FromSeconds(faultTimeoutSeconds),
+            blockIpv6WhenEngineIpv6Disabled: blockIpv6).Value;
+        var dns = DnsSettings.Create(
+            enable: true,
+            LoopbackListenEndpoint.Default,
+            ipv6: false,
+            DnsResolutionMode.SyntheticIp,
+            SyntheticIpPool.Create(fakeIpPool).Value,
+            GuardRoutePolicy.DefaultSyntheticIpBypassPatterns,
+            GuardRoutePolicy.DefaultBootstrapNameservers,
+            GuardRoutePolicy.DefaultBootstrapNameservers,
+            GuardRoutePolicy.DefaultNameservers,
+            fallback: [],
+            DnsFallbackFilterSettings.CreateDefault()).Value;
+        var config = NetworkConfiguration.Create(
+            traffic,
+            BasicEngineSettings.CreateDefault(),
+            EngineProfileSettings.CreateDefault(),
+            TunnelSettings.CreateDefault(),
+            dns,
+            SnifferSettings.CreateDefault(),
+            exits: [],
+            proxyProviders: [],
+            ruleProviders: [],
+            proxyGroups: [],
+            rules: [],
+            clock).Value;
+        var snapshot = CanonicalConfigJsonCodec.Serialize(config);
+        var compiled = new MihomoConfigCompiler().Compile(config, new Dictionary<SecretReference, string>()).Value;
+        return new(new ConfigSubmitRevisionRequest(number, expectedActiveRevision, compiled.PayloadSha256Hex, snapshot), compiled.Payload);
+    }
+
     private static void Ok(IpcResponseFrame response)
     {
         Assert.True(response.Ok, response.Error?.Code.ToString());
@@ -1017,6 +1883,7 @@ public sealed class RootSupervisorCoordinatorTests
     {
         private readonly CancellationTokenSource _stop = new();
         private readonly RootSupervisorCoordinator _coordinator;
+        public RootSupervisorCoordinator Coordinator => _coordinator;
         private readonly Task _servers;
         private readonly bool _deleteOnDispose;
         public RootLayout Layout { get; }
@@ -1167,7 +2034,17 @@ public sealed class RootSupervisorCoordinatorTests
         public bool FailVerifyProxyListeners { get; set; }
         public int TransientListenerMisses { get; set; }
         public bool ThrowOnGetTunnelDevice { get; set; }
-        public PrimaryGateways Gateways { get; set; } = new("192.0.2.1", "2001:db8::1");
+        public UnitResult ActiveAssetVerifyResult { get; set; } = UnitResult.Success();
+        public bool FailNextApplySystemProxy { get; set; }
+        public bool FailRestoreSystemProxy { get; set; }
+        public string? UnresolvedRestoreService { get; set; }
+        public bool FailNextDnsUpdate { get; set; }
+        public bool FailNextDnsUpdateAfterWrite { get; set; }
+        public Action? OnBeforeDnsUpdate { get; set; }
+        public Action<Action<long>>? OnTunnelDispose { get; set; }
+        public bool FailNextGuardRouteUpdate { get; set; }
+        public (int Skip, int FailCount) FailNextGuardRouteUpdatesAfter { get; set; }
+        public PrimaryGateways Gateways { get; set; } = new(new PrimaryGateway("192.0.2.1", 4, "en0"), new PrimaryGateway("2001:db8::1", 4, "en0"));
         public bool ProxyApplied { get; private set; }
         public int? AppliedHttpPort { get; private set; }
         public int? AppliedSocksPort { get; private set; }
@@ -1180,7 +2057,27 @@ public sealed class RootSupervisorCoordinatorTests
             Action<long> onDropped)
         {
             Calls.Add("tunnel");
-            Tunnel = new(Draining, Calls);
+            Tunnel = new(Draining, Calls, blockIpv6, guardRoutes, () =>
+            {
+                if (FailNextGuardRouteUpdate)
+                {
+                    return true;
+                }
+
+                if (FailNextGuardRouteUpdatesAfter.FailCount > 0)
+                {
+                    if (FailNextGuardRouteUpdatesAfter.Skip > 0)
+                    {
+                        FailNextGuardRouteUpdatesAfter = (FailNextGuardRouteUpdatesAfter.Skip - 1, FailNextGuardRouteUpdatesAfter.FailCount);
+                        return false;
+                    }
+
+                    FailNextGuardRouteUpdatesAfter = (0, FailNextGuardRouteUpdatesAfter.FailCount - 1);
+                    return true;
+                }
+
+                return false;
+            }, () => OnTunnelDispose?.Invoke(onDropped));
             return Result.Success<IGuardTunnelHandle>(Tunnel);
         }
 
@@ -1221,12 +2118,34 @@ public sealed class RootSupervisorCoordinatorTests
         public Result<ISessionDnsHandle> OpenSessionDns(string dnsTargetIpv4)
         {
             Calls.Add("dns:" + dnsTargetIpv4);
-            Dns = new();
+            Dns = new(dnsTargetIpv4, Calls, () =>
+            {
+                if (FailNextDnsUpdateAfterWrite)
+                {
+                    FailNextDnsUpdateAfterWrite = false;
+                    return DnsUpdateFailureMode.FailAfterWrite;
+                }
+
+                if (FailNextDnsUpdate)
+                {
+                    FailNextDnsUpdate = false;
+                    return DnsUpdateFailureMode.FailBeforeWrite;
+                }
+
+                return DnsUpdateFailureMode.None;
+            }, () => OnBeforeDnsUpdate?.Invoke());
             return Result.Success<ISessionDnsHandle>(Dns);
         }
 
         public UnitResult ApplySystemProxy(int? httpPort, int? socksPort, IReadOnlyList<string> bypassHosts, long generation)
         {
+            if (FailNextApplySystemProxy)
+            {
+                FailNextApplySystemProxy = false;
+                ProxyApplied = true;
+                return new UnavailableError("Synthetic post-commit system proxy readback failure.");
+            }
+
             if (_proxyReconciler is not null)
             {
                 try
@@ -1260,6 +2179,16 @@ public sealed class RootSupervisorCoordinatorTests
         public Result<SystemProxyRestoreReport> RestoreSystemProxy()
         {
             RestoreCount++;
+            if (FailRestoreSystemProxy)
+            {
+                return new UnavailableError("Synthetic system proxy restore failure.");
+            }
+
+            if (UnresolvedRestoreService is { } unresolved)
+            {
+                return new SystemProxyRestoreReport(0, [], [new ProxyService("office", unresolved)]);
+            }
+
             if (_proxyReconciler is not null)
             {
                 var report = _proxyReconciler.Restore(_clock);
@@ -1288,6 +2217,17 @@ public sealed class RootSupervisorCoordinatorTests
             return ObservedDigest;
         }
 
+        public UnitResult VerifyActiveConfigAssets(long? expectedRevision = null, bool allowPendingTransition = false)
+        {
+            Calls.Add("verify-assets");
+            return ActiveAssetVerifyResult;
+        }
+
+        public Result<string?> ResolveVerifiedEngineDigestForGeodata() => Result.Success<string?>(null);
+
+        public ValueTask<Result<string?>> ValidateStagedGeodataOfflineAsync(GeodataKind kind, ReadOnlyMemory<byte> verifiedBytes, CancellationToken ct) =>
+            ValueTask.FromResult(Result.Success<string?>(null));
+
         public async ValueTask<UnitResult> ValidateConfigOfflineAsync(EngineExecutable engine, string stagedConfigPath,
             string expectedProviderRootPath, string geodataDir, CancellationToken ct)
         {
@@ -1302,7 +2242,7 @@ public sealed class RootSupervisorCoordinatorTests
             return UnitResult.Success();
         }
 
-        public Result<int> StartEngineProcess(EngineExecutable engine, long generation)
+        public Result<int> StartEngineProcess(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false)
         {
             Calls.Add("start");
             _generation = generation;
@@ -1321,6 +2261,12 @@ public sealed class RootSupervisorCoordinatorTests
             Pid = null;
             EngineProcessExited?.Invoke(_generation, 0);
             return UnitResult.Success();
+        }
+
+        public void CrashEngine(int exitCode = 1)
+        {
+            Pid = null;
+            EngineProcessExited?.Invoke(_generation, exitCode);
         }
 
         public UnitResult SendSigKill(int pid) => throw new InvalidOperationException("Unexpected forced termination.");
@@ -1392,7 +2338,8 @@ public sealed class RootSupervisorCoordinatorTests
         }
     }
 
-    private sealed class TunnelHandle(bool draining, List<string> calls) : IGuardTunnelHandle
+    private sealed class TunnelHandle(bool draining, List<string> calls, bool initialBlockIpv6,
+        IReadOnlyList<RoutePrefix> initialGuardRoutes, Func<bool> failNextGuardUpdate, Action? onDispose = null) : IGuardTunnelHandle
     {
         public string InterfaceName => "utun42";
         public uint InterfaceIndex => 42;
@@ -1400,6 +2347,9 @@ public sealed class RootSupervisorCoordinatorTests
         public bool IsDraining => draining && !Disposed;
         public bool Disposed { get; private set; }
         public bool SplitRoutesIntact { get; set; } = true;
+        public bool BlockIpv6 { get; private set; } = initialBlockIpv6;
+        public IReadOnlyList<RoutePrefix> InstalledGuardRoutes { get; private set; } = initialGuardRoutes.ToArray();
+        public int GuardRouteUpdateCount { get; private set; }
         public int InstallCount { get; private set; }
         public int RemoveCount { get; private set; }
         public string? InstalledEngineInterface { get; private set; }
@@ -1407,11 +2357,36 @@ public sealed class RootSupervisorCoordinatorTests
         public IReadOnlyList<RoutePrefix> InstalledExcludeRoutes { get; private set; } = [];
         public string? InstalledIpv4Gateway { get; private set; }
         public string? InstalledIpv6Gateway { get; private set; }
-        public void Dispose() => Disposed = true;
+        public ushort InstalledIpv4InterfaceIndex { get; private set; }
+        public ushort InstalledIpv6InterfaceIndex { get; private set; }
+        public void Dispose()
+        {
+            if (Disposed)
+            {
+                return;
+            }
+
+            Disposed = true;
+            onDispose?.Invoke();
+        }
         public bool VerifyEngineSplitRoutes() => InstalledEngineInterface is not null && SplitRoutesIntact;
 
+        public void UpdateGuardRoutes(bool blockIpv6, IReadOnlyList<RoutePrefix> guardRoutes)
+        {
+            calls.Add($"update-guard-routes:{blockIpv6}:{guardRoutes.Count}");
+            if (failNextGuardUpdate())
+            {
+                throw new IOException("Synthetic guard route update failure.");
+            }
+
+            GuardRouteUpdateCount++;
+            BlockIpv6 = blockIpv6;
+            InstalledGuardRoutes = guardRoutes.ToArray();
+        }
+
         public void InstallEngineSplitRoutes(string engineInterfaceName, IReadOnlyList<RoutePrefix> engineRoutes,
-            IReadOnlyList<RoutePrefix> excludeRoutes, string? primaryIpv4Gateway, string? primaryIpv6Gateway)
+            IReadOnlyList<RoutePrefix> excludeRoutes, string? primaryIpv4Gateway, string? primaryIpv6Gateway,
+            ushort primaryIpv4InterfaceIndex = 0, ushort primaryIpv6InterfaceIndex = 0)
         {
             calls.Add("split-routes:" + engineInterfaceName);
             InstallCount++;
@@ -1420,6 +2395,8 @@ public sealed class RootSupervisorCoordinatorTests
             InstalledExcludeRoutes = excludeRoutes.ToArray();
             InstalledIpv4Gateway = primaryIpv4Gateway;
             InstalledIpv6Gateway = primaryIpv6Gateway;
+            InstalledIpv4InterfaceIndex = primaryIpv4InterfaceIndex;
+            InstalledIpv6InterfaceIndex = primaryIpv6InterfaceIndex;
         }
 
         public void RemoveEngineSplitRoutes()
@@ -1433,11 +2410,35 @@ public sealed class RootSupervisorCoordinatorTests
         }
     }
 
-    private sealed class DnsHandle : ISessionDnsHandle
+    private enum DnsUpdateFailureMode { None, FailBeforeWrite, FailAfterWrite }
+
+    private sealed class DnsHandle(string initialTarget, List<string> calls, Func<DnsUpdateFailureMode> failNextUpdate, Action? onBeforeUpdate = null) : ISessionDnsHandle
     {
         public string Key => "synthetic-dns";
+        public string CurrentTarget { get; private set; } = initialTarget;
+        public int UpdateCount { get; private set; }
         public bool Disposed { get; private set; }
         public void Dispose() => Disposed = true;
+
+        public void UpdateTarget(string dnsTargetIpv4)
+        {
+            calls.Add("dns-update:" + dnsTargetIpv4);
+            onBeforeUpdate?.Invoke();
+            var mode = failNextUpdate();
+            if (mode == DnsUpdateFailureMode.FailBeforeWrite)
+            {
+                throw new IOException("Synthetic DNS update failure.");
+            }
+
+            if (mode == DnsUpdateFailureMode.FailAfterWrite)
+            {
+                CurrentTarget = dnsTargetIpv4;
+                throw new IOException("Synthetic post-write DNS readback failure.");
+            }
+
+            UpdateCount++;
+            CurrentTarget = dnsTargetIpv4;
+        }
     }
 
     // Freeze UTC independently so a wall-clock deadline cannot satisfy the monotonic verification window.
@@ -1447,6 +2448,16 @@ public sealed class RootSupervisorCoordinatorTests
         private readonly List<OneShot> _timers = [];
         private long _ticks;
         public TaskCompletionSource WindowArmed { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool HasPendingTimers
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _timers.Count > 0;
+                }
+            }
+        }
         public override DateTimeOffset GetUtcNow() => new(2026, 10, 1, 12, 0, 0, TimeSpan.Zero);
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => Interlocked.Read(ref _ticks);
@@ -1527,6 +2538,7 @@ public sealed class RootSupervisorCoordinatorTests
     private sealed class FakeProxyBackend : ISystemProxyBackend
     {
         public Dictionary<ProxyService, ProxySettings?> Services { get; } = [];
+        public HashSet<ProxyService> IgnoreWritesFor { get; } = [];
         public int Commits { get; private set; }
         public bool Locked { get; private set; }
 
@@ -1553,6 +2565,11 @@ public sealed class RootSupervisorCoordinatorTests
         public void WriteProxySettings(ProxyService service, ProxySettings? settings)
         {
             Assert.True(Locked);
+            if (IgnoreWritesFor.Contains(service))
+            {
+                return;
+            }
+
             Services[service] = settings is null ? null : new ProxySettings(new(settings.Values));
         }
 

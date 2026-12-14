@@ -1,4 +1,5 @@
 using SwitchBoard.Kernel;
+using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Mihomo.Control;
 using SwitchBoard.Root.MacOS.Dns;
 using SwitchBoard.Root.MacOS.Network;
@@ -20,7 +21,10 @@ public interface IRootRuntimeServices
     Result<string> VerifyEngineBinary(EngineExecutable engine);
     ValueTask<UnitResult> ValidateConfigOfflineAsync(EngineExecutable engine, string stagedConfigPath,
         string expectedProviderRootPath, string geodataDir, CancellationToken ct);
-    Result<int> StartEngineProcess(EngineExecutable engine, long generation);
+    Result<string?> ResolveVerifiedEngineDigestForGeodata();
+    ValueTask<Result<string?>> ValidateStagedGeodataOfflineAsync(GeodataKind kind, ReadOnlyMemory<byte> verifiedBytes, CancellationToken ct);
+    UnitResult VerifyActiveConfigAssets(long? expectedRevision = null, bool allowPendingTransition = false);
+    Result<int> StartEngineProcess(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false);
     UnitResult SendSigTerm(int pid);
     UnitResult SendSigKill(int pid);
     event Action<long, int>? EngineProcessExited;

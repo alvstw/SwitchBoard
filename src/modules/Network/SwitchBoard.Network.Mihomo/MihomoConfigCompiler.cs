@@ -1087,16 +1087,14 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
     {
         RuleSetFormat.Structured => "yaml",
         RuleSetFormat.PlainText => "text",
-        RuleSetFormat.Binary => "mrs",
-        _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Unknown rule set format."),
+        _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Unsupported rule set format."),
     };
 
     private static string GetRuleProviderExtension(RuleSetFormat format) => format switch
     {
         RuleSetFormat.Structured => "yaml",
         RuleSetFormat.PlainText => "txt",
-        RuleSetFormat.Binary => "mrs",
-        _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Unknown rule set format."),
+        _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Unsupported rule set format."),
     };
 
     private static string FormatCompoundOperator(RuleKind op) => op switch

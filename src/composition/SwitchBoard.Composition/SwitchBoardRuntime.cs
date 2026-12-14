@@ -44,7 +44,8 @@ internal sealed record SwitchBoardRuntimeOverrides(
     IRunningMacOsVersionProvider? VersionProvider = null,
     IReadOnlyList<IProtectionSource>? PostureSources = null,
     IReadOnlyList<IWatchedSetSource>? WatchedSetSources = null,
-    IUpdateFeedPort? UpdateFeed = null);
+    IUpdateFeedPort? UpdateFeed = null,
+    IOutboundHostValidator? HostValidator = null);
 
 /// <summary>Owns the unprivileged daemon's services, their shared state and periodic work.</summary>
 public sealed class SwitchBoardRuntime : IAsyncDisposable
@@ -98,18 +99,19 @@ public sealed class SwitchBoardRuntime : IAsyncDisposable
 
         var supervisor = overrides.Supervisor ?? new RootDaemonIpcClient(options.RootDaemonSocketPath, _clock);
         var anchor = supervisor as IAuditAnchorPort ?? new AuditAnchorBridge(supervisor);
+        var auditRecorder = new AuditRecorder(_audit, anchor, _clock);
         var updateFeed = overrides.UpdateFeed ?? (_ownedUpdateFeed = new SignedReleaseFeedClient(
             options.StateDirectoryPath, _clock, requiredDownloadUrlPrefix: options.RequiredDownloadUrlPrefix));
-        var builder = new StaticMessageBus.Builder(new AuditRecorder(_audit, anchor, _clock), Events)
+        var builder = new StaticMessageBus.Builder(auditRecorder, Events)
             .RegisterPlatformHandlers(_tokens, _sessions, _transitions, updateFeed);
 
         var version = overrides.VersionProvider ?? new RunningMacOsVersionProvider();
         var sources = overrides.PostureSources ?? MacPostureSources.CreateDefaultSources(version);
         // Keep the same per-source gates even when a native read outlives its deadline.
         var scanner = new BoundedPostureScanner(sources, _clock, options.PosturePerSourceDeadline);
-        _posture = new((_, _, token) => new(scanner.ScanAsync(token)), _transitions, Events, _clock, version);
+        _posture = new((_, _, token) => new(scanner.ScanAsync(token)), _transitions, Events, _clock, version, auditRecorder);
         _tampering = new(overrides.WatchedSetSources ?? MacTamperingSources.CreateAllSources(version), version,
-            new SqliteMachineBaselineRepository(location), new RootBaselineAnchorBridge(supervisor), _transitions, Events, _clock);
+            new SqliteMachineBaselineRepository(location), new RootBaselineAnchorBridge(supervisor), _transitions, Events, _clock, auditRecorder);
         var machine = new MachineHandlers(_posture, _tampering);
         MachineReadiness = machine;
         builder.RegisterHandler<GetMachinePostureQuery, MachinePostureDto>(machine.GetPostureAsync)
@@ -127,7 +129,7 @@ public sealed class SwitchBoardRuntime : IAsyncDisposable
             return status.Map<IReadOnlySet<GeodataKind>>(static entries => entries.Select(entry => entry.Kind).ToHashSet());
         }));
         _monitor = new(new SqliteRecoveryPolicyRepository(location), _transitions, Events,
-            supervisor, routes, interfaces, probe, _clock);
+            supervisor, routes, interfaces, probe, _clock, auditRecorder);
         _configuration = new(location, _clock);
         var assets = new SqliteMaterializedAssetRepository(location);
         var compiler = new MihomoConfigCompiler(new MihomoConfigVerifier());
@@ -135,10 +137,13 @@ public sealed class SwitchBoardRuntime : IAsyncDisposable
             Events, _clock, options.ProviderRootPath, new MihomoConfigImporter());
         var engine = new EngineHandlers(configuration, supervisor, _monitor, Events, _clock);
         NetworkReadiness = engine;
+        var ownedInstallationRoot = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.StateDirectoryPath)));
         var network = new NetworkApplicationServices(configuration,
             new AssetHandlers(_configuration, assets, fetcher, supervisor, _clock, options.StagingDirectoryPath,
-                (kind, name, format) => ProviderFileName(options.ProviderRootPath, kind, name, format)),
-            engine, new RoutingHandlers(_configuration, supervisor, _monitor, Events, _clock),
+                (kind, name, format) => ProviderFileName(options.ProviderRootPath, kind, name, format),
+                new MacLocalAssetFileOpener(), ownedInstallationRoot, ScanRuleProviderForGeodata),
+            engine, new RoutingHandlers(_configuration, supervisor, _monitor, Events, _clock,
+                overrides.HostValidator ?? new DnsOutboundHostValidator()),
             new ConnectivityHandlers(_monitor, _configuration, supervisor, interfaces, _clock));
         network.RegisterHandlers(new NetworkHandlerRegistryAdapter(builder));
         Bus = builder.Build();
@@ -150,11 +155,26 @@ public sealed class SwitchBoardRuntime : IAsyncDisposable
         {
             RuleSetFormat.Structured => "yaml",
             RuleSetFormat.PlainText => "txt",
-            RuleSetFormat.Binary => "mrs",
             _ => throw new ArgumentOutOfRangeException(nameof(format)),
         };
         return Path.GetFileName(MihomoConfigCompiler.BuildMaterializedProviderPath(
             root, kind == MaterializedAssetKind.ProxyProvider ? "proxy" : "rule", name, extension));
+    }
+
+    private static Result<IReadOnlyList<GeodataKind>> ScanRuleProviderForGeodata(
+        string fileName, ReadOnlyMemory<byte> payload, bool geodataMode)
+    {
+        var verified = MihomoConfigVerifier.VerifyProviderPayload("rule", fileName, payload.Span);
+        if (verified.IsFailure)
+        {
+            return verified.Error;
+        }
+
+        IReadOnlyList<GeodataKind> required = MihomoGeodataCatalog
+            .RequiredAssetsForRuleProvider(fileName, payload.Span, geodataMode)
+            .Select(static asset => asset.Kind)
+            .ToArray();
+        return Result.Success(required);
     }
 
     public bool ValidateCsrf(string sessionId, string providedCsrfToken) =>

@@ -210,6 +210,51 @@ public sealed class PlatformPersistenceTests
     }
 
     [Fact]
+    public async Task AuditRetentionPinsUnanchoredRowsUpToDoubleCapBeforeBoundedEviction()
+    {
+        using var store = await TestStore.CreateAsync();
+        var audit = new SqliteControlAuditRepository(store.Location, store.Clock, maxRows: 3,
+            retention: TimeSpan.FromDays(10), floor: TimeSpan.FromDays(7));
+
+        var prev = AuditDigest.Genesis;
+        var entries = new List<ControlAuditEntry>();
+        var first = Entry(store, 1, prev);
+        Succeeded(await audit.AppendAsync(first));
+        entries.Add(first);
+        prev = first.EntryDigest;
+        Succeeded(await audit.RecordAnchoredSequenceAsync(1));
+
+        // Append rows 2..6 while Root anchor remains at 1: unanchored rows stay pinned up to 2 * maxRows (6).
+        for (long seq = 2; seq <= 6; seq++)
+        {
+            var e = Entry(store, seq, prev);
+            Succeeded(await audit.AppendAsync(e));
+            entries.Add(e);
+            prev = e.EntryDigest;
+        }
+
+        // Row 1 is already anchored so it may trim, while ALL 5 unanchored rows (2..6) stay pinned up to 2 * maxRows (6).
+        Assert.Equal(5L, store.Scalar("SELECT count(*) FROM audit_entries"));
+        var stateAtDoubleCap = (await audit.GetStateAsync()).Value;
+        Assert.Equal(1L, stateAtDoubleCap.LastAnchoredSequence);
+        Assert.Equal(1L, stateAtDoubleCap.LastDroppedSequence);
+
+        // Appending row 7 and 8 exceeds 2 * maxRows (6): hard safety cap trims oldest unanchored row (row 2) boundedly.
+        for (long seq = 7; seq <= 8; seq++)
+        {
+            var e = Entry(store, seq, prev);
+            Succeeded(await audit.AppendAsync(e));
+            entries.Add(e);
+            prev = e.EntryDigest;
+        }
+
+        Assert.Equal(6L, store.Scalar("SELECT count(*) FROM audit_entries"));
+        var stateAfterHardCap = (await audit.GetStateAsync()).Value;
+        Assert.Equal(2L, stateAfterHardCap.LastDroppedSequence);
+        Assert.Equal(1L, stateAfterHardCap.LastAnchoredSequence);
+    }
+
+    [Fact]
     public async Task TransitionsFilterBeforeLimitingAndEvictOldestOnWrite()
     {
         using var store = await TestStore.CreateAsync();

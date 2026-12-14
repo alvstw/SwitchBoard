@@ -14,7 +14,8 @@ public sealed class MachinePostureHost(
     IFsmTransitionStore transitions,
     IEventStreamHub events,
     TimeProvider clock,
-    IRunningMacOsVersionProvider? versionProvider = null)
+    IRunningMacOsVersionProvider? versionProvider = null,
+    ISystemAuditRecorder? audit = null)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly long _origin = clock.GetTimestamp();
@@ -96,6 +97,7 @@ public sealed class MachinePostureHost(
             var snapshot = new Snapshot(completed.NextState, version?.ToString());
             _latest = snapshot;
             recorded = await transitions.RecordAsync(completed.Record, CancellationToken.None);
+            Error? auditError = null;
             foreach (var effect in completed.Effects)
             {
                 switch (effect)
@@ -108,10 +110,25 @@ public sealed class MachinePostureHost(
                         events.Publish(new DaemonStreamEvent("machine.posture.alert", AccessPermission.Observe,
                             completed.Record.AtUtc, alert.Message));
                         break;
+                    case WritePostureRegressionAuditEffect auditEffect when audit is not null:
+                        var audited = await audit.RecordSystemEventAsync(ControlActionKind.PostureRegressed, "machine:posture",
+                            succeeded: true, $"ExposedCount={auditEffect.ExposedCount}", CancellationToken.None);
+                        if (audited.IsFailure)
+                        {
+                            auditError ??= audited.Error;
+                            events.Publish(new DaemonStreamEvent("machine.audit.degraded", AccessPermission.Administer,
+                                completed.Record.AtUtc, "Posture regression audit append failed."));
+                        }
+                        else if (!audited.Value)
+                        {
+                            events.Publish(new DaemonStreamEvent("machine.audit.degraded", AccessPermission.Administer,
+                                completed.Record.AtUtc, "Posture regression audit anchor lagged."));
+                        }
+                        break;
                 }
             }
 
-            return recorded.IsFailure ? recorded.Error : ToDto(snapshot, permission);
+            return recorded.IsFailure ? recorded.Error : auditError is not null ? auditError : ToDto(snapshot, permission);
         }
         finally
         {

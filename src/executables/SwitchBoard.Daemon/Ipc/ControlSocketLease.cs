@@ -11,6 +11,7 @@ internal sealed partial class ControlSocketLease : IDisposable
 {
     private const string LibSystem = "/usr/lib/libSystem.B.dylib";
     private const int NoFollowAnywhere = 0x20000000, CloseOnExec = 0x01000000, DirectoryOnly = 0x00100000;
+    private const int AtSymLinkNoFollow = 0x0020;
     private const int ExclusiveNonblocking = 2 | 4;
     private const int SocketMode = 0x1b0; // 0660
     private readonly SafeFileHandle _directory;
@@ -18,34 +19,38 @@ internal sealed partial class ControlSocketLease : IDisposable
 
     internal ControlSocketLease(DaemonOptions options)
     {
-        var path = Path.GetFullPath(options.ControlSocketPath);
+        var path = DaemonOptions.PhysicalPath(Path.GetFullPath(options.ControlSocketPath));
         var directory = Path.GetDirectoryName(path)!;
+        var fileName = Path.GetFileName(path);
         var sandbox = options.SandboxRoot is not null;
         if (sandbox) Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        _directory = new SafeFileHandle(Open(DaemonOptions.PhysicalPath(directory),
+        _directory = new SafeFileHandle(Open(directory,
             NoFollowAnywhere | CloseOnExec | DirectoryOnly), ownsHandle: true);
         try
         {
             var uid = ControlPeerAuthenticator.GetEffectiveUid();
+            // SECURITY INVARIANT: PRES-ROOT-PLACEMENT
+            // Inspect and mutate the control socket exclusively relative to the locked parent directory descriptor.
             if (_directory.IsInvalid || Lock(_directory, ExclusiveNonblocking) != 0 ||
-                Status(directory, out var parent) != 0 || parent.Owner != uid ||
+                StatusFd(_directory, out var parent) != 0 || parent.Owner != uid ||
                 (parent.Mode & 0xf012) != 0x4000 || !sandbox && ((parent.Mode & 0xfff) != 0x1e8 || !OperatorsGroup(parent.Group)))
                 throw new IOException("Unsafe or busy control socket directory.");
 
             var endpoint = new UnixDomainSocketEndPoint(path);
-            if (Status(path, out var previous) == 0)
+            if (StatusAt(_directory, fileName, out var previous) == 0)
             {
                 if (!previous.IsSocket || previous.Owner != uid || !IsStale(endpoint) ||
-                    Status(path, out var current) != 0 || previous.Inode != current.Inode || previous.Device != current.Device)
+                    StatusAt(_directory, fileName, out var current) != 0 || previous.Inode != current.Inode || previous.Device != current.Device)
                     throw new IOException("Refused to replace an existing control socket entry.");
-                File.Delete(path);
+                if (UnlinkAt(_directory, fileName, 0) != 0 && Marshal.GetLastPInvokeError() != 2)
+                    throw new IOException("Could not remove stale control socket.");
             }
             else if (Marshal.GetLastPInvokeError() != 2) throw new IOException("Control socket inspection failed.");
 
             // Darwin inherits the parent directory's group. Refuse a mismatch before listening.
             Listener.Bind(endpoint);
-            File.SetUnixFileMode(path, (UnixFileMode)SocketMode);
-            if (Status(path, out var bound) != 0 || !bound.IsSocket || bound.Owner != uid ||
+            if (ChangeModeAt(_directory, fileName, SocketMode, AtSymLinkNoFollow) != 0 ||
+                StatusAt(_directory, fileName, out var bound) != 0 || !bound.IsSocket || bound.Owner != uid ||
                 (bound.Mode & 0xfff) != SocketMode || !sandbox && bound.Group != parent.Group)
                 throw new IOException("Could not verify control socket ownership and permissions.");
         }
@@ -84,14 +89,29 @@ internal sealed partial class ControlSocketLease : IDisposable
         internal readonly bool IsSocket => (Mode & 0xf000) == 0xc000;
     }
 
-    private static int Status(string path, out FileStatus status) => RuntimeInformation.ProcessArchitecture == Architecture.X64
-        ? StatIntel(path, out status) : StatArm(path, out status);
+    private static int StatusFd(SafeFileHandle fd, out FileStatus status) => RuntimeInformation.ProcessArchitecture == Architecture.X64
+        ? FStatIntel(fd, out status) : FStatArm(fd, out status);
 
-    [LibraryImport(LibSystem, EntryPoint = "lstat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
-    private static partial int StatArm(string path, out FileStatus status);
+    private static int StatusAt(SafeFileHandle directory, string name, out FileStatus status) => RuntimeInformation.ProcessArchitecture == Architecture.X64
+        ? FStatAtIntel(directory, name, out status, AtSymLinkNoFollow) : FStatAtArm(directory, name, out status, AtSymLinkNoFollow);
 
-    [LibraryImport(LibSystem, EntryPoint = "lstat$INODE64", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
-    private static partial int StatIntel(string path, out FileStatus status);
+    [LibraryImport(LibSystem, EntryPoint = "fstat", SetLastError = true)]
+    private static partial int FStatArm(SafeFileHandle fd, out FileStatus status);
+
+    [LibraryImport(LibSystem, EntryPoint = "fstat$INODE64", SetLastError = true)]
+    private static partial int FStatIntel(SafeFileHandle fd, out FileStatus status);
+
+    [LibraryImport(LibSystem, EntryPoint = "fstatat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int FStatAtArm(SafeFileHandle directory, string name, out FileStatus status, int flags);
+
+    [LibraryImport(LibSystem, EntryPoint = "fstatat$INODE64", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int FStatAtIntel(SafeFileHandle directory, string name, out FileStatus status, int flags);
+
+    [LibraryImport(LibSystem, EntryPoint = "unlinkat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int UnlinkAt(SafeFileHandle directory, string name, int flags);
+
+    [LibraryImport(LibSystem, EntryPoint = "fchmodat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int ChangeModeAt(SafeFileHandle directory, string name, ushort mode, int flags);
 
     [LibraryImport(LibSystem, EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8)]
     private static partial int Open(string path, int flags);

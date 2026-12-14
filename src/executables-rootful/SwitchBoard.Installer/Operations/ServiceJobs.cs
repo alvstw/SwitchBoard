@@ -24,6 +24,15 @@ internal sealed class ServiceJobs(ISystem system, InstallerLayout layout, Releas
     private string Saved(InstalledRelease release, string label) =>
         staging.DirectoryOf(release) + "/launchd/" + label + ".plist";
 
+    private static readonly string[] LegacyLaunchdFiles =
+    [
+        "local.switchboard.engine.plist",
+        "local.switchboard.daemon.plist",
+        "local.switchboard.mihomo.plist",
+        "local.switchboard.web.plist",
+        "local.switchboard.broker.plist",
+    ];
+
     internal void Prepare(InstalledRelease? active, InstalledRelease target, bool restore)
     {
         foreach (var (link, targetPath) in Links)
@@ -31,6 +40,18 @@ internal sealed class ServiceJobs(ISystem system, InstallerLayout layout, Releas
             if (system.ReadLink(link) is { } found && found != targetPath)
             {
                 throw new IOException("An unrelated command already occupies a SwitchBoard link.");
+            }
+        }
+
+        if (active is null)
+        {
+            var launchdDir = Path.GetDirectoryName(layout.RootPlistPath)!;
+            foreach (var legacy in LegacyLaunchdFiles)
+            {
+                if (system.Exists(launchdDir + "/" + legacy))
+                {
+                    throw new IOException("A legacy SwitchBoard launchd job is still installed. Remove it before installing.");
+                }
             }
         }
 

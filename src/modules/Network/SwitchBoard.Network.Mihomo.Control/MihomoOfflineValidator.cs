@@ -51,7 +51,7 @@ public sealed class MihomoOfflineValidator(TimeProvider? timeProvider = null) : 
             try
             {
                 var home = scratch.FullName;
-                if (home.StartsWith("/var/", StringComparison.Ordinal))
+                if (home.StartsWith("/var/", StringComparison.Ordinal) || home.StartsWith("/tmp/", StringComparison.Ordinal))
                 {
                     home = "/private" + home;
                 }
@@ -62,20 +62,28 @@ public sealed class MihomoOfflineValidator(TimeProvider? timeProvider = null) : 
                 }
 
                 // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
-                // -d is disposable. Make every required local asset available there before starting the engine.
-                foreach (var asset in MihomoGeodataCatalog.RequiredAssets(yaml))
+                // -d is disposable. Resolve required geodata across BOTH the main config and every referenced
+                // classical rule provider, verify structural integrity, and stage into -d before mihomo -t runs.
+                var resolvedAssets = ResolveAllRequiredAssets(yaml, expectedProviderRootPath);
+                if (resolvedAssets.IsFailure)
+                {
+                    return resolvedAssets.Error;
+                }
+
+                foreach (var asset in resolvedAssets.Value)
                 {
                     try
                     {
                         var sourcePath = Path.Combine(geodataDirectory, asset.StoredFileName);
-                        if (!File.Exists(sourcePath) && asset.EngineFileName != asset.StoredFileName)
+                        var assetBytes = ReadBoundedRegularFile(sourcePath, AssetLimit);
+                        var integrity = MihomoGeodataCatalog.VerifyGeodataIntegrity(asset.Kind, assetBytes);
+                        if (integrity.IsFailure)
                         {
-                            sourcePath = Path.Combine(geodataDirectory, asset.EngineFileName);
+                            return integrity.Error;
                         }
 
-                        await using var source = EngineFiles.OpenRegular(sourcePath, AssetLimit);
                         await using var destination = CreatePrivateFile(Path.Combine(home, asset.EngineFileName));
-                        await CopyAssetAsync(source, destination, cancellationToken);
+                        await destination.WriteAsync(assetBytes, cancellationToken);
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
                     {
@@ -95,6 +103,10 @@ public sealed class MihomoOfflineValidator(TimeProvider? timeProvider = null) : 
                 start.Environment["SAFE_PATHS"] = EngineFiles.FormatSafePaths(expectedProviderRootPath);
                 start.ArgumentList.Add("-p");
                 start.ArgumentList.Add("(version 1)(allow default)(deny network*)(deny process-fork)(deny file-write*)" +
+                    "(deny file-read-data (subpath \"/Library/Application Support/SwitchBoard/tls\")" +
+                    " (subpath \"/Library/Application Support/SwitchBoard/anchors\")" +
+                    " (subpath \"/Library/Application Support/SwitchBoard/data\")" +
+                    " (subpath \"/Library/Application Support/SwitchBoard/state\"))" +
                     $"(allow file-write* (subpath \"{home}\"))");
                 start.ArgumentList.Add(engine.Path);
                 start.ArgumentList.Add("-d");
@@ -131,31 +143,129 @@ public sealed class MihomoOfflineValidator(TimeProvider? timeProvider = null) : 
         UnixCreateMode = EngineFiles.PrivateFile,
     });
 
-    private static async Task CopyAssetAsync(Stream source, Stream destination, CancellationToken token)
-    {
-        var buffer = new byte[64 * 1024];
-        var remaining = source.Length;
-        if (remaining is <= 0 or > AssetLimit)
-        {
-            throw new IOException("Invalid geodata size.");
-        }
-
-        while (remaining > 0)
-        {
-            var slice = buffer.AsMemory(0, (int)Math.Min(remaining, buffer.Length));
-            await source.ReadExactlyAsync(slice, token);
-            await destination.WriteAsync(slice, token);
-            remaining -= slice.Length;
-        }
-
-        if (source.ReadByte() != -1)
-        {
-            throw new IOException("Geodata changed during validation.");
-        }
-    }
-
     internal static IReadOnlyList<string> RequiredAssets(string yaml) =>
         MihomoGeodataCatalog.RequiredAssets(yaml).Select(static asset => asset.EngineFileName).ToArray();
+
+    // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS & INV-ROOT-CLOSED-CONFIG
+    // Inspect every referenced rule-provider file (re-verifying its closed schema) so classical GEOIP/GEOSITE/IP-ASN
+    // rules inside providers cannot bypass required geodata verification and trigger a privileged download in mihomo.
+    public static Result<IReadOnlyList<MihomoGeodataAsset>> ResolveAllRequiredAssets(string yaml, string providerRootPath)
+    {
+        var required = new Dictionary<GeodataKind, MihomoGeodataAsset>();
+        foreach (var asset in MihomoGeodataCatalog.RequiredAssets(yaml))
+        {
+            required[asset.Kind] = asset;
+        }
+
+        var ruleProviderPaths = MihomoGeodataCatalog.ReferencedRuleProviderPaths(yaml);
+        if (ruleProviderPaths.Count == 0)
+        {
+            return required.Values.ToArray();
+        }
+
+        const int providerLimit = 16 * 1024 * 1024;
+        var expectedRuleDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(providerRootPath, "rule")));
+        var expectedRulePrefix = expectedRuleDir + "/";
+        var physicalRulePrefix = EngineFiles.PhysicalPath(expectedRuleDir) + "/";
+        var geodataMode = MihomoGeodataCatalog.IsGeodataModeEnabled(yaml);
+
+        foreach (var declaredPath in ruleProviderPaths)
+        {
+            if (declaredPath.Contains("..", StringComparison.Ordinal)
+                || declaredPath.Contains('\\', StringComparison.Ordinal)
+                || (!declaredPath.StartsWith(expectedRulePrefix, StringComparison.Ordinal)
+                    && !declaredPath.StartsWith(physicalRulePrefix, StringComparison.Ordinal)))
+            {
+                return new SecurityViolationError("Rule provider path escapes the verified rule provider directory.");
+            }
+
+            var fileName = Path.GetFileName(declaredPath);
+            if (!(fileName.EndsWith(".yaml", StringComparison.Ordinal) || fileName.EndsWith(".txt", StringComparison.Ordinal)))
+            {
+                return new SecurityViolationError("Rule provider must use '.yaml' or '.txt'.");
+            }
+
+            byte[] providerBytes;
+            try
+            {
+                providerBytes = ReadBoundedRegularFile(declaredPath, providerLimit);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                return new BusinessRuleError("Referenced rule provider file is missing or unreadable.");
+            }
+
+            var payloadCheck = MihomoConfigVerifier.VerifyProviderPayload("rule", fileName, providerBytes, providerLimit);
+            if (payloadCheck.IsFailure)
+            {
+                return payloadCheck.Error;
+            }
+
+            foreach (var asset in MihomoGeodataCatalog.RequiredAssetsForRuleProvider(fileName, providerBytes, geodataMode))
+            {
+                required[asset.Kind] = asset;
+            }
+        }
+
+        return required.Values.ToArray();
+    }
+
+    public static UnitResult VerifyRequiredGeodataInDirectory(
+        string yaml,
+        string providerRootPath,
+        string geodataDirectory,
+        bool useEngineFileNames)
+    {
+        var resolved = ResolveAllRequiredAssets(yaml, providerRootPath);
+        if (resolved.IsFailure)
+        {
+            return resolved.Error;
+        }
+
+        foreach (var asset in resolved.Value)
+        {
+            var fileName = useEngineFileNames ? asset.EngineFileName : asset.StoredFileName;
+            var path = Path.Combine(geodataDirectory, fileName);
+            byte[] assetBytes;
+            try
+            {
+                assetBytes = ReadBoundedRegularFile(path, AssetLimit);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                return new BusinessRuleError("Required geodata asset is not installed.");
+            }
+
+            var integrity = MihomoGeodataCatalog.VerifyGeodataIntegrity(asset.Kind, assetBytes);
+            if (integrity.IsFailure)
+            {
+                return integrity.Error;
+            }
+        }
+
+        return UnitResult.Success();
+    }
+
+    private static byte[] ReadBoundedRegularFile(string path, int maxBytes)
+    {
+        using var stream = EngineFiles.OpenRegular(path, maxBytes);
+        using var copy = new MemoryStream();
+        var buffer = new byte[64 * 1024];
+        var total = 0;
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new IOException("Asset exceeded the allowed size limit.");
+            }
+
+            copy.Write(buffer, 0, read);
+        }
+
+        return copy.ToArray();
+    }
 
     // No lines accumulated or text decoded. Terminate a validator that floods either pipe.
     private static async Task DiscardAsync(Stream stream, CancellationTokenSource stop)

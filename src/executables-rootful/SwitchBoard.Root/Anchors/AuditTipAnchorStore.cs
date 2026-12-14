@@ -24,12 +24,14 @@ public sealed class AuditTipAnchorStore(RootLayout layout, RootFilesystem files)
         return tip;
     }
 
+    private static readonly string GenesisHash = new('0', 64);
+
     // SECURITY INVARIANT: INV-ROOT-ANCHORS
-    // One writer compares both the chain position and the previous commitment before replacing it.
+    // One writer compares both the chain position (requiring genesis sequence == 1 and exact 64-zero hash)
+    // and the previous commitment before replacing it.
     public UnitResult Advance(long nextSequence, string expectedPreviousHashHex, string newTipHashHex, DateTimeOffset atUtc)
     {
-        if (nextSequence < 1 || !PrivateFiles.IsDigest(newTipHashHex) ||
-            expectedPreviousHashHex != "" && !PrivateFiles.IsDigest(expectedPreviousHashHex))
+        if (nextSequence < 1 || !PrivateFiles.IsDigest(newTipHashHex) || !PrivateFiles.IsDigest(expectedPreviousHashHex))
         {
             return new InvalidValueError("Expected a positive sequence and lowercase SHA-256 digests.");
         }
@@ -39,14 +41,29 @@ public sealed class AuditTipAnchorStore(RootLayout layout, RootFilesystem files)
             try
             {
                 var current = Read();
-                if (current is not null && (current.Sequence == long.MaxValue || nextSequence != current.Sequence + 1))
+                if (current is null)
                 {
-                    return new ConflictError("Audit sequence is stale or has a gap.");
-                }
+                    if (nextSequence != 1)
+                    {
+                        return new ConflictError("Genesis audit commitment must start at sequence 1.");
+                    }
 
-                if (current is null ? expectedPreviousHashHex.Any(c => c != '0') : expectedPreviousHashHex != current.TipSha256Hex)
+                    if (!string.Equals(expectedPreviousHashHex, GenesisHash, StringComparison.Ordinal))
+                    {
+                        return new SecurityViolationError("The previous audit commitment does not match genesis.");
+                    }
+                }
+                else
                 {
-                    return new SecurityViolationError("The previous audit commitment does not match.");
+                    if (current.Sequence == long.MaxValue || nextSequence != current.Sequence + 1)
+                    {
+                        return new ConflictError("Audit sequence is stale or has a gap.");
+                    }
+
+                    if (!string.Equals(expectedPreviousHashHex, current.TipSha256Hex, StringComparison.Ordinal))
+                    {
+                        return new SecurityViolationError("The previous audit commitment does not match.");
+                    }
                 }
 
                 files.Write(layout.AuditTipPath, new AuditTipAnchor(1, nextSequence, newTipHashHex, atUtc.ToUniversalTime()),

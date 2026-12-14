@@ -19,6 +19,71 @@ public abstract record ExitProtocolOptions
 
     public abstract ExitProtocol Protocol { get; }
 
+    // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+    // Retaining a write-only exit secret requires identical endpoint, protocol, and transport/TLS security options.
+    public bool HasSameCredentialBinding(ExitProtocolOptions other) => (this, other) switch
+    {
+        (ShadowsocksExitOptions a, ShadowsocksExitOptions b) =>
+            string.Equals(a.Cipher, b.Cipher, StringComparison.Ordinal)
+            && string.Equals(a.Plugin, b.Plugin, StringComparison.Ordinal)
+            && string.Equals(a.PluginMode, b.PluginMode, StringComparison.Ordinal)
+            && string.Equals(a.PluginHost, b.PluginHost, StringComparison.OrdinalIgnoreCase),
+        (TrojanExitOptions a, TrojanExitOptions b) =>
+            string.Equals(a.Sni, b.Sni, StringComparison.OrdinalIgnoreCase)
+            && a.Alpn.SequenceEqual(b.Alpn, StringComparer.Ordinal)
+            && a.SkipCertVerify == b.SkipCertVerify
+            && string.Equals(a.Network, b.Network, StringComparison.Ordinal)
+            && string.Equals(a.WsPath, b.WsPath, StringComparison.Ordinal)
+            && string.Equals(a.WsHost, b.WsHost, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(a.GrpcServiceName, b.GrpcServiceName, StringComparison.Ordinal),
+        (VMessExitOptions a, VMessExitOptions b) =>
+            string.Equals(a.Cipher, b.Cipher, StringComparison.Ordinal)
+            && a.AlterId == b.AlterId
+            && a.Tls == b.Tls
+            && string.Equals(a.ServerName, b.ServerName, StringComparison.OrdinalIgnoreCase)
+            && a.SkipCertVerify == b.SkipCertVerify
+            && string.Equals(a.Network, b.Network, StringComparison.Ordinal)
+            && string.Equals(a.WsPath, b.WsPath, StringComparison.Ordinal)
+            && string.Equals(a.WsHost, b.WsHost, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(a.GrpcServiceName, b.GrpcServiceName, StringComparison.Ordinal),
+        (VLessExitOptions a, VLessExitOptions b) =>
+            string.Equals(a.Flow, b.Flow, StringComparison.Ordinal)
+            && a.Tls == b.Tls
+            && string.Equals(a.ServerName, b.ServerName, StringComparison.OrdinalIgnoreCase)
+            && a.SkipCertVerify == b.SkipCertVerify
+            && string.Equals(a.Network, b.Network, StringComparison.Ordinal)
+            && string.Equals(a.WsPath, b.WsPath, StringComparison.Ordinal)
+            && string.Equals(a.WsHost, b.WsHost, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(a.GrpcServiceName, b.GrpcServiceName, StringComparison.Ordinal)
+            && string.Equals(a.ClientFingerprint, b.ClientFingerprint, StringComparison.Ordinal)
+            && string.Equals(a.RealityPublicKey, b.RealityPublicKey, StringComparison.Ordinal)
+            && string.Equals(a.RealityShortId, b.RealityShortId, StringComparison.Ordinal),
+        (Hysteria2ExitOptions a, Hysteria2ExitOptions b) =>
+            string.Equals(a.Sni, b.Sni, StringComparison.OrdinalIgnoreCase)
+            && a.Alpn.SequenceEqual(b.Alpn, StringComparer.Ordinal)
+            && a.SkipCertVerify == b.SkipCertVerify
+            && string.Equals(a.Obfs, b.Obfs, StringComparison.Ordinal),
+        (WireGuardExitOptions a, WireGuardExitOptions b) =>
+            string.Equals(a.Ip, b.Ip, StringComparison.Ordinal)
+            && string.Equals(a.PublicKey, b.PublicKey, StringComparison.Ordinal)
+            && string.Equals(a.Ipv6, b.Ipv6, StringComparison.Ordinal)
+            && a.Reserved.SequenceEqual(b.Reserved),
+        (Socks5ExitOptions a, Socks5ExitOptions b) =>
+            string.Equals(a.Username, b.Username, StringComparison.Ordinal)
+            && a.Tls == b.Tls
+            && a.SkipCertVerify == b.SkipCertVerify,
+        (HttpExitOptions a, HttpExitOptions b) =>
+            string.Equals(a.Username, b.Username, StringComparison.Ordinal)
+            && a.Tls == b.Tls
+            && a.SkipCertVerify == b.SkipCertVerify
+            && string.Equals(a.Sni, b.Sni, StringComparison.OrdinalIgnoreCase),
+        (TuicExitOptions a, TuicExitOptions b) =>
+            string.Equals(a.Sni, b.Sni, StringComparison.OrdinalIgnoreCase)
+            && a.Alpn.SequenceEqual(b.Alpn, StringComparer.Ordinal)
+            && a.SkipCertVerify == b.SkipCertVerify,
+        _ => false,
+    };
+
     internal static Error? ValidateOptionalToken(string? value, int maxLength, string fieldLabel)
     {
         if (value is not null && !DomainTextRules.IsSafeToken(value, maxLength))

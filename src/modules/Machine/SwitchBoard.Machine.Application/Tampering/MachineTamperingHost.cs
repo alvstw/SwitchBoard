@@ -17,7 +17,8 @@ public sealed class MachineTamperingHost(
     IBaselineAnchorGateway anchor,
     IFsmTransitionStore transitions,
     IEventStreamHub events,
-    TimeProvider clock)
+    TimeProvider clock,
+    ISystemAuditRecorder? audit = null)
 {
     private readonly WatchedSetScanner _scanner = new(sources, versionProvider, clock);
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -246,6 +247,7 @@ public sealed class MachineTamperingHost(
         var step = MachineTamperingFsm.Step(_state, input, Clock());
         _state = step.NextState;
         var recorded = await transitions.RecordAsync(step.Record, CancellationToken.None);
+        Error? auditError = null;
         foreach (var effect in step.Effects)
         {
             switch (effect)
@@ -258,12 +260,47 @@ public sealed class MachineTamperingHost(
                     events.Publish(new DaemonStreamEvent("machine.tampering.anchor", AccessPermission.Administer,
                         step.Record.AtUtc, critical.Message));
                     break;
+                case WriteTamperingDriftAuditEffect drift when audit is not null:
+                    var driftAudit = await audit.RecordSystemEventAsync(ControlActionKind.TamperingDriftDetected, "machine:tampering",
+                        succeeded: true, $"ChangedSetCount={drift.ChangedSetCount}", CancellationToken.None);
+                    if (driftAudit.IsFailure)
+                    {
+                        auditError ??= driftAudit.Error;
+                        events.Publish(new DaemonStreamEvent("machine.audit.degraded", AccessPermission.Administer,
+                            step.Record.AtUtc, "Tampering drift audit append failed."));
+                    }
+                    else if (!driftAudit.Value)
+                    {
+                        events.Publish(new DaemonStreamEvent("machine.audit.degraded", AccessPermission.Administer,
+                            step.Record.AtUtc, "Tampering drift audit anchor lagged."));
+                    }
+                    break;
+                case WriteAnchorMismatchAuditEffect mismatch when audit is not null:
+                    var mismatchAudit = await audit.RecordSystemEventAsync(ControlActionKind.BaselineAnchorMismatch, "machine:baseline",
+                        succeeded: false, mismatch.Detail, CancellationToken.None);
+                    if (mismatchAudit.IsFailure)
+                    {
+                        auditError ??= mismatchAudit.Error;
+                        events.Publish(new DaemonStreamEvent("machine.audit.degraded", AccessPermission.Administer,
+                            step.Record.AtUtc, "Baseline anchor mismatch audit append failed."));
+                    }
+                    else if (!mismatchAudit.Value)
+                    {
+                        events.Publish(new DaemonStreamEvent("machine.audit.degraded", AccessPermission.Administer,
+                            step.Record.AtUtc, "Baseline anchor mismatch audit anchor lagged."));
+                    }
+                    break;
             }
         }
 
         if (recorded.IsFailure)
         {
             return recorded.Error;
+        }
+
+        if (auditError is not null)
+        {
+            return auditError;
         }
 
         return step.Accepted

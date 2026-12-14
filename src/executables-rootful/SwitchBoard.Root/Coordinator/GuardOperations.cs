@@ -4,6 +4,7 @@ using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Domain.Engine;
 using SwitchBoard.Root.Ipc;
 using SwitchBoard.Root.MacOS.Dns;
+using SwitchBoard.Root.MacOS.Network;
 using SwitchBoard.Root.MacOS.Routing;
 using SwitchBoard.Transport;
 
@@ -20,11 +21,12 @@ public sealed partial class RootSupervisorCoordinator
     private ISessionDnsHandle? _dns;
     private string? _dnsTarget;
     private IReadOnlyList<NetworkCidr>? _guardRoutes;
+    private bool _guardInPlaceUnverified;
     private string? _installedSplitInterface;
     private NetworkManagementPlan? _installedSplitPlan;
-    private string? _installedSplitIpv4Gateway;
-    private string? _installedSplitIpv6Gateway;
+    private PrimaryGateways? _installedSplitGateways;
     private SystemProxyPlan? _appliedSystemProxy;
+    private bool _systemProxyRestorePending;
     private ITimer? _faultTimer;
     private long _faultGeneration;
 
@@ -57,61 +59,18 @@ public sealed partial class RootSupervisorCoordinator
         }
     }
 
-    private UnitResult SetGuard(GuardSetConfigRequest request, long epoch)
-    {
-        var timeout = TimeSpan.FromSeconds(request.FaultReleaseTimeoutSeconds);
-        if (!NetworkGuardFsm.IsValidConfiguration(request.Mode, request.FaultPolicy, timeout))
-        {
-            return new InvalidValueError("Invalid guard mode, fault policy, or release timeout.");
-        }
-
-        if (request.DnsTargetIpv4 is { } target
-            && (request.Mode != GuardMode.GuardTunnel || !NetworkPolicyVerifier.IsValidSessionDnsTarget(target)))
-        {
-            return new InvalidValueError("Expected 127.0.0.1 or a valid synthetic session DNS address.");
-        }
-
-        IReadOnlyList<NetworkCidr> routes = request.Mode == GuardMode.GuardTunnel
-            ? (request.BlockIpv6
-                ? [.. GuardRoutePolicy.GuardIpv4Routes, .. GuardRoutePolicy.GuardIpv6Routes]
-                : GuardRoutePolicy.GuardIpv4Routes)
-            : [];
-
-        return ReconcileGuardForSettings(
-            request.Mode,
-            request.FaultPolicy,
-            timeout,
-            request.BlockIpv6,
-            request.DnsTargetIpv4,
-            routes,
-            epoch,
-            allowActiveEngineTeardown: false);
-    }
-
-    private UnitResult ReconcileGuardForPlan(NetworkManagementPlan plan, long epoch) =>
-        ReconcileGuardForSettings(
-            plan.EffectiveGuardMode,
-            plan.GuardFaultPolicy,
-            plan.GuardFaultReleaseTimeout,
-            plan.GuardIpv6Enabled,
-            plan.SessionDnsTarget,
-            plan.GuardTunnelRoutes,
-            epoch,
-            allowActiveEngineTeardown: true);
-
     // SECURITY INVARIANT: INV-GUARD-SELFHEAL
-    // Validate all guard parameters before any teardown, update fault-policy-only changes in place without
-    // dropping the active guard tunnel, and refuse direct out-of-band tunnel teardown while the engine runs.
-    private UnitResult ReconcileGuardForSettings(
-        GuardMode mode,
-        GuardFaultPolicy faultPolicy,
-        TimeSpan faultReleaseTimeout,
-        bool blockIpv6,
-        string? dnsTarget,
-        IReadOnlyList<NetworkCidr> guardRoutes,
-        long epoch,
-        bool allowActiveEngineTeardown)
+    // Validate all guard parameters before any mutation, update active GuardTunnel settings strictly in place
+    // without closing utun_guard or opening a protection gap, and tear down only when explicitly leaving GuardTunnel.
+    private UnitResult ReconcileGuardForPlan(NetworkManagementPlan plan, long epoch)
     {
+        var mode = plan.EffectiveGuardMode;
+        var faultPolicy = plan.GuardFaultPolicy;
+        var faultReleaseTimeout = plan.GuardFaultReleaseTimeout;
+        var blockIpv6 = plan.GuardIpv6Enabled;
+        var dnsTarget = plan.SessionDnsTarget;
+        var guardRoutes = plan.GuardTunnelRoutes;
+
         if (!NetworkGuardFsm.IsValidConfiguration(mode, faultPolicy, faultReleaseTimeout))
         {
             return new InvalidValueError("Invalid guard mode, fault policy, or release timeout.");
@@ -123,6 +82,7 @@ public sealed partial class RootSupervisorCoordinator
             return new InvalidValueError("Expected 127.0.0.1 or a valid synthetic session DNS address.");
         }
 
+        bool updateActiveInPlace;
         bool needsTeardown;
         lock (_guardLock)
         {
@@ -137,23 +97,23 @@ public sealed partial class RootSupervisorCoordinator
                 return UnitResult.Success();
             }
 
-            if (CanUpdateGuardPolicyInPlaceLocked(mode, blockIpv6, dnsTarget, guardRoutes, epoch))
+            if (mode == GuardMode.GuardTunnel
+                && _guard.ConfiguredMode == GuardMode.GuardTunnel
+                && _guard.Phase is GuardPhase.GuardTunnelActive or GuardPhase.HoldingOnFault)
             {
-                if (!StepGuard(new ConfigureGuard(mode, faultPolicy, faultReleaseTimeout, blockIpv6)))
-                {
-                    return new ConflictError("Cannot change guard configuration.");
-                }
-
-                _guardRoutes = guardRoutes;
-                return UnitResult.Success();
+                updateActiveInPlace = true;
+                needsTeardown = false;
             }
-
-            if (!allowActiveEngineTeardown && (_engine.Phase != EnginePhase.Stopped || _child is not null))
+            else
             {
-                return new ConflictError("Stop the engine or submit a configuration revision to change active guard routing.");
+                updateActiveInPlace = false;
+                needsTeardown = _guard.Phase is not (GuardPhase.Open or GuardPhase.FaultedOpen);
             }
+        }
 
-            needsTeardown = _guard.Phase is not (GuardPhase.Open or GuardPhase.FaultedOpen);
+        if (updateActiveInPlace)
+        {
+            return ReconcileActiveGuardInPlace(faultPolicy, faultReleaseTimeout, blockIpv6, dnsTarget, guardRoutes, epoch);
         }
 
         if (needsTeardown)
@@ -179,6 +139,261 @@ public sealed partial class RootSupervisorCoordinator
         return EnsureGuard(epoch);
     }
 
+    private UnitResult ReconcileActiveGuardInPlace(
+        GuardFaultPolicy faultPolicy,
+        TimeSpan faultReleaseTimeout,
+        bool blockIpv6,
+        string? dnsTarget,
+        IReadOnlyList<NetworkCidr> guardRoutes,
+        long epoch)
+    {
+        long opId;
+        IGuardTunnelHandle? tunnel;
+        ISessionDnsHandle? currentDns;
+        string? currentDnsTarget;
+        bool currentBlockIpv6;
+        IReadOnlyList<NetworkCidr>? currentRoutes;
+        bool forceReconcile;
+
+        lock (_guardLock)
+        {
+            if (!Current(epoch)
+                || _guard.Phase is not (GuardPhase.GuardTunnelActive or GuardPhase.HoldingOnFault)
+                || _tunnel is not { IsDraining: true } activeTunnel
+                || !_guard.TunnelOpened)
+            {
+                return new ConflictError("Active guard tunnel is unavailable for in-place reconfiguration.");
+            }
+
+            opId = _guard.OperationId;
+            tunnel = activeTunnel;
+            currentDns = _dns;
+            currentDnsTarget = _dnsTarget;
+            currentBlockIpv6 = _guard.BlockIpv6;
+            forceReconcile = _guardInPlaceUnverified;
+            currentRoutes = _guardRoutes is { Count: > 0 }
+                ? _guardRoutes
+                : [.. GuardRoutePolicy.GuardIpv4Routes, .. (currentBlockIpv6 ? GuardRoutePolicy.GuardIpv6Routes : [])];
+        }
+
+        var routesChanged = forceReconcile || blockIpv6 != currentBlockIpv6 || !GuardRoutesMatch(currentRoutes, guardRoutes);
+        var updatedRoutes = false;
+        if (routesChanged)
+        {
+            var desiredPrefixes = guardRoutes.Select(static route => RoutePrefix.Create(route.Value).Value).ToArray();
+            lock (_tunnelRouteLock)
+            {
+                try
+                {
+                    tunnel.UpdateGuardRoutes(blockIpv6, desiredPrefixes);
+                    updatedRoutes = true;
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException or ObjectDisposedException)
+                {
+                    // SECURITY INVARIANT: INV-GUARD-SELFHEAL
+                    // Failed route mutation or internal compensation leaves kernel guard routes unverified;
+                    // invalidate cached routes and GuardReady so subsequent rollback cannot short-circuit.
+                    lock (_guardLock)
+                    {
+                        if (Current(epoch) && ReferenceEquals(_tunnel, tunnel))
+                        {
+                            _guardInPlaceUnverified = true;
+                            _guardRoutes = null;
+                        }
+                    }
+
+                    return new UnavailableError("Guard routes could not be updated in place.");
+                }
+            }
+        }
+
+        ISessionDnsHandle? openedDns = null;
+        ISessionDnsHandle? dnsToClose = null;
+        var attemptedDnsUpdate = false;
+        try
+        {
+            if (currentDns is not null && dnsTarget is not null)
+            {
+                if (forceReconcile || !string.Equals(currentDnsTarget, dnsTarget, StringComparison.Ordinal))
+                {
+                    // Mark attempted before calling so a post-write readback failure still restores currentDnsTarget.
+                    attemptedDnsUpdate = true;
+                    currentDns.UpdateTarget(dnsTarget);
+                }
+            }
+            else if (currentDns is null && dnsTarget is not null)
+            {
+                if (!_runtime.OpenSessionDns(dnsTarget).TryGetValue(out openedDns))
+                {
+                    var (routesRestored, dnsRestored) = RollbackInPlaceGuardDelta(
+                        epoch, tunnel, updatedRoutes, currentBlockIpv6, currentRoutes, currentDns, attemptedDnsUpdate, currentDnsTarget, openedDns);
+                    RecordGuardRollbackVerification(epoch, tunnel, forceReconcile, routesRestored, dnsRestored);
+                    return new UnavailableError("Session DNS unavailable.");
+                }
+            }
+            else if (currentDns is not null && dnsTarget is null)
+            {
+                dnsToClose = currentDns;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException or ObjectDisposedException)
+        {
+            var (routesRestored, dnsRestored) = RollbackInPlaceGuardDelta(
+                epoch, tunnel, updatedRoutes, currentBlockIpv6, currentRoutes, currentDns, attemptedDnsUpdate, currentDnsTarget, openedDns);
+            RecordGuardRollbackVerification(epoch, tunnel, forceReconcile, routesRestored, dnsRestored);
+            return new UnavailableError("Session DNS could not be updated in place.");
+        }
+
+        bool committed;
+        bool stillOwnsActiveTunnel;
+        lock (_guardLock)
+        {
+            stillOwnsActiveTunnel = Current(epoch) && ReferenceEquals(_tunnel, tunnel) && _guard.OperationId == opId;
+            var nextDnsKey = dnsTarget is null ? null : (openedDns?.Key ?? currentDns?.Key);
+            committed = stillOwnsActiveTunnel
+                && StepGuard(new ReconfigureActiveGuard(opId, faultPolicy, faultReleaseTimeout, blockIpv6, nextDnsKey));
+            if (committed)
+            {
+                _guardInPlaceUnverified = false;
+                _dnsTarget = dnsTarget;
+                _guardRoutes = guardRoutes;
+                if (openedDns is not null)
+                {
+                    _dns = openedDns;
+                }
+                else if (dnsTarget is null)
+                {
+                    _dns = null;
+                }
+
+                // Re-arm or cancel the fault-release timer whenever reconfiguration runs in HoldingOnFault.
+                if (_guard.Phase == GuardPhase.HoldingOnFault)
+                {
+                    var generation = ++_faultGeneration;
+                    _faultTimer?.Dispose();
+                    _faultTimer = _guard.FaultPolicy == GuardFaultPolicy.ReleaseAfterTimeout
+                        ? _clock.CreateTimer(_ => Unseal(new GuardFaultTimeoutElapsed(), generation), null,
+                            _guard.EffectiveFaultReleaseTimeout, Timeout.InfiniteTimeSpan)
+                        : null;
+                }
+            }
+        }
+
+        if (!committed)
+        {
+            // SECURITY INVARIANT: INV-GUARD-SELFHEAL
+            // Run compensation strictly OUTSIDE _guardLock and fence against unseal/teardown so concurrent
+            // emergency Unseal (holding _tunnelRouteLock while joining GuardDrainLoop -> Dropped -> _guardLock)
+            // can never form an ABBA lock-order deadlock.
+            if (stillOwnsActiveTunnel && Current(epoch))
+            {
+                var (routesRestored, dnsRestored) = RollbackInPlaceGuardDelta(
+                    epoch, tunnel, updatedRoutes, currentBlockIpv6, currentRoutes, currentDns, attemptedDnsUpdate, currentDnsTarget, openedDns);
+                RecordGuardRollbackVerification(epoch, tunnel, forceReconcile, routesRestored, dnsRestored);
+            }
+            else
+            {
+                Close(openedDns);
+            }
+
+            return new ConflictError("Cannot commit in-place guard reconfiguration.");
+        }
+
+        if (dnsToClose is not null)
+        {
+            Close(dnsToClose);
+        }
+
+        return UnitResult.Success();
+    }
+
+    private (bool RoutesRestored, bool DnsRestored) RollbackInPlaceGuardDelta(
+        long epoch,
+        IGuardTunnelHandle tunnel,
+        bool updatedRoutes,
+        bool previousBlockIpv6,
+        IReadOnlyList<NetworkCidr> previousRoutes,
+        ISessionDnsHandle? currentDns,
+        bool updatedDnsTarget,
+        string? previousDnsTarget,
+        ISessionDnsHandle? openedDns)
+    {
+        var dnsRestored = Close(openedDns);
+        if (!Current(epoch))
+        {
+            return (true, true);
+        }
+
+        if (updatedDnsTarget && currentDns is not null)
+        {
+            if (previousDnsTarget is null)
+            {
+                dnsRestored = false;
+            }
+            else
+            {
+                try
+                {
+                    currentDns.UpdateTarget(previousDnsTarget);
+                }
+                catch (Exception)
+                {
+                    dnsRestored = false;
+                }
+            }
+        }
+
+        var routesRestored = true;
+        if (updatedRoutes && Current(epoch))
+        {
+            var priorPrefixes = previousRoutes.Select(static route => RoutePrefix.Create(route.Value).Value).ToArray();
+            lock (_tunnelRouteLock)
+            {
+                if (!Current(epoch) || !tunnel.IsDraining)
+                {
+                    return (true, dnsRestored);
+                }
+
+                try
+                {
+                    tunnel.UpdateGuardRoutes(previousBlockIpv6, priorPrefixes);
+                }
+                catch (Exception)
+                {
+                    routesRestored = false;
+                }
+            }
+        }
+
+        return (routesRestored, dnsRestored);
+    }
+
+    private void RecordGuardRollbackVerification(long epoch, IGuardTunnelHandle tunnel, bool priorUnverified, bool routesRestored, bool dnsRestored)
+    {
+        lock (_guardLock)
+        {
+            if (!Current(epoch) || !ReferenceEquals(_tunnel, tunnel))
+            {
+                return;
+            }
+
+            if (priorUnverified || !routesRestored || !dnsRestored)
+            {
+                _guardInPlaceUnverified = true;
+            }
+
+            if (!routesRestored)
+            {
+                _guardRoutes = null;
+            }
+
+            if (!dnsRestored)
+            {
+                _dnsTarget = null;
+            }
+        }
+    }
+
     private bool GuardMatchesLocked(
         GuardMode mode,
         GuardFaultPolicy faultPolicy,
@@ -188,7 +403,7 @@ public sealed partial class RootSupervisorCoordinator
         IReadOnlyList<NetworkCidr> guardRoutes,
         long epoch)
     {
-        if (!Current(epoch) || _guard.Phase == GuardPhase.Unsealing)
+        if (!Current(epoch) || _guard.Phase == GuardPhase.Unsealing || _guardInPlaceUnverified)
         {
             return false;
         }
@@ -213,23 +428,6 @@ public sealed partial class RootSupervisorCoordinator
             && (dnsTarget is null ? !_guard.ExpectsSessionDns && _dns is null : _guard.ExpectsSessionDns && _dns is not null && _guard.DnsRegistered);
     }
 
-    private bool CanUpdateGuardPolicyInPlaceLocked(
-        GuardMode mode,
-        bool blockIpv6,
-        string? dnsTarget,
-        IReadOnlyList<NetworkCidr> guardRoutes,
-        long epoch) =>
-        Current(epoch)
-        && mode == GuardMode.GuardTunnel
-        && _guard.ConfiguredMode == GuardMode.GuardTunnel
-        && _guard.Phase == GuardPhase.GuardTunnelActive
-        && _guard.BlockIpv6 == blockIpv6
-        && string.Equals(_dnsTarget, dnsTarget, StringComparison.Ordinal)
-        && GuardRoutesMatch(_guardRoutes, guardRoutes)
-        && _tunnel is { IsDraining: true }
-        && _guard.TunnelOpened
-        && (dnsTarget is null ? !_guard.ExpectsSessionDns && _dns is null : _guard.ExpectsSessionDns && _dns is not null && _guard.DnsRegistered);
-
     private static bool GuardRoutesMatch(IReadOnlyList<NetworkCidr>? current, IReadOnlyList<NetworkCidr> desired) =>
         current is not null && current.Count == desired.Count && current.SequenceEqual(desired);
 
@@ -237,7 +435,7 @@ public sealed partial class RootSupervisorCoordinator
     {
         lock (_guardLock)
         {
-            return Current(epoch) && _guard.Phase != GuardPhase.Unsealing && (_guard.ConfiguredMode == GuardMode.Off ||
+            return Current(epoch) && _guard.Phase != GuardPhase.Unsealing && !_guardInPlaceUnverified && (_guard.ConfiguredMode == GuardMode.Off ||
                 _guard.Phase is GuardPhase.GuardTunnelActive or GuardPhase.HoldingOnFault &&
                 _tunnel is { IsDraining: true } && _guard.TunnelOpened &&
                 (!_guard.ExpectsSessionDns || _dns is not null && _guard.DnsRegistered));
@@ -292,10 +490,10 @@ public sealed partial class RootSupervisorCoordinator
                 }
 
                 _tunnel = tunnel;
+                _guardInPlaceUnverified = false;
                 _installedSplitInterface = null;
                 _installedSplitPlan = null;
-                _installedSplitIpv4Gateway = null;
-                _installedSplitIpv6Gateway = null;
+                _installedSplitGateways = null;
                 tunnel = null;
             }
 
@@ -333,8 +531,7 @@ public sealed partial class RootSupervisorCoordinator
                     _dns = null;
                     _installedSplitInterface = null;
                     _installedSplitPlan = null;
-                    _installedSplitIpv4Gateway = null;
-                    _installedSplitIpv6Gateway = null;
+                    _installedSplitGateways = null;
                 }
             }
 
@@ -461,8 +658,7 @@ public sealed partial class RootSupervisorCoordinator
             .Select(static cidr => RoutePrefix.Create(cidr.Value).Value)
             .ToArray();
 
-        string? primaryIpv4Gateway = null;
-        string? primaryIpv6Gateway = null;
+        PrimaryGateways? activeGateways = null;
         var needsIpv4Gateway = false;
         var needsIpv6Gateway = false;
         foreach (var exclude in plan.UserRouteExclusions)
@@ -490,14 +686,15 @@ public sealed partial class RootSupervisorCoordinator
                 return SplitRouteAttachOutcome.Fail(new UnavailableError("Primary gateway discovery failed for excluded routes."));
             }
 
-            if ((needsIpv4Gateway && gateways.Ipv4Gateway is null)
-                || (needsIpv6Gateway && gateways.Ipv6Gateway is null))
+            if ((needsIpv4Gateway && gateways.Ipv4 is null)
+                || (needsIpv6Gateway && gateways.Ipv6 is null))
             {
                 return SplitRouteAttachOutcome.Fail(new UnavailableError("Required primary gateway is unavailable for excluded routes."));
             }
 
-            primaryIpv4Gateway = gateways.Ipv4Gateway;
-            primaryIpv6Gateway = gateways.Ipv6Gateway;
+            activeGateways = new PrimaryGateways(
+                needsIpv4Gateway ? gateways.Ipv4 : null,
+                needsIpv6Gateway ? gateways.Ipv6 : null);
         }
 
         lock (_tunnelRouteLock)
@@ -511,8 +708,7 @@ public sealed partial class RootSupervisorCoordinator
 
                 if (string.Equals(_installedSplitInterface, engineInterfaceName, StringComparison.Ordinal)
                     && Equals(_installedSplitPlan, plan)
-                    && string.Equals(_installedSplitIpv4Gateway, primaryIpv4Gateway, StringComparison.Ordinal)
-                    && string.Equals(_installedSplitIpv6Gateway, primaryIpv6Gateway, StringComparison.Ordinal)
+                    && Equals(_installedSplitGateways, activeGateways)
                     && tunnel.VerifyEngineSplitRoutes())
                 {
                     return SplitRouteAttachOutcome.Attached;
@@ -526,8 +722,10 @@ public sealed partial class RootSupervisorCoordinator
                     engineInterfaceName,
                     engineRoutes,
                     excludeRoutes,
-                    primaryIpv4Gateway,
-                    primaryIpv6Gateway);
+                    activeGateways?.Ipv4?.Address,
+                    activeGateways?.Ipv6?.Address,
+                    activeGateways?.Ipv4?.InterfaceIndex ?? 0,
+                    activeGateways?.Ipv6?.InterfaceIndex ?? 0);
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException or ObjectDisposedException)
             {
@@ -535,8 +733,7 @@ public sealed partial class RootSupervisorCoordinator
                 {
                     _installedSplitInterface = null;
                     _installedSplitPlan = null;
-                    _installedSplitIpv4Gateway = null;
-                    _installedSplitIpv6Gateway = null;
+                    _installedSplitGateways = null;
                 }
 
                 return SplitRouteAttachOutcome.Fail(new UnavailableError("Engine split route installation failed."));
@@ -546,8 +743,7 @@ public sealed partial class RootSupervisorCoordinator
             {
                 _installedSplitInterface = engineInterfaceName;
                 _installedSplitPlan = plan;
-                _installedSplitIpv4Gateway = primaryIpv4Gateway;
-                _installedSplitIpv6Gateway = primaryIpv6Gateway;
+                _installedSplitGateways = activeGateways;
             }
         }
 
@@ -564,8 +760,7 @@ public sealed partial class RootSupervisorCoordinator
                 tunnel = _tunnel;
                 _installedSplitInterface = null;
                 _installedSplitPlan = null;
-                _installedSplitIpv4Gateway = null;
-                _installedSplitIpv6Gateway = null;
+                _installedSplitGateways = null;
             }
 
             if (tunnel is null)
@@ -674,10 +869,10 @@ public sealed partial class RootSupervisorCoordinator
                 dns = _dns;
                 _tunnel = null;
                 _dns = null;
+                _guardInPlaceUnverified = false;
                 _installedSplitInterface = null;
                 _installedSplitPlan = null;
-                _installedSplitIpv4Gateway = null;
-                _installedSplitIpv6Gateway = null;
+                _installedSplitGateways = null;
             }
 
             bool tunnelClosed;
@@ -722,10 +917,10 @@ public sealed partial class RootSupervisorCoordinator
                 dns = _dns;
                 _tunnel = null;
                 _dns = null;
+                _guardInPlaceUnverified = false;
                 _installedSplitInterface = null;
                 _installedSplitPlan = null;
-                _installedSplitIpv4Gateway = null;
-                _installedSplitIpv6Gateway = null;
+                _installedSplitGateways = null;
             }
 
             bool tunnelClosed;
@@ -740,11 +935,19 @@ public sealed partial class RootSupervisorCoordinator
                 lock (_proxyLock)
                 {
                     _appliedSystemProxy = null;
-                    complete &= _runtime.RestoreSystemProxy().TryGetValue(out var report) && report.UnresolvedServices.Count == 0;
+                    var proxyRestored = _runtime.RestoreSystemProxy().TryGetValue(out var report) && report.UnresolvedServices.Count == 0;
+                    _systemProxyRestorePending = !proxyRestored;
+                    complete &= proxyRestored;
                 }
             }
             catch (Exception)
             {
+                lock (_proxyLock)
+                {
+                    _appliedSystemProxy = null;
+                    _systemProxyRestorePending = true;
+                }
+
                 complete = false;
             }
 
@@ -769,69 +972,123 @@ public sealed partial class RootSupervisorCoordinator
 
             if (plan.SystemProxy is { } proxy)
             {
-                if (Equals(_appliedSystemProxy, proxy))
+                if (!_systemProxyRestorePending && Equals(_appliedSystemProxy, proxy))
                 {
                     return UnitResult.Success();
                 }
 
+                // SECURITY INVARIANT: INV-GUARD-SELFHEAL
                 // Retire any prior SwitchBoard generation journal cleanly before writing a fresh generation so
-                // successive System Proxy revisions and rollbacks never fail on the single-journal invariant.
+                // successive System Proxy revisions, partial restorations, and rollbacks never skip reapplication.
+                _appliedSystemProxy = null;
                 var cleared = _runtime.RestoreSystemProxy();
                 if (cleared.IsFailure)
                 {
+                    _systemProxyRestorePending = true;
                     return cleared.Error;
                 }
 
                 if (cleared.Value.UnresolvedServices.Count != 0)
                 {
+                    _systemProxyRestorePending = true;
                     return new UnavailableError("Existing system proxy journal could not be retired.");
                 }
 
-                _appliedSystemProxy = null;
+                _systemProxyRestorePending = false;
                 var applied = _runtime.ApplySystemProxy(proxy.HttpPort, proxy.SocksPort, proxy.BypassHosts, generation);
                 if (applied.IsSuccess)
                 {
                     _appliedSystemProxy = proxy;
+                    _systemProxyRestorePending = false;
+                    return applied;
+                }
+
+                // Compensate immediately if ApplySystemProxy committed preferences/journal before readback failed.
+                _systemProxyRestorePending = true;
+                try
+                {
+                    var comp = _runtime.RestoreSystemProxy();
+                    if (comp.IsSuccess && comp.Value.UnresolvedServices.Count == 0)
+                    {
+                        _systemProxyRestorePending = false;
+                    }
+                }
+                catch (Exception)
+                {
                 }
 
                 return applied;
             }
 
+            _appliedSystemProxy = null;
             var restored = _runtime.RestoreSystemProxy();
             if (restored.IsFailure)
             {
+                _systemProxyRestorePending = true;
                 return restored.Error;
             }
 
             if (restored.Value.UnresolvedServices.Count != 0)
             {
+                _systemProxyRestorePending = true;
                 return new UnavailableError("System proxy restoration was incomplete.");
             }
 
-            _appliedSystemProxy = null;
+            _systemProxyRestorePending = false;
             return UnitResult.Success();
         }
     }
 
-    private UnitResult ApplyProxy(SystemProxyApplyRequest request, long epoch)
+    // SECURITY INVARIANT: INV-GUARD-SELFHEAL
+    // Reconcile against the durable SystemProxy journal and surface errors or unresolved services on explicit stops.
+    // Always invalidate _appliedSystemProxy once restoration is attempted so partial restores never cache stale health.
+    private UnitResult RestoreSystemProxyChecked()
     {
-        if (request.Generation < 0 || request.HttpPort is null && request.SocksPort is null ||
-            request.HttpPort is < 1 or > 65535 || request.SocksPort is < 1 or > 65535 ||
-            request.BypassHosts.Length > NetworkLimits.MaxBypassHosts ||
-            request.BypassHosts.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > NetworkLimits.MaxHostLength || s.Any(char.IsControl)))
-        {
-            return new InvalidValueError("Invalid proxy settings.");
-        }
-
         lock (_proxyLock)
         {
-            if (!Current(epoch) || _guard.Phase == GuardPhase.Unsealing)
-            {
-                return new ConflictError("Unseal invalidated proxy application.");
-            }
-
             _appliedSystemProxy = null;
-            return _runtime.ApplySystemProxy(request.HttpPort, request.SocksPort, request.BypassHosts, request.Generation);
+            try
+            {
+                var restored = _runtime.RestoreSystemProxy();
+                if (restored.IsFailure)
+                {
+                    _systemProxyRestorePending = true;
+                    return restored.Error;
+                }
+
+                if (restored.Value.UnresolvedServices.Count != 0)
+                {
+                    _systemProxyRestorePending = true;
+                    return new UnavailableError("System proxy restoration was incomplete.");
+                }
+
+                _systemProxyRestorePending = false;
+                return UnitResult.Success();
+            }
+            catch (Exception)
+            {
+                _systemProxyRestorePending = true;
+                return new UnavailableError("System proxy restoration failed.");
+            }
+        }
+    }
+
+    // SECURITY INVARIANT: INV-GUARD-SELFHEAL
+    // Best-effort cleanup on crash/startup paths; always invalidates _appliedSystemProxy and tracks pending recovery.
+    private void RestoreSystemProxyBestEffort()
+    {
+        lock (_proxyLock)
+        {
+            _appliedSystemProxy = null;
+            try
+            {
+                var restored = _runtime.RestoreSystemProxy();
+                _systemProxyRestorePending = !(restored.IsSuccess && restored.Value.UnresolvedServices.Count == 0);
+            }
+            catch (Exception)
+            {
+                _systemProxyRestorePending = true;
+            }
         }
     }
 
@@ -841,6 +1098,7 @@ public sealed partial class RootSupervisorCoordinator
         {
             _appliedSystemProxy = null;
             var result = _runtime.RestoreSystemProxy();
+            _systemProxyRestorePending = !(result.IsSuccess && result.Value.UnresolvedServices.Count == 0);
             return result.TryGetValue(out var report)
                 ? Reply(id, new(report.RestoredCount, report.PreservedAdminEdits, report.UnresolvedServices),
                     Json.SystemProxyRestoreResponse)

@@ -116,9 +116,18 @@ public sealed class MacSystemOfflineVerifyTests : IDisposable
             throw new InvalidOperationException("Must not run engine when geodata is absent."));
         Assert.Throws<IOException>(() => verifier.Verify(_enginePath, _layout.ActiveConfigPath));
 
+        // Corrupt geodata must fail structural verification before sandbox-exec runs.
         _system.PlaceFileAtomically(_layout.EngineGeodataDir + "/country.mmdb", "mmdb"u8, Modes.PrivateFile, RootUser, WheelGroup);
         _system.PlaceFileAtomically(_layout.EngineGeodataDir + "/geosite.dat", "site"u8, Modes.PrivateFile, RootUser, WheelGroup);
         _system.PlaceFileAtomically(_layout.EngineGeodataDir + "/asn.mmdb", "asn"u8, Modes.PrivateFile, RootUser, WheelGroup);
+        Assert.Throws<IOException>(() => verifier.Verify(_enginePath, _layout.ActiveConfigPath));
+
+        var validMmdb = BuildMinimalMmdb("country");
+        var validAsn = BuildMinimalMmdb("asn");
+        var validGeoSite = new byte[] { 0x0A, 0x04, 0x0A, 0x02, (byte)'C', (byte)'N' };
+        _system.PlaceFileAtomically(_layout.EngineGeodataDir + "/country.mmdb", validMmdb, Modes.PrivateFile, RootUser, WheelGroup);
+        _system.PlaceFileAtomically(_layout.EngineGeodataDir + "/geosite.dat", validGeoSite, Modes.PrivateFile, RootUser, WheelGroup);
+        _system.PlaceFileAtomically(_layout.EngineGeodataDir + "/asn.mmdb", validAsn, Modes.PrivateFile, RootUser, WheelGroup);
 
         string[]? stagedFiles = null;
         string? scratchPath = null;
@@ -126,13 +135,42 @@ public sealed class MacSystemOfflineVerifyTests : IDisposable
         {
             scratchPath = args[4];
             stagedFiles = Directory.GetFiles(scratchPath).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray()!;
-            Assert.Equal("asn"u8.ToArray(), File.ReadAllBytes(Path.Combine(scratchPath, "GeoLite2-ASN.mmdb")));
+            Assert.Equal(validAsn, File.ReadAllBytes(Path.Combine(scratchPath, "ASN.mmdb")));
         });
 
         presentVerifier.Verify(_enginePath, _layout.ActiveConfigPath);
         Assert.NotNull(stagedFiles);
-        Assert.Equal(["GeoLite2-ASN.mmdb", "active.yaml", "country.mmdb", "geosite.dat"], stagedFiles);
+        Assert.Equal(["ASN.mmdb", "Country.mmdb", "active.yaml", "geosite.dat"], stagedFiles);
         Assert.False(Directory.Exists(scratchPath));
+    }
+
+    private static byte[] BuildMinimalMmdb(string tag)
+    {
+        using var ms = new MemoryStream();
+        ms.Write([0x00, 0x00, 0x01, 0x00, 0x00, 0x01]);
+        ms.Write(new byte[16]);
+        ms.Write([0xAB, 0xCD, 0xEF, .. "MaxMind.com"u8]);
+        void WriteStr(string s)
+        {
+            var utf8 = Encoding.UTF8.GetBytes(s);
+            ms.WriteByte((byte)(0x40 | utf8.Length));
+            ms.Write(utf8);
+        }
+
+        ms.WriteByte(0xE6);
+        WriteStr("node_count");
+        ms.Write([0xC1, 0x01]);
+        WriteStr("record_size");
+        ms.Write([0xA1, 0x18]);
+        WriteStr("ip_version");
+        ms.Write([0xA1, 0x06]);
+        WriteStr("binary_format_major_version");
+        ms.Write([0xA1, 0x02]);
+        WriteStr("binary_format_minor_version");
+        ms.Write([0xA0]);
+        WriteStr("database_type");
+        WriteStr(tag);
+        return ms.ToArray();
     }
 
     [Fact]

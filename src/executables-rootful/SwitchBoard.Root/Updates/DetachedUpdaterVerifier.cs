@@ -15,8 +15,10 @@ internal sealed record ReleaseState(int SchemaVersion, ReleaseSlot Current, Rele
     DateTimeOffset InstalledAtUtc, long? LastManifestSequence = null);
 
 public sealed class DetachedUpdaterVerifier(RootLayout layout, RootFilesystem files, TimeProvider clock,
-    ReleaseTrustRing? testRing = null)
+    ReleaseTrustRing? testRing = null, string? requiredDownloadUrlPrefix = null)
 {
+    private readonly string _requiredDownloadUrlPrefix = requiredDownloadUrlPrefix ?? PinnedReleaseTrust.DefaultDownloadUrlPrefix;
+
     // SECURITY INVARIANT: INV-SIGNED-RELEASES
     // This is an offline eligibility decision only. It grants no approval to activate the release.
     public Result<VerifiedUpdateHandoff> Verify(ReadOnlySpan<byte> manifestBytes, ReadOnlySpan<byte> signatureBytes,
@@ -58,7 +60,15 @@ public sealed class DetachedUpdaterVerifier(RootLayout layout, RootFilesystem fi
             return verified.Error;
         }
 
-        if (manifest.ValidateChannelFreshness(clock.GetUtcNow(), lastObservedSequence).TryGetError(out var freshness))
+        // SECURITY INVARIANT: INV-SIGNED-RELEASES
+        // Detached update handoff requires mandatory channel freshness fields and pinned download origins.
+        if (manifest.ManifestSequence is null || manifest.ExpiresAtUtc is null ||
+            manifest.Artifacts.Any(static artifact => artifact.DownloadUrl is null))
+        {
+            return new SecurityViolationError("Detached update verification requires a sequence, expiry, and pinned artifact download URLs.");
+        }
+
+        if (manifest.ValidateChannelFreshness(clock.GetUtcNow(), lastObservedSequence, _requiredDownloadUrlPrefix).TryGetError(out var freshness))
         {
             return freshness;
         }

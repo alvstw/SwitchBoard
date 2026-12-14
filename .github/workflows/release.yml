@@ -51,6 +51,8 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     strategy:
       fail-fast: true
       matrix:
@@ -164,6 +166,8 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     env:
       COMPANION: alvstw/SwitchBoard-releases
       DOWNLOAD_BASE: https://github.com/alvstw/SwitchBoard-releases/releases/download
@@ -252,6 +256,15 @@ jobs:
           shasum -a 256 "switchboard-$VERSION-osx-arm64.zip" "switchboard-$VERSION-osx-x64.zip" \
             release-manifest.json release-manifest.sig > SHA256SUMS.txt
           shasum -a 256 -c SHA256SUMS.txt
+
+      - name: Attest build provenance for release archives and signed manifest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ env.OUT }}/switchboard-${{ env.VERSION }}-osx-arm64.zip
+            ${{ env.OUT }}/switchboard-${{ env.VERSION }}-osx-x64.zip
+            ${{ env.OUT }}/release-manifest.json
+            ${{ env.OUT }}/release-manifest.sig
 
       # SECURITY INVARIANT: of what the repository itself runs, one step receives the token that can write.
       # Keep it out of the release tool, the git remote and every build. Publish only the checked draft.

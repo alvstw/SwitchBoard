@@ -164,9 +164,11 @@ public sealed class InstallerOrchestrator
             var error = Translate(e);
             Advance(state.CurrentStep is { } failed ? new InstallStepFailed(failed, error.Message)
                 : new InstallVerificationFailed(error.Message));
-            try
+            Exception? rollbackError = null;
+            var cutoverRestored = !cutover;
+            if (!committed && cutover)
             {
-                if (!committed && cutover)
+                try
                 {
                     if (before is not null)
                     {
@@ -179,26 +181,54 @@ public sealed class InstallerOrchestrator
                         _system.DeleteFileNoFollow(_layout.ReleaseStatePath);
                         _system.DeleteFileNoFollow(_layout.EngineBinaryStatePath);
                     }
-                }
 
-                if (!committed && newTrust)
+                    cutoverRestored = true;
+                }
+                catch (Exception rollback) when (Expected(rollback))
                 {
-                    _tls.Remove();
+                    rollbackError ??= rollback;
                 }
-
-                if (!committed && staged)
-                {
-                    _system.DeleteDirectoryRecursive(_staging.DirectoryOf(target!));
-                }
-
-                Advance(new InstallRollbackDone());
             }
-            catch (Exception rollback) when (Expected(rollback))
+
+            // SECURITY INVARIANT: INV-TLS-NAME-CONSTRAINED
+            // System trust removal always runs independently of job/cutover rollback failures.
+            if (!committed && newTrust)
             {
-                Advance(new InstallRollbackFailed(Translate(rollback).Message));
+                try
+                {
+                    _tls.Remove(forceRemoveRecordedCa: true);
+                }
+                catch (Exception rollback) when (Expected(rollback))
+                {
+                    rollbackError ??= rollback;
+                }
+            }
+
+            // SECURITY INVARIANT: PRES-ROOT-PLACEMENT
+            // Delete staged release binaries only after confirming cutover rollback succeeded and `current` no longer references them.
+            if (!committed && staged && cutoverRestored)
+            {
+                try
+                {
+                    var stagedDir = _staging.DirectoryOf(target!);
+                    if (!string.Equals(_system.ReadLink(_layout.CurrentLinkPath), stagedDir, StringComparison.Ordinal))
+                    {
+                        _system.DeleteDirectoryRecursive(stagedDir);
+                    }
+                }
+                catch (Exception rollback) when (Expected(rollback))
+                {
+                    rollbackError ??= rollback;
+                }
+            }
+
+            if (rollbackError is not null)
+            {
+                Advance(new InstallRollbackFailed(Translate(rollbackError).Message));
                 throw new InstallerFailure(new UnavailableError(state.FailureReason!));
             }
 
+            Advance(new InstallRollbackDone());
             throw new InstallerFailure(error with { Message = state.FailureReason! });
         }
 
@@ -265,7 +295,7 @@ public sealed class InstallerOrchestrator
                     break;
                 case InstallStepKind.ReconcileScopedTlsAndSystemTrust:
                     var installing = operation == InstallOperation.Install;
-                    newTrust = installing && _store.ReadCaTrustRecord() is not { InstalledToSystemTrust: true };
+                    newTrust = InstallerTls.ShouldRollbackNewTrust(_system.IsSandbox, options.TrustSystemCa, _store.ReadCaTrustRecord());
                     _tls.Reconcile(options.TrustSystemCa, installing);
                     break;
                 case InstallStepKind.BackupAndReconcileServiceJobs:

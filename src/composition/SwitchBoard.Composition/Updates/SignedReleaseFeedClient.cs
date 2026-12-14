@@ -122,11 +122,11 @@ internal sealed class SignedReleaseFeedClient : IUpdateFeedPort, IDisposable
             return failure;
         }
 
-        // A raw prefix alone can survive "../" segments that a downloader would normalize away.
-        if (_requiredDownloadUrlPrefix is { } prefix && manifest.Artifacts.Any(artifact =>
-            artifact.DownloadUrl != $"{prefix}v{manifest.Version}/{artifact.ZipFileName}"))
+        // SECURITY INVARIANT: INV-SIGNED-RELEASES. An untrusted feed serving a higher-sequence manifest
+        // from an ineligible channel (e.g. Alpha on a Stable subscriber) must never poison _highestSequence.
+        if (!ReleaseChannelPolicy.Accepts(policy.Channel, manifest.Version))
         {
-            return new SecurityViolationError("The signed download URL differs from the pinned release path.");
+            return new SecurityViolationError("The signed channel manifest is not eligible for the configured update channel.");
         }
 
         _highestSequence = sequence;

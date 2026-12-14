@@ -96,7 +96,10 @@ public sealed class AuditHandlers(
         }
 
         var root = await ReadAnchorAsync(cancellationToken);
-        var matched = failure is null && root.IsSuccess && root.Value is { } tip &&
+        var anchorGap = state.LastDroppedSequence is { } dropped
+            && ((root.IsSuccess && (root.Value is null || root.Value.Value.Sequence < dropped))
+                || (root.IsFailure && state.LastAnchoredSequence is { } anchored && anchored < dropped));
+        var matched = failure is null && !anchorGap && root.IsSuccess && root.Value is { } tip &&
             tip.Sequence == sequence && tip.DigestHex == digest.Value;
         var chainValid = failure is null;
         if (!matched)
@@ -114,12 +117,14 @@ public sealed class AuditHandlers(
                 return new ConflictError("The audit trail changed during verification. Verify it again.");
             }
 
-            failure ??= root.IsFailure ? "Root audit anchor unavailable."
+            failure ??= anchorGap
+                ? $"AuditAnchorGap: Root audit anchor trails trimmed retention boundary ({state.LastDroppedSequence}); operator re-anchoring is required."
+                : root.IsFailure ? "Root audit anchor unavailable."
                 : root.Value is null ? "Root audit anchor missing." : "Root audit anchor mismatch.";
         }
 
         return new AuditVerificationResultDto(chainValid, matched, root.IsSuccess, verified,
-            state.TipSequence, state.TipDigest.Value, state.DroppedWithinFloorCount, failure);
+            state.TipSequence, state.TipDigest.Value, state.DroppedWithinFloorCount, failure, anchorGap);
     }
 
     public ValueTask<Result<IReadOnlyList<FsmTransitionRecord>>> QueryFsmTransitionsAsync(

@@ -11,6 +11,10 @@ public sealed partial class RootSupervisorCoordinator
 {
     private void RecoverRevision()
     {
+        // SECURITY INVARIANT: INV-GUARD-SELFHEAL
+        // Retire any pre-crash SystemProxy journal before any engine starts so macOS never points at an unowned port.
+        RestoreSystemProxyBestEffort();
+
         _outcome = _revisions.ReadOutcome();
         if (_outcome is not { } saved)
         {
@@ -37,20 +41,21 @@ public sealed partial class RootSupervisorCoordinator
         _revisions.RestorePointers(saved.ActiveRevision);
         if (saved.LastOutcome == "Pending")
         {
-            if (saved.InFlightRevision is { } candidate && candidate != saved.ActiveRevision &&
+            if (!saved.IsRollback && saved.InFlightRevision is { } candidate && candidate != saved.ActiveRevision &&
                 candidate != saved.PreviousGoodRevision)
             {
                 _revisions.Delete(candidate);
             }
 
-            Persist(_revision, "Interrupted", saved.InFlightRevision);
+            Persist(_revision, "Interrupted", saved.InFlightRevision, saved.IsRollback);
         }
     }
 
-    private void Persist(ConfigRevisionState state, string result, long? candidateRevision = null)
+    private void Persist(ConfigRevisionState state, string result, long? candidateRevision = null, bool isRollback = false)
     {
         var record = new RevisionOutcomeRecord(state.ActiveRevision, state.PreviousGoodRevision, state.OperationId,
-            result, _clock.GetUtcNow(), InFlightRevision: candidateRevision ?? state.InFlightRevision);
+            result, _clock.GetUtcNow(), InFlightRevision: candidateRevision ?? state.InFlightRevision,
+            IsRollback: isRollback);
         _revisions.SaveOutcome(record);
         _outcome = record;
     }
@@ -128,7 +133,7 @@ public sealed partial class RootSupervisorCoordinator
                     else
                     {
                         var apply = await RunEngineAsync(candidate.RequiresRestart, repair ? request.Revision : null,
-                            candidate.Plan, epoch, ct);
+                            candidate.Plan, epoch, ct, request.Revision, allowPendingTransition: true);
                         if (apply.IsFailure)
                         {
                             failure = apply.Error;
@@ -208,14 +213,7 @@ public sealed partial class RootSupervisorCoordinator
             if (afterSwap)
             {
                 await StopAsync(false, epoch);
-                lock (_proxyLock)
-                {
-                    if (_appliedSystemProxy is not null)
-                    {
-                        _appliedSystemProxy = null;
-                        _ = _runtime.RestoreSystemProxy();
-                    }
-                }
+                RestoreSystemProxyBestEffort();
 
                 _revisions.RestorePointers(0);
             }
@@ -299,7 +297,7 @@ public sealed partial class RootSupervisorCoordinator
             return new NotFoundError("Rollback revision unavailable.");
         }
 
-        Persist(transition.NextState, "Pending");
+        Persist(transition.NextState, "Pending", target, isRollback: true);
         _revision = transition.NextState;
         return await CompleteRollbackAsync(epoch, ct, target);
     }
@@ -315,7 +313,7 @@ public sealed partial class RootSupervisorCoordinator
                 var targetPlan = _revisions.ReadVerifiedRevision(target).Plan;
                 _revisions.SwapActive(target);
                 if (ReconcileGuardForPlan(targetPlan, epoch).IsSuccess
-                    && (await RunEngineAsync(true, target, targetPlan, epoch, ct)).IsSuccess
+                    && (await RunEngineAsync(true, target, targetPlan, epoch, ct, target, allowPendingTransition: true)).IsSuccess
                     && _child is { } child
                     && await HealthyAsync(child, ct)
                     && GuardReady(epoch))

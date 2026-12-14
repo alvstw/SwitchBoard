@@ -117,6 +117,29 @@ public sealed class DetachedUpdaterVerifierTests : IDisposable
         Assert.IsType<SecurityViolationError>(verifier.Verify(third, Sign(third), Rid).Error);
     }
 
+    [Fact]
+    public void MissingFreshnessOrUnpinnedDownloadOriginIsRefused()
+    {
+        var noSequence = JsonSerializer.SerializeToUtf8Bytes(
+            new ReleaseManifestDocument(1, "1.2.0", ReleaseChannel.Stable, "1.0.0", Instant.AddHours(-1),
+                [Artifact("1.2.0", Rid)], ManifestSequence: null, ExpiresAtUtc: Instant.AddHours(1)),
+            ReleaseJsonContext.Default.ReleaseManifestDocument);
+        Assert.IsType<SecurityViolationError>(Verifier(_ring).Verify(noSequence, Sign(noSequence), Rid).Error);
+
+        var noExpiry = JsonSerializer.SerializeToUtf8Bytes(
+            new ReleaseManifestDocument(1, "1.2.0", ReleaseChannel.Stable, "1.0.0", Instant.AddHours(-1),
+                [Artifact("1.2.0", Rid)], ManifestSequence: 11, ExpiresAtUtc: null),
+            ReleaseJsonContext.Default.ReleaseManifestDocument);
+        Assert.IsType<SecurityViolationError>(Verifier(_ring).Verify(noExpiry, Sign(noExpiry), Rid).Error);
+
+        var foreignOrigin = JsonSerializer.SerializeToUtf8Bytes(
+            new ReleaseManifestDocument(1, "1.2.0", ReleaseChannel.Stable, "1.0.0", Instant.AddHours(-1),
+                [Artifact("1.2.0", Rid, "https://github.com/other/SwitchBoard-releases/releases/download/v1.2.0/switchboard-1.2.0-osx-arm64.zip")],
+                ManifestSequence: 11, ExpiresAtUtc: Instant.AddHours(1)),
+            ReleaseJsonContext.Default.ReleaseManifestDocument);
+        Assert.IsType<SecurityViolationError>(Verifier(_ring).Verify(foreignOrigin, Sign(foreignOrigin), Rid).Error);
+    }
+
     private DetachedUpdaterVerifier Verifier(ReleaseTrustRing? ring) => new(_layout, _files, new UpdateClock(), ring);
 
     private void Install(string version, long sequence)
@@ -129,9 +152,10 @@ public sealed class DetachedUpdaterVerifierTests : IDisposable
             RootJsonContext.Default.ReleaseState);
     }
 
-    private static ReleaseArtifactRecord Artifact(string version, string rid) =>
+    private static ReleaseArtifactRecord Artifact(string version, string rid, string? downloadUrl = null) =>
         new(rid, $"switchboard-{version}-{rid}.zip", 8192, new('a', 64), new('b', 64), new('c', 64),
-            new('d', 64), new('e', 64), "1.19.0", new('f', 64), new('1', 64), 4096);
+            new('d', 64), new('e', 64), "1.19.0", new('f', 64), new('1', 64), 4096,
+            DownloadUrl: downloadUrl ?? $"{PinnedReleaseTrust.DefaultDownloadUrlPrefix}v{version}/switchboard-{version}-{rid}.zip");
 
     private static byte[] Manifest(string version = "1.2.0", long sequence = 11, DateTimeOffset? expires = null,
         ReleaseChannel channel = ReleaseChannel.Stable)

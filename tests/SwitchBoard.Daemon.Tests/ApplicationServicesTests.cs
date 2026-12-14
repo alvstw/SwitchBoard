@@ -273,12 +273,12 @@ public sealed class ApplicationServicesTests
         foreach (var level in new[] { Observe, Operate })
         {
             var redacted = (await bus.SendAsync(new GetRoutingMapQuery(level))).Value;
-            var alias = Assert.Single(redacted.Groups);
-            Assert.Equal("group-01", alias.Label);
-            Assert.Equal(group.SelectedRef, alias.SelectedRef);
+            var groupEntry = Assert.Single(redacted.Groups);
+            Assert.Equal("Work", groupEntry.Label);
+            Assert.Equal(group.SelectedRef, groupEntry.SelectedRef);
             Assert.All(redacted.Destinations, exit =>
             {
-                Assert.Equal(exit.Id, exit.Label);
+                Assert.False(string.IsNullOrWhiteSpace(exit.Label));
                 Assert.Null(exit.Protocol);
                 Assert.Null(exit.ServerHost);
                 Assert.Null(exit.Port);

@@ -19,7 +19,8 @@ public sealed class NetworkMonitorHost(
     IRouteSurveyGateway routes,
     IPrimaryInterfaceObserver interfaces,
     IDirectPathProbe direct,
-    TimeProvider clock)
+    TimeProvider clock,
+    ISystemAuditRecorder? audit = null)
 {
     public static readonly TimeSpan RouteInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(5);
@@ -415,6 +416,7 @@ public sealed class NetworkMonitorHost(
         }
 
         _recovery = next;
+        Error? auditAppendFailure = null;
         foreach (var effect in step.Effects)
         {
             switch (effect)
@@ -424,9 +426,36 @@ public sealed class NetworkMonitorHost(
                 case RecordProposedActionEffect proposal:
                     Publish("network.recovery.proposed", $"Level {proposal.EscalationLevel} for {proposal.Fault}.");
                     break;
+                case RecordRecoveryAuditEffect recoveryAudit when audit is not null:
+                    var audited = await audit.RecordSystemEventAsync(ControlActionKind.RecoveryActionRecorded,
+                        $"recovery:{recoveryAudit.Action}",
+                        succeeded: recoveryAudit.Action is not ("RecoveryActionFailed" or "RecoveryCircuitOpened"),
+                        recoveryAudit.Detail, CancellationToken.None);
+                    if (audited.IsFailure)
+                    {
+                        auditAppendFailure ??= audited.Error;
+                        events.Publish(new("network.audit.degraded", AccessPermission.Administer,
+                            clock.GetUtcNow(), "Recovery audit append failed."));
+                    }
+                    else if (!audited.Value)
+                    {
+                        events.Publish(new("network.audit.degraded", AccessPermission.Administer,
+                            clock.GetUtcNow(), "Recovery audit anchor lagged."));
+                    }
+                    break;
             }
         }
-        if (dispatch is null) return recorded;
+        if (dispatch is null) return recorded.IsFailure ? recorded : auditAppendFailure is not null ? auditAppendFailure : UnitResult.Success();
+
+        // SECURITY INVARIANT: PRES-AUDIT-CHAIN
+        // Fail closed: never dispatch an autonomous privileged recovery action if its audit trail append failed.
+        if (auditAppendFailure is not null)
+        {
+            var withheld = await RecoveryAsync(
+                new RecoveryActionFailed("Audit trail append failed; autonomous recovery withheld.", dispatch.OperationId),
+                CancellationToken.None);
+            return withheld.IsFailure ? withheld : auditAppendFailure;
+        }
 
         // Once reserved, always deliver a completion event, including on cancellation.
         UnitResult action;

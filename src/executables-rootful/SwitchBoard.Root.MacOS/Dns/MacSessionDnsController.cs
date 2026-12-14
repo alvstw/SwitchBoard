@@ -58,13 +58,50 @@ public static class MacSessionDnsController
 
     private sealed class Session(CoreFoundationScope scope, nint store, nint keyRef, string key) : ISessionDnsHandle
     {
-        private int _closed;
+        private readonly Lock _gate = new();
+        private bool _closed;
         public string Key => key;
+
+        // SECURITY INVARIANT: INV-GUARD-SELFHEAL
+        // Updates the existing session-scoped DNS key atomically in place under _gate so concurrent Dispose
+        // cannot release borrowed CoreFoundation handles mid-call.
+        public void UpdateTarget(string dnsTargetIpv4)
+        {
+            if (!IsValidDnsTarget(dnsTargetIpv4))
+            {
+                throw new ArgumentException("Expected 127.0.0.1 or a unicast IPv4 literal.", nameof(dnsTargetIpv4));
+            }
+
+            lock (_gate)
+            {
+                if (_closed)
+                {
+                    throw new ObjectDisposedException(nameof(MacSessionDnsController));
+                }
+
+                using var updateScope = new CoreFoundationScope();
+                var settings = updateScope.Dictionary();
+                updateScope.Set(settings, "ServerAddresses", updateScope.Array([updateScope.Text(dnsTargetIpv4)]));
+                updateScope.Set(settings, "SupplementalMatchDomains", updateScope.Array([updateScope.Text("")]));
+                updateScope.Set(settings, "SupplementalMatchOrders", updateScope.Array([updateScope.Number(1)]));
+                if (SCDynamicStoreSetValue(store, keyRef, settings) == 0 ||
+                    CFEqual(updateScope.Own(SCDynamicStoreCopyValue(store, keyRef)), settings) == 0)
+                {
+                    throw new IOException("Could not update session DNS in place.");
+                }
+            }
+        }
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _closed, 1) == 0)
+            lock (_gate)
             {
+                if (_closed)
+                {
+                    return;
+                }
+
+                _closed = true;
                 try
                 {
                     if (SCDynamicStoreRemoveValue(store, keyRef) == 0 && SCError() != 1004) // kSCStatusNoKey

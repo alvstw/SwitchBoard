@@ -114,8 +114,8 @@ public sealed class Phase3TamperingAndUpdatesTests
 
         var original = (await host.ScanNowAsync()).Value;
         // SHA-256 of eight big-endian set/count pairs, with the two length-prefixed names
-        // and raw SHA-256 fingerprints in set 5. The seven unavailable sets have count -1.
-        Assert.Equal("85b7c808593f655e8ae7fceb38e67ef82d3789c779da5ae7de1560d6b1e08dda", original.ObservedInventoryDigest);
+        // and domain-separated (0x00 || regular bytes) SHA-256 fingerprints in set 5.
+        Assert.Equal("7f32797fe81cd1895179d7cd1b42308187322bd6a66f06b8286b29238fbc3da3", original.ObservedInventoryDigest);
         Assert.Equal("Matched", original.AnchorStatus);
         Assert.Equal(SetState.AsApproved, original.Sets.Single(s => s.Set == source.Set).State);
         File.WriteAllText(domain, "nameserver 192.0.2.2\n");
@@ -125,8 +125,8 @@ public sealed class Phase3TamperingAndUpdatesTests
         var change = Assert.Single(changed.Sets.Single(s => s.Set == source.Set).Changes);
         Assert.Equal(MemberChangeKind.Changed, change.Kind);
         Assert.Equal("resolver/example.test", change.Identity);
-        Assert.Equal(Fingerprint.Of("nameserver 192.0.2.1\n"u8).Value, change.ApprovedFingerprint);
-        Assert.Equal(Fingerprint.Of("nameserver 192.0.2.2\n"u8).Value, change.CurrentFingerprint);
+        Assert.Equal(Fingerprint.Of([0x00, .. "nameserver 192.0.2.1\n"u8]).Value, change.ApprovedFingerprint);
+        Assert.Equal(Fingerprint.Of([0x00, .. "nameserver 192.0.2.2\n"u8]).Value, change.CurrentFingerprint);
 
         var link = File.CreateSymbolicLink(files.PathFor("linked-hosts"), hosts);
         AssertUnread(await ReadAsync(new NameResolutionSource(Version, link.FullName, resolver)));
@@ -148,9 +148,10 @@ public sealed class Phase3TamperingAndUpdatesTests
         File.CreateSymbolicLink(files.PathFor("agents/link.plist"), first);
         var source = new LaunchItemsSource(Version, daemons, agents, user);
         var reading = await ReadAsync(source);
-        Assert.Equal(["system-agent/job.plist", "system-daemon/job.plist", "user-agent/job.plist"],
+        Assert.Equal(["system-agent/job.plist", "system-agent/link.plist", "system-daemon/job.plist", "user-agent/job.plist"],
             reading.Members.Select(m => m.Identity.Value));
-        Assert.Equal(Fingerprint.Of("fixture"u8), reading.Members[1].Fingerprint);
+        Assert.Equal(Fingerprint.Of([0x01, .. System.Text.Encoding.UTF8.GetBytes(first)]), reading.Members[1].Fingerprint);
+        Assert.Equal(Fingerprint.Of([0x00, .. "fixture"u8]), reading.Members[2].Fingerprint);
 
         var link = Directory.CreateSymbolicLink(files.PathFor("linked"), agents);
         AssertUnread(await ReadAsync(new LaunchItemsSource(Version, daemons, link.FullName)));

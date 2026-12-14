@@ -500,6 +500,39 @@ public sealed class MihomoControlTests : IDisposable
         Assert.False(clock.Started);
     }
 
+    [Fact]
+    public async Task OfflineValidatorRejectsClassicalRuleProviderWithMissingOrCorruptGeodataBeforeExecutable()
+    {
+        var ruleProvidersDir = Path.Combine(Providers, "rule");
+        Directory.CreateDirectory(ruleProvidersDir);
+        var providerPath = Path.Combine(ruleProvidersDir, "geo-classic.yaml");
+        await File.WriteAllTextAsync(providerPath, "payload:\n  - \"GEOSITE,cn\"\n");
+
+        var yaml = StrategyTwo
+            .Replace("rules:\n", $"rule-providers:\n  geo:\n    type: file\n    behavior: classical\n    format: yaml\n    path: \"{providerPath}\"\nrules:\n", StringComparison.Ordinal)
+            .Replace("- MATCH,DIRECT", "- \"RULE-SET,geo,DIRECT\"\n  - MATCH,DIRECT", StringComparison.Ordinal);
+
+        Assert.True(MihomoConfigVerifier.VerifyYaml(yaml, Providers).IsSuccess);
+        var geodataDir = FilePath("geodata-h04");
+        Directory.CreateDirectory(geodataDir);
+        var configPath = FilePath("geo-provider.yaml");
+        await File.WriteAllTextAsync(configPath, yaml);
+
+        var clock = new ValidationClock();
+        var validator = new MihomoOfflineValidator(clock);
+
+        // Missing geosite.dat must refuse before checking or launching the engine.
+        var missing = await validator.ValidateAsync(MissingEngine, configPath, Providers, geodataDir);
+        Assert.IsType<BusinessRuleError>(missing.Error);
+        Assert.False(clock.Started);
+
+        // Corrupt geosite.dat must also refuse before launching the engine.
+        await File.WriteAllBytesAsync(Path.Combine(geodataDir, "geosite.dat"), "corrupt-not-protobuf"u8.ToArray());
+        var corrupt = await validator.ValidateAsync(MissingEngine, configPath, Providers, geodataDir);
+        Assert.IsType<SecurityViolationError>(corrupt.Error);
+        Assert.False(clock.Started);
+    }
+
     private const string HomebrewEngine = "/opt/homebrew/bin/mihomo";
 
     private sealed class HomebrewFactAttribute : FactAttribute
@@ -713,6 +746,301 @@ public sealed class MihomoControlTests : IDisposable
                 Directory.Delete(runtimeDir, recursive: true);
             }
         }
+    }
+
+    [Theory]
+    [InlineData("http://www.gstatic.com/generate_204")]
+    [InlineData("https://10.0.0.1/probe")]
+    [InlineData("https://192.168.1.1/probe")]
+    [InlineData("https://100.64.0.1/probe")]
+    [InlineData("https://[fd00::1]/probe")]
+    [InlineData("https://router.local/probe")]
+    [InlineData("https://service.internal/probe")]
+    [InlineData("https://user@example.com/probe")]
+    public async Task DelayTestRejectsNonHttpsPrivateLocalAndUserInfoUrlsAtRootControllerBoundary(string badUrl)
+    {
+        var socketPath = FilePath("unused.sock");
+        using var client = new MihomoSocketControllerClient(socketPath, FilePath("active.yaml"));
+        var result = await client.TestSingleExitDelayAsync("Tokyo-01", badUrl, TimeSpan.FromSeconds(1));
+        Assert.IsType<InvalidValueError>(result.Error);
+    }
+
+    [HomebrewFact]
+    public async Task OfflineValidatorAndLiveMihomoAcceptRealMinimalMmdbAndProtobufGeodataFixtures()
+    {
+        var engine = await CopyHomebrewEngineAsync();
+        var geodataDir = FilePath("geodata-live");
+        var providersDir = FilePath("providers-live");
+        Directory.CreateDirectory(geodataDir);
+        Directory.CreateDirectory(providersDir);
+
+        static byte[] BuildMmdb(string dbType)
+        {
+            using var ms = new MemoryStream();
+            ms.Write([0x00, 0x00, 0x01, 0x00, 0x00, 0x01]);
+            ms.Write(new byte[16]);
+            ms.Write([0xAB, 0xCD, 0xEF, .. "MaxMind.com"u8]);
+            void WriteStr(string s)
+            {
+                var utf8 = Encoding.UTF8.GetBytes(s);
+                ms.WriteByte((byte)(0x40 | utf8.Length));
+                ms.Write(utf8);
+            }
+
+            ms.WriteByte(0xE6);
+            WriteStr("node_count");
+            ms.Write([0xC1, 0x01]);
+            WriteStr("record_size");
+            ms.Write([0xA1, 0x18]);
+            WriteStr("ip_version");
+            ms.Write([0xA1, 0x06]);
+            WriteStr("binary_format_major_version");
+            ms.Write([0xA1, 0x02]);
+            WriteStr("binary_format_minor_version");
+            ms.Write([0xA0]);
+            WriteStr("database_type");
+            WriteStr(dbType);
+            return ms.ToArray();
+        }
+
+        var countryMmdb = BuildMmdb("GeoLite2-Country");
+        var asnMmdb = BuildMmdb("GeoLite2-ASN");
+        byte[] geoIpDat =
+        [
+            0x0A, 0x10,
+            0x0A, 0x02, (byte)'C', (byte)'N',
+            0x12, 0x08, 0x0A, 0x04, 198, 51, 100, 0, 0x10, 24,
+            0x18, 0x00,
+        ];
+        byte[] geoSiteDat =
+        [
+            0x0A, 0x14,
+            0x0A, 0x02, (byte)'C', (byte)'N',
+            0x12, 0x0E, 0x08, 0x02, 0x12, 0x0A, .. "example.cn"u8,
+        ];
+
+        Assert.True(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.CountryMmdb, countryMmdb).IsSuccess);
+        Assert.True(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.AsnMmdb, asnMmdb).IsSuccess);
+        Assert.True(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoIp, geoIpDat).IsSuccess);
+        Assert.True(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoSite, geoSiteDat).IsSuccess);
+
+        await File.WriteAllBytesAsync(Path.Combine(geodataDir, "country.mmdb"), countryMmdb);
+        await File.WriteAllBytesAsync(Path.Combine(geodataDir, "asn.mmdb"), asnMmdb);
+        await File.WriteAllBytesAsync(Path.Combine(geodataDir, "geoip.dat"), geoIpDat);
+        await File.WriteAllBytesAsync(Path.Combine(geodataDir, "geosite.dat"), geoSiteDat);
+
+        var validator = new MihomoOfflineValidator(TimeProvider.System);
+        foreach (var geodataMode in new[] { false, true })
+        {
+            var cfgPath = FilePath($"geo-{(geodataMode ? "dat" : "mmdb")}.yaml");
+            var yaml = $"""
+                mixed-port: 7890
+                allow-lan: false
+                bind-address: "127.0.0.1"
+                mode: rule
+                ipv6: false
+                log-level: warning
+                unified-delay: true
+                tcp-concurrent: true
+                keep-alive-interval: 30
+                geodata-mode: {(geodataMode ? "true" : "false")}
+                geo-auto-update: false
+                rules:
+                  - "GEOIP,CN,DIRECT"
+                  - "GEOSITE,cn,DIRECT"
+                  - "IP-ASN,13335,DIRECT"
+                  - "MATCH,DIRECT"
+                """;
+            await File.WriteAllTextAsync(cfgPath, yaml);
+            var validated = await validator.ValidateAsync(engine, cfgPath, providersDir, geodataDir);
+            Assert.True(validated.IsSuccess, validated.IsFailure ? validated.Error.Message : null);
+        }
+
+        // Also prove MacRootRuntimeServices.ValidateStagedGeodataOfflineAsync accepts all 4 valid fixtures and rejects
+        // upstream-incompatible ones (US-only dat, bad GeoSite regex) live against pinned Homebrew mihomo inside sandbox-exec.
+        var sandboxPrefix = FilePath("root-geoval");
+        var rootLayout = new SwitchBoard.Root.Layout.RootLayout(sandboxPrefix);
+        var rootFiles = new SwitchBoard.Root.MacOS.Native.RootFilesystem(sandboxPrefix);
+        rootFiles.EnsureDirectory(rootLayout.EngineProvidersDir);
+        using var runtime = new SwitchBoard.Root.Runtime.MacRootRuntimeServices(rootLayout, rootFiles, TimeProvider.System, engine);
+        Assert.True((await runtime.ValidateStagedGeodataOfflineAsync(GeodataKind.CountryMmdb, countryMmdb, CancellationToken.None)).IsSuccess);
+        Assert.True((await runtime.ValidateStagedGeodataOfflineAsync(GeodataKind.AsnMmdb, asnMmdb, CancellationToken.None)).IsSuccess);
+        Assert.True((await runtime.ValidateStagedGeodataOfflineAsync(GeodataKind.GeoIp, geoIpDat, CancellationToken.None)).IsSuccess);
+        Assert.True((await runtime.ValidateStagedGeodataOfflineAsync(GeodataKind.GeoSite, geoSiteDat, CancellationToken.None)).IsSuccess);
+
+        byte[] usOnly = [0x0A, 0x04, 0x0A, 0x02, (byte)'U', (byte)'S'];
+        byte[] badRegex = [0x0A, 0x0B, 0x0A, 0x02, (byte)'C', (byte)'N', 0x12, 0x05, 0x08, 0x01, 0x12, 0x01, (byte)'['];
+        Assert.IsType<SecurityViolationError>((await runtime.ValidateStagedGeodataOfflineAsync(GeodataKind.GeoIp, usOnly, CancellationToken.None)).Error);
+        Assert.IsType<SecurityViolationError>((await runtime.ValidateStagedGeodataOfflineAsync(GeodataKind.GeoSite, badRegex, CancellationToken.None)).Error);
+
+        // Prove Layer-1 (.NET Regex) vs Layer-2 (Go RE2 inside sandbox-exec mihomo -t) divergence AND engine-bound receipt enforcement:
+        // "a{1001}" is accepted by .NET Regex (Layer-1), yet rejected by mihomo's Go RE2 parser ("invalid repeat count: {1001}").
+        byte[] goRe2IncompatibleGeoSite =
+        [
+            0x0A, 0x11,
+            0x0A, 0x02, (byte)'C', (byte)'N',
+            0x12, 0x0B, 0x08, 0x01, 0x12, 0x07, .. "a{1001}"u8,
+        ];
+        Assert.True(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoSite, goRe2IncompatibleGeoSite).IsSuccess);
+        Assert.IsType<SecurityViolationError>(
+            (await runtime.ValidateStagedGeodataOfflineAsync(GeodataKind.GeoSite, goRe2IncompatibleGeoSite, CancellationToken.None)).Error);
+
+        var promoter = new SwitchBoard.Root.Storage.StagedAssetPromoter(rootLayout, rootFiles);
+        string Stage(byte[] content)
+        {
+            var stagedPath = Path.Combine(sandboxPrefix, "staged-" + Guid.NewGuid().ToString("N")[..8]);
+            Directory.CreateDirectory(sandboxPrefix);
+            File.WriteAllBytes(stagedPath, content);
+            File.SetUnixFileMode(stagedPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            return stagedPath;
+        }
+
+        static string Sha256Hex(byte[] content) => Convert.ToHexStringLower(SHA256.HashData(content));
+
+        // 1. Installing valid geosite.dat records the engine-bound .verified.json receipt and mirrors into engine/home/.
+        var installedGeoSite = await promoter.InstallGeodataAsync(
+            GeodataKind.GeoSite,
+            Stage(geoSiteDat),
+            Sha256Hex(geoSiteDat),
+            (bytes, token) => runtime.ValidateStagedGeodataOfflineAsync(GeodataKind.GeoSite, bytes, token),
+            CancellationToken.None);
+        Assert.True(installedGeoSite.IsSuccess, installedGeoSite.IsFailure ? installedGeoSite.Error.Message : null);
+        var geoSiteAsset = MihomoGeodataCatalog.Find(GeodataKind.GeoSite)!.Value;
+        Assert.True(SwitchBoard.Root.Storage.StagedAssetPromoter.HasValidVerificationReceipt(
+            rootLayout, rootFiles, geoSiteAsset, Sha256Hex(geoSiteDat), engine.Sha256Hex));
+        Assert.True(rootFiles.VerifyRegularFile(rootLayout.EngineHomeDir + "/geosite.dat"));
+
+        // 2. Overwriting engine/geodata/geosite.dat with a Layer-1-valid but Go-RE2-incompatible file breaks the receipt;
+        //    subsequent provider promotion MUST re-run sandbox-exec mihomo -t, fail closed, and purge engine/home/ + receipt.
+        rootFiles.PlaceFileAtomically(rootLayout.EngineGeodataDir + "/geosite.dat", goRe2IncompatibleGeoSite);
+        var geoSiteRule = "payload:\n  - \"GEOSITE,cn\"\n"u8.ToArray();
+        var providerBlocked = await promoter.InstallProviderAsync(
+            "rule",
+            "geo-re2.yaml",
+            Stage(geoSiteRule),
+            Sha256Hex(geoSiteRule),
+            authoritativeActiveRevision: 0,
+            offlineVerifyGeodata: (kind, bytes, token) => runtime.ValidateStagedGeodataOfflineAsync(kind, bytes, token),
+            resolveCurrentEngineDigest: runtime.ResolveVerifiedEngineDigestForGeodata,
+            ct: CancellationToken.None);
+        Assert.IsType<BusinessRuleError>(providerBlocked.Error);
+        Assert.False(rootFiles.Exists(rootLayout.EngineHomeDir + "/geosite.dat"));
+        Assert.False(rootFiles.Exists(SwitchBoard.Root.Storage.StagedAssetPromoter.VerificationReceiptPath(rootLayout, geoSiteAsset)));
+
+        // 3. Re-planting a stale engine/home/geosite.dat while engine/geodata/geosite.dat holds goRe2IncompatibleGeoSite
+        //    MUST fail both VerifyActiveConfigAssets() and StartEngineProcess() closed and purge engine/home/geosite.dat.
+        var revisions = new SwitchBoard.Root.Storage.RevisionStore(rootLayout, rootFiles);
+        var clock = TimeProvider.System;
+        var geoSiteCfg = NetworkConfiguration.Create(
+            TrafficSettings.Create(TrafficMode.SystemProxy, GuardMode.Off, GuardFaultPolicy.HoldUntilUnseal, TimeSpan.FromSeconds(30), false).Value,
+            BasicEngineSettings.CreateDefault(),
+            EngineProfileSettings.CreateDefault(),
+            TunnelSettings.Create(false, TunnelStack.System, false, false, true, false, 9000, GuardRoutePolicy.DefaultDnsHijackEndpoints, [], [], true).Value,
+            DnsSettings.CreateDefault(),
+            SnifferSettings.CreateDefault(),
+            [], [], [], [],
+            [LeafRoutingRule.Create(RuleKind.GeoSite, "cn", ProxyName.Direct).Value, LeafRoutingRule.CreateMatch(ProxyName.Direct).Value],
+            clock).Value;
+        var geoSiteSnap = SwitchBoard.Network.Internal.Configuration.CanonicalConfigJsonCodec.Serialize(geoSiteCfg);
+        var geoSiteCompiled = new MihomoConfigCompiler().Compile(geoSiteCfg, new Dictionary<SecretReference, string>()).Value;
+        var geoSiteCand = revisions.CompileCandidate(geoSiteSnap, null, geoSiteCompiled.PayloadSha256Hex, previous: null).Value;
+        Assert.True(revisions.WriteStaged(1, geoSiteCand).IsSuccess);
+        revisions.SwapActive(1);
+        revisions.SaveOutcome(new SwitchBoard.Root.Storage.RevisionOutcomeRecord(1, 0, 1, "Committed", clock.GetUtcNow()));
+
+        rootFiles.PlaceFileAtomically(rootLayout.EngineHomeDir + "/geosite.dat", geoSiteDat);
+        Assert.IsType<BusinessRuleError>(runtime.VerifyActiveConfigAssets().Error);
+        Assert.False(rootFiles.Exists(rootLayout.EngineHomeDir + "/geosite.dat"));
+
+        rootFiles.PlaceFileAtomically(rootLayout.EngineHomeDir + "/geosite.dat", geoSiteDat);
+        Assert.IsType<BusinessRuleError>(runtime.StartEngineProcess(engine, generation: 1).Error);
+        Assert.False(rootFiles.Exists(rootLayout.EngineHomeDir + "/geosite.dat"));
+
+        // 4. Engine-upgrade invalidation: valid geosite.dat with a receipt bound to an older engine digest triggers
+        //    fresh sandbox-exec verification against the current pinned engine and refreshes the receipt.
+        rootFiles.PlaceFileAtomically(rootLayout.EngineGeodataDir + "/geosite.dat", geoSiteDat);
+        SwitchBoard.Root.Storage.StagedAssetPromoter.WriteVerificationReceipt(
+            rootLayout, rootFiles, geoSiteAsset, Sha256Hex(geoSiteDat), new string('f', 64));
+        var refreshed = runtime.VerifyActiveConfigAssets(expectedRevision: 1, allowPendingTransition: false);
+        Assert.True(refreshed.IsSuccess, refreshed.IsFailure ? refreshed.Error.Message : null);
+        Assert.True(SwitchBoard.Root.Storage.StagedAssetPromoter.HasValidVerificationReceipt(
+            rootLayout, rootFiles, geoSiteAsset, Sha256Hex(geoSiteDat), engine.Sha256Hex));
+
+        // 5. Pending revision ambiguity on StartEngineProcess: applying candidate rev 2 while active.yaml is
+        //    displaced back to committed rev 1 MUST fail closed; unapproved Pending records MUST also fail closed.
+        revisions.SaveOutcome(new SwitchBoard.Root.Storage.RevisionOutcomeRecord(
+            1, 0, 2, "Pending", clock.GetUtcNow(), InFlightRevision: 2, IsRollback: false));
+        Assert.IsType<SecurityViolationError>(
+            runtime.StartEngineProcess(engine, generation: 1, expectedRevision: 2, allowPendingTransition: true).Error);
+        Assert.IsType<SecurityViolationError>(
+            runtime.StartEngineProcess(engine, generation: 1, expectedRevision: 1, allowPendingTransition: false).Error);
+        Assert.IsType<SecurityViolationError>(runtime.StartEngineProcess(engine, generation: 1).Error);
+        revisions.SaveOutcome(new SwitchBoard.Root.Storage.RevisionOutcomeRecord(1, 0, 1, "Committed", clock.GetUtcNow()));
+
+        // 6. Complete geodata cleanup on every provider-promotion failure path + case-insensitive APFS preservation:
+        var receiptPath = SwitchBoard.Root.Storage.StagedAssetPromoter.VerificationReceiptPath(rootLayout, geoSiteAsset);
+
+        // 6a. Missing installed source while stale home copy + receipt exist -> purges both.
+        rootFiles.DeleteFileNoFollow(rootLayout.EngineGeodataDir + "/geosite.dat");
+        Assert.True(rootFiles.Exists(rootLayout.EngineHomeDir + "/geosite.dat"));
+        Assert.True(rootFiles.Exists(receiptPath));
+        Assert.IsType<BusinessRuleError>((await promoter.InstallProviderAsync(
+            "rule", "geo-missing-src.yaml", Stage(geoSiteRule), Sha256Hex(geoSiteRule),
+            authoritativeActiveRevision: 1,
+            offlineVerifyGeodata: (kind, bytes, token) => runtime.ValidateStagedGeodataOfflineAsync(kind, bytes, token),
+            resolveCurrentEngineDigest: runtime.ResolveVerifiedEngineDigestForGeodata,
+            ct: CancellationToken.None)).Error);
+        Assert.False(rootFiles.Exists(rootLayout.EngineHomeDir + "/geosite.dat"));
+        Assert.False(rootFiles.Exists(receiptPath));
+
+        // 6b. Engine-digest resolution failure -> purges home copy + receipt.
+        Assert.True((await promoter.InstallGeodataAsync(
+            GeodataKind.GeoSite, Stage(geoSiteDat), Sha256Hex(geoSiteDat),
+            (bytes, token) => runtime.ValidateStagedGeodataOfflineAsync(GeodataKind.GeoSite, bytes, token),
+            CancellationToken.None)).IsSuccess);
+        Assert.IsType<BusinessRuleError>((await promoter.InstallProviderAsync(
+            "rule", "geo-engine-err.yaml", Stage(geoSiteRule), Sha256Hex(geoSiteRule),
+            authoritativeActiveRevision: 1,
+            offlineVerifyGeodata: (kind, bytes, token) => runtime.ValidateStagedGeodataOfflineAsync(kind, bytes, token),
+            resolveCurrentEngineDigest: () => new SecurityViolationError("Synthetic engine digest failure."),
+            ct: CancellationToken.None)).Error);
+        Assert.False(rootFiles.Exists(rootLayout.EngineHomeDir + "/geosite.dat"));
+        Assert.False(rootFiles.Exists(receiptPath));
+
+        // 6c. Storage failure reading source (symlink in engine/geodata/) -> purges home copy + receipt.
+        Assert.True((await promoter.InstallGeodataAsync(
+            GeodataKind.GeoSite, Stage(geoSiteDat), Sha256Hex(geoSiteDat),
+            (bytes, token) => runtime.ValidateStagedGeodataOfflineAsync(GeodataKind.GeoSite, bytes, token),
+            CancellationToken.None)).IsSuccess);
+        rootFiles.DeleteFileNoFollow(rootLayout.EngineGeodataDir + "/geosite.dat");
+        File.CreateSymbolicLink(rootLayout.EngineGeodataDir + "/geosite.dat", rootLayout.EngineHomeDir + "/geosite.dat");
+        Assert.IsType<BusinessRuleError>((await promoter.InstallProviderAsync(
+            "rule", "geo-symlink-src.yaml", Stage(geoSiteRule), Sha256Hex(geoSiteRule),
+            authoritativeActiveRevision: 1,
+            offlineVerifyGeodata: (kind, bytes, token) => runtime.ValidateStagedGeodataOfflineAsync(kind, bytes, token),
+            resolveCurrentEngineDigest: runtime.ResolveVerifiedEngineDigestForGeodata,
+            ct: CancellationToken.None)).Error);
+        Assert.False(rootFiles.Exists(rootLayout.EngineHomeDir + "/geosite.dat"));
+        Assert.False(rootFiles.Exists(receiptPath));
+
+        // 6d. Case-insensitive APFS preservation: cleanup of CountryMmdb purges engine/home/Country.mmdb and
+        //     country.mmdb.verified.json while preserving installed engine/geodata/country.mmdb untouched.
+        var countryAsset = MihomoGeodataCatalog.Find(GeodataKind.CountryMmdb)!.Value;
+        var countryReceiptPath = SwitchBoard.Root.Storage.StagedAssetPromoter.VerificationReceiptPath(rootLayout, countryAsset);
+        Assert.True((await promoter.InstallGeodataAsync(
+            GeodataKind.CountryMmdb, Stage(countryMmdb), Sha256Hex(countryMmdb),
+            (bytes, token) => runtime.ValidateStagedGeodataOfflineAsync(GeodataKind.CountryMmdb, bytes, token),
+            CancellationToken.None)).IsSuccess);
+        var geoIpRule = "payload:\n  - \"GEOIP,CN\"\n"u8.ToArray();
+        Assert.IsType<BusinessRuleError>((await promoter.InstallProviderAsync(
+            "rule", "geo-mmdb-preserve.yaml", Stage(geoIpRule), Sha256Hex(geoIpRule),
+            authoritativeActiveRevision: 1,
+            offlineVerifyGeodata: (kind, bytes, token) => runtime.ValidateStagedGeodataOfflineAsync(kind, bytes, token),
+            resolveCurrentEngineDigest: () => new SecurityViolationError("Synthetic engine digest failure."),
+            ct: CancellationToken.None)).Error);
+        Assert.False(rootFiles.Exists(rootLayout.EngineHomeDir + "/Country.mmdb"));
+        Assert.False(rootFiles.Exists(countryReceiptPath));
+        Assert.Equal(countryMmdb, rootFiles.ReadFileBounded(rootLayout.EngineGeodataDir + "/country.mmdb", MihomoGeodataCatalog.MaxAssetBytes));
     }
 
     private async Task<EngineExecutable> CopyHomebrewEngineAsync()

@@ -51,6 +51,10 @@ internal sealed class InstallerTls(ISystem system, InstallerLayout layout, Insta
     internal static bool ShouldInstallTrust(bool sandbox, bool trustSystemCa, bool installing, CaTrustRecord? previous) =>
         !sandbox && (trustSystemCa || (!installing && previous is { InstalledToSystemTrust: true }));
 
+    // Roll back system trust whenever an install, upgrade, or repair newly opted into system trust.
+    internal static bool ShouldRollbackNewTrust(bool sandbox, bool trustSystemCa, CaTrustRecord? previous) =>
+        !sandbox && trustSystemCa && previous is not { InstalledToSystemTrust: true };
+
     internal void Reconcile(bool trustSystemCa, bool installing)
     {
         var record = store.ReadCaTrustRecord();
@@ -101,8 +105,10 @@ internal sealed class InstallerTls(ISystem system, InstallerLayout layout, Insta
         Observe();
         if (installTrust)
         {
-            system.InstallScopedSystemTrust(layout.CaPemPath, record.CaSha256Hex, DashboardHost);
+            // SECURITY INVARIANT: PRES-ROOT-PLACEMENT
+            // Record intent before mutating System Keychain so rollback always cleans up even on partial failure.
             store.WriteCaTrustRecord(record with { InstalledToSystemTrust = true, InstalledAtUtc = clock.GetUtcNow() });
+            system.InstallScopedSystemTrust(layout.CaPemPath, record.CaSha256Hex, DashboardHost);
         }
     }
 
@@ -181,7 +187,7 @@ internal sealed class InstallerTls(ISystem system, InstallerLayout layout, Insta
         return Hash(leaf.PublicKey.ExportSubjectPublicKeyInfo());
     }
 
-    internal void Remove()
+    internal void Remove(bool forceRemoveRecordedCa = false)
     {
         var record = store.ReadCaTrustRecord();
         if (record is null && system.Exists(layout.CaPemPath))
@@ -189,7 +195,7 @@ internal sealed class InstallerTls(ISystem system, InstallerLayout layout, Insta
             throw new InvalidDataException("Missing CA trust record. Preserve the CA for recovery.");
         }
 
-        if (record is { InstalledToSystemTrust: true })
+        if (record is not null && (record.InstalledToSystemTrust || forceRemoveRecordedCa))
         {
             using var ca = ReadCertificate(layout.CaPemPath);
             if (Hash(ca.RawData) != record.CaSha256Hex)

@@ -270,6 +270,22 @@ public sealed class PlatformDomainTests
             detail: new string('d', AuditLimits.MaxDetailLength));
         Assert.True(boundaryResult.IsSuccess);
         Assert.True(boundaryResult.Value.VerifyDigest());
+
+        // M3: reject control characters, distinguish null vs empty detail, and detect sub-millisecond tick tampering.
+        Assert.True(ControlAuditEntry.Record(1, "op\nforged", ControlActionKind.EngineStarted, "engine", true, AuditDigest.Genesis, clock).IsFailure);
+        Assert.True(ControlAuditEntry.Record(1, "operator", ControlActionKind.EngineStarted, "eng\rine", true, AuditDigest.Genesis, clock).IsFailure);
+        Assert.True(ControlAuditEntry.Record(1, "operator", ControlActionKind.EngineStarted, "engine", true, AuditDigest.Genesis, clock, "bad\0detail").IsFailure);
+
+        var withNull = ControlAuditEntry.Record(1, "operator", ControlActionKind.EngineStarted, "engine", true, AuditDigest.Genesis, clock, detail: null).Value;
+        var withEmpty = ControlAuditEntry.Rehydrate(withNull.Id, withNull.Sequence, withNull.OccurredAtUtc,
+            withNull.Actor, withNull.ActionKind, withNull.Target, withNull.Succeeded, detail: string.Empty,
+            withNull.PreviousDigest, withNull.EntryDigest).Value;
+        Assert.False(withEmpty.VerifyDigest());
+
+        var subMsTampered = ControlAuditEntry.Rehydrate(withNull.Id, withNull.Sequence, withNull.OccurredAtUtc.AddTicks(1),
+            withNull.Actor, withNull.ActionKind, withNull.Target, withNull.Succeeded, withNull.Detail,
+            withNull.PreviousDigest, withNull.EntryDigest).Value;
+        Assert.False(subMsTampered.VerifyDigest());
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using SwitchBoard.Kernel;
@@ -125,9 +126,9 @@ public sealed class ControlAuditEntry
             return new InvalidValueError("Audit sequence must be >= 1.", nameof(sequence));
         }
 
-        if (string.IsNullOrWhiteSpace(actor) || actor.Length > AuditLimits.MaxActorLength)
+        if (string.IsNullOrWhiteSpace(actor) || actor.Length > AuditLimits.MaxActorLength || actor.Any(char.IsControl))
         {
-            return new InvalidValueError($"Audit actor must be 1..{AuditLimits.MaxActorLength} chars.", nameof(actor));
+            return new InvalidValueError($"Audit actor must be 1..{AuditLimits.MaxActorLength} printable chars.", nameof(actor));
         }
 
         if (!Enum.IsDefined(actionKind))
@@ -135,14 +136,14 @@ public sealed class ControlAuditEntry
             return new InvalidValueError("Unknown control action kind.", nameof(actionKind));
         }
 
-        if (string.IsNullOrWhiteSpace(target) || target.Length > AuditLimits.MaxTargetLength)
+        if (string.IsNullOrWhiteSpace(target) || target.Length > AuditLimits.MaxTargetLength || target.Any(char.IsControl))
         {
-            return new InvalidValueError($"Audit target must be 1..{AuditLimits.MaxTargetLength} chars.", nameof(target));
+            return new InvalidValueError($"Audit target must be 1..{AuditLimits.MaxTargetLength} printable chars.", nameof(target));
         }
 
-        if (detail is not null && detail.Length > AuditLimits.MaxDetailLength)
+        if (detail is not null && (detail.Length > AuditLimits.MaxDetailLength || detail.Any(char.IsControl)))
         {
-            return new InvalidValueError($"Audit detail exceeds {AuditLimits.MaxDetailLength} chars.", nameof(detail));
+            return new InvalidValueError($"Audit detail must be printable and at most {AuditLimits.MaxDetailLength} chars.", nameof(detail));
         }
 
         var now = clock.GetUtcNow();
@@ -185,9 +186,9 @@ public sealed class ControlAuditEntry
             return new InvalidValueError("Audit timestamp must be UTC.", nameof(occurredAtUtc));
         }
 
-        if (string.IsNullOrWhiteSpace(actor) || actor.Length > AuditLimits.MaxActorLength)
+        if (string.IsNullOrWhiteSpace(actor) || actor.Length > AuditLimits.MaxActorLength || actor.Any(char.IsControl))
         {
-            return new InvalidValueError($"Audit actor must be 1..{AuditLimits.MaxActorLength} chars.", nameof(actor));
+            return new InvalidValueError($"Audit actor must be 1..{AuditLimits.MaxActorLength} printable chars.", nameof(actor));
         }
 
         if (!Enum.IsDefined(actionKind))
@@ -195,14 +196,14 @@ public sealed class ControlAuditEntry
             return new InvalidValueError("Unknown control action kind.", nameof(actionKind));
         }
 
-        if (string.IsNullOrWhiteSpace(target) || target.Length > AuditLimits.MaxTargetLength)
+        if (string.IsNullOrWhiteSpace(target) || target.Length > AuditLimits.MaxTargetLength || target.Any(char.IsControl))
         {
-            return new InvalidValueError($"Audit target must be 1..{AuditLimits.MaxTargetLength} chars.", nameof(target));
+            return new InvalidValueError($"Audit target must be 1..{AuditLimits.MaxTargetLength} printable chars.", nameof(target));
         }
 
-        if (detail is not null && detail.Length > AuditLimits.MaxDetailLength)
+        if (detail is not null && (detail.Length > AuditLimits.MaxDetailLength || detail.Any(char.IsControl)))
         {
-            return new InvalidValueError($"Audit detail exceeds {AuditLimits.MaxDetailLength} chars.", nameof(detail));
+            return new InvalidValueError($"Audit detail must be printable and at most {AuditLimits.MaxDetailLength} chars.", nameof(detail));
         }
 
         return new ControlAuditEntry(
@@ -224,6 +225,9 @@ public sealed class ControlAuditEntry
         return string.Equals(expected.Value, EntryDigest.Value, StringComparison.Ordinal);
     }
 
+    // SECURITY INVARIANT: PRES-AUDIT-CHAIN
+    // Length-prefixed binary framing prevents delimiter ambiguity, distinguishes null vs empty detail,
+    // and commits exact 100 ns UtcTicks matching durable store precision.
     private static AuditDigest ComputeDigest(
         ControlAuditEntryId id,
         long sequence,
@@ -235,8 +239,44 @@ public sealed class ControlAuditEntry
         string? detail,
         AuditDigest previousDigest)
     {
-        var canonical = $"{id.Value:D}\n{sequence}\n{occurredAtUtc.ToUnixTimeMilliseconds()}\n{actor}\n{(int)actionKind}\n{target}\n{(succeeded ? '1' : '0')}\n{detail ?? string.Empty}\n{previousDigest.Value}";
-        var hex = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
-        return AuditDigest.Create(hex).Value;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> guidBytes = stackalloc byte[16];
+        id.Value.TryWriteBytes(guidBytes, bigEndian: true, out _);
+        hash.AppendData(guidBytes);
+        WriteInt64(hash, sequence);
+        WriteInt64(hash, occurredAtUtc.UtcTicks);
+        WriteLengthPrefixedUtf8(hash, actor);
+        WriteInt32(hash, (int)actionKind);
+        WriteLengthPrefixedUtf8(hash, target);
+        Span<byte> flags = [succeeded ? (byte)1 : (byte)0, detail is not null ? (byte)1 : (byte)0];
+        hash.AppendData(flags);
+        if (detail is not null)
+        {
+            WriteLengthPrefixedUtf8(hash, detail);
+        }
+
+        hash.AppendData(Convert.FromHexString(previousDigest.Value));
+        return AuditDigest.Create(Convert.ToHexStringLower(hash.GetHashAndReset())).Value;
+    }
+
+    private static void WriteInt32(IncrementalHash hash, int value)
+    {
+        Span<byte> buffer = stackalloc byte[sizeof(int)];
+        BinaryPrimitives.WriteInt32BigEndian(buffer, value);
+        hash.AppendData(buffer);
+    }
+
+    private static void WriteInt64(IncrementalHash hash, long value)
+    {
+        Span<byte> buffer = stackalloc byte[sizeof(long)];
+        BinaryPrimitives.WriteInt64BigEndian(buffer, value);
+        hash.AppendData(buffer);
+    }
+
+    private static void WriteLengthPrefixedUtf8(IncrementalHash hash, string value)
+    {
+        var bytes = Encoding.UTF8.GetBytes(value);
+        WriteInt32(hash, bytes.Length);
+        hash.AppendData(bytes);
     }
 }

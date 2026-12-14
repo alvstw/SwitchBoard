@@ -62,12 +62,12 @@ internal sealed class DaemonSandbox : IAsyncDisposable
         return sandbox;
     }
 
-    public static async Task<DaemonSandbox> StartAsync()
+    public static async Task<DaemonSandbox> StartAsync(IRouteSurveyGateway? routes = null)
     {
         var sandbox = new DaemonSandbox();
         try
         {
-            await sandbox.StartServersAsync();
+            await sandbox.StartServersAsync(routes);
             return sandbox;
         }
         catch
@@ -77,7 +77,7 @@ internal sealed class DaemonSandbox : IAsyncDisposable
         }
     }
 
-    private SwitchBoardDaemonHost CreateHost()
+    private SwitchBoardDaemonHost CreateHost(IRouteSurveyGateway? routes = null)
     {
         var options = new DaemonOptions
         {
@@ -88,11 +88,11 @@ internal sealed class DaemonSandbox : IAsyncDisposable
         };
         var mac = new TestMac(Clock);
         var runtime = SwitchBoardRuntime.CreateForTesting(options.Runtime, new(
-            Routes: mac, Interfaces: mac, Probe: mac, VersionProvider: mac, PostureSources: [mac], WatchedSetSources: []));
+            Routes: routes ?? mac, Interfaces: mac, Probe: mac, VersionProvider: mac, PostureSources: [mac], WatchedSetSources: []));
         return new(options, runtime);
     }
 
-    private async Task StartServersAsync()
+    private async Task StartServersAsync(IRouteSurveyGateway? routes = null)
     {
         // RootLayout adds the installation prefix. Both sides use that same private base directory.
         var files = new RootFilesystem(_layout.RootPrefix);
@@ -106,7 +106,7 @@ internal sealed class DaemonSandbox : IAsyncDisposable
 
         using var certificates = ScopedRootCaGenerator.Generate(Clock);
         _leaf = certificates.LeafCertificate.CopyWithPrivateKey(certificates.LeafKey);
-        Host = CreateHost();
+        Host = CreateHost(routes);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var started = await Host.StartAsync(timeout.Token);
         Assert.True(started.IsSuccess, started.IsFailure ? started.Error.Code.ToString() : null);
@@ -148,6 +148,8 @@ internal sealed class DaemonSandbox : IAsyncDisposable
         return JsonSerializer.Deserialize(reply.PayloadJson!, DaemonHttpJsonContext.For<T>())!;
     }
 
+    public Task<HttpResponseMessage> SendRawAsync(HttpRequestMessage request) => Client.SendAsync(request);
+
     public async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path,
         IssuedAccessTokenDto? bearer = null, object? body = null, string? cookie = null, string? csrf = null,
         string? host = null, string? origin = null, string? lastEventId = null)
@@ -168,7 +170,11 @@ internal sealed class DaemonSandbox : IAsyncDisposable
         object? body = null, HttpStatusCode expected = HttpStatusCode.OK, string? cookie = null, string? csrf = null)
     {
         using var response = await SendAsync(method, path, bearer, body, cookie, csrf);
-        Assert.Equal(expected, response.StatusCode);
+        if (response.StatusCode != expected)
+        {
+            var bodyText = await response.Content.ReadAsStringAsync();
+            Assert.Fail($"Expected HTTP {(int)expected} ({expected}) for {method} {path}, got {(int)response.StatusCode} ({response.StatusCode}): {bodyText}");
+        }
         return expected == HttpStatusCode.NoContent ? default : await response.Content.ReadFromJsonAsync<JsonElement>();
     }
 

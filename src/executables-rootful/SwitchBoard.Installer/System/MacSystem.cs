@@ -373,20 +373,49 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
                 files.PlaceFileAtomically(stagedConfig, configBytes, Modes.PrivateFile, RootUser, WheelGroup);
 
                 var yaml = Encoding.UTF8.GetString(configBytes);
+                var requiredAssets = new Dictionary<GeodataKind, MihomoGeodataAsset>();
                 foreach (var asset in MihomoGeodataCatalog.RequiredAssets(yaml))
                 {
-                    var source = layout.EngineGeodataDir + "/" + asset.StoredFileName;
-                    if (!files.Exists(source) && asset.EngineFileName != asset.StoredFileName)
+                    requiredAssets[asset.Kind] = asset;
+                }
+
+                var geodataMode = MihomoGeodataCatalog.IsGeodataModeEnabled(yaml);
+                foreach (var providerPath in MihomoGeodataCatalog.ReferencedRuleProviderPaths(yaml))
+                {
+                    var fileName = Path.GetFileName(providerPath);
+                    var expectedRulePath = layout.EngineProvidersDir + "/rule/" + fileName;
+                    if (!string.Equals(providerPath, files.PhysicalPath(expectedRulePath), StringComparison.Ordinal)
+                        && !string.Equals(providerPath, expectedRulePath, StringComparison.Ordinal))
                     {
-                        source = layout.EngineGeodataDir + "/" + asset.EngineFileName;
+                        throw new IOException("Active configuration references an unverified rule provider path.");
                     }
 
+                    var providerBytes = files.ReadFileBounded(expectedRulePath, 16 * 1024 * 1024);
+                    if (MihomoConfigVerifier.VerifyProviderPayload("rule", fileName, providerBytes).IsFailure)
+                    {
+                        throw new IOException("Referenced rule provider failed structural verification.");
+                    }
+
+                    foreach (var asset in MihomoGeodataCatalog.RequiredAssetsForRuleProvider(fileName, providerBytes, geodataMode))
+                    {
+                        requiredAssets[asset.Kind] = asset;
+                    }
+                }
+
+                foreach (var asset in requiredAssets.Values)
+                {
+                    var source = layout.EngineGeodataDir + "/" + asset.StoredFileName;
                     if (!files.Exists(source))
                     {
                         throw new IOException("Required geodata asset is not installed.");
                     }
 
                     var assetBytes = files.ReadFileBounded(source, MihomoGeodataCatalog.MaxAssetBytes);
+                    if (MihomoGeodataCatalog.VerifyGeodataIntegrity(asset.Kind, assetBytes).IsFailure)
+                    {
+                        throw new IOException("Required geodata asset failed structural verification.");
+                    }
+
                     files.PlaceFileAtomically(scratch + "/" + asset.EngineFileName, assetBytes,
                         Modes.PrivateFile, RootUser, WheelGroup);
                 }

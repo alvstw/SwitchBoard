@@ -51,25 +51,14 @@ public interface IEngineControllerGateway
 /// </summary>
 public interface INetworkGuardGateway
 {
-    ValueTask<UnitResult> ActivateGuardTunnelAsync(
-        bool blockIpv6,
-        string? sessionDnsTarget,
-        CancellationToken cancellationToken = default);
-
     ValueTask<UnitResult> UnsealIdempotentlyAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>
-/// Traffic mode boundary governing system proxy configuration and recovery journal.
+/// Traffic mode boundary governing system proxy recovery journal restoration.
 /// </summary>
 public interface ITrafficModeGateway
 {
-    ValueTask<UnitResult> ApplySystemProxyAsync(
-        int? httpPort,
-        int? socksPort,
-        IReadOnlyList<string> bypassHosts,
-        CancellationToken cancellationToken = default);
-
     ValueTask<UnitResult> RestoreSystemProxyAsync(CancellationToken cancellationToken = default);
 }
 
@@ -174,14 +163,6 @@ public interface IRootSupervisorGateway : IEngineControllerGateway, INetworkGuar
         string fileName,
         string stagedSourcePath,
         string expectedSha256Hex,
-        CancellationToken cancellationToken = default);
-
-    ValueTask<UnitResult> SetGuardConfigAsync(
-        GuardMode mode,
-        GuardFaultPolicy faultPolicy,
-        int faultReleaseTimeoutSeconds,
-        bool blockIpv6,
-        string? dnsTargetIpv4,
         CancellationToken cancellationToken = default);
 
     ValueTask<Result<SupervisorSystemProxyRestoreResult>> RestoreSystemProxyDetailedAsync(

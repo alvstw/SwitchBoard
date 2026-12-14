@@ -15,7 +15,10 @@ public sealed class AssetHandlers(
     IRootSupervisorGateway supervisor,
     TimeProvider clock,
     string stagingDirectory,
-    Func<MaterializedAssetKind, string, RuleSetFormat, string> providerFileName)
+    Func<MaterializedAssetKind, string, RuleSetFormat, string> providerFileName,
+    ILocalAssetFileOpener? localFileOpener = null,
+    string? ownedInstallationRoot = null,
+    Func<string, ReadOnlyMemory<byte>, bool, Result<IReadOnlyList<GeodataKind>>>? scanRuleProvider = null)
 {
     private const int GeodataLimit = 64 * 1024 * 1024;
     private const int ProviderLimit = 16 * 1024 * 1024;
@@ -131,6 +134,27 @@ public sealed class AssetHandlers(
                         return new SecurityViolationError("Asset digest or size mismatch.");
                 }
 
+                // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
+                // Daemon-side fail-fast check: validate rule-provider payloads and verify their required geodata
+                // dependencies exist before forwarding a staged provider across daemon.sock to Root.
+                if (kind == MaterializedAssetKind.RuleProvider && fileName is not null && scanRuleProvider is not null)
+                {
+                    var activeConfig = await store.LoadActiveAsync(ct);
+                    if (activeConfig.IsFailure) return activeConfig.Error;
+                    var geodataMode = activeConfig.Value?.Basic.GeodataMode ?? false;
+                    var stagedBytes = await File.ReadAllBytesAsync(staged, ct);
+                    var scanResult = scanRuleProvider(fileName, stagedBytes, geodataMode);
+                    if (scanResult.IsFailure) return scanResult.Error;
+                    if (scanResult.Value.Count != 0)
+                    {
+                        var installedGeo = await assets.ListByKindAsync(MaterializedAssetKind.Geodata, ct);
+                        if (installedGeo.IsFailure) return installedGeo.Error;
+                        var missing = scanResult.Value.Where(req => !installedGeo.Value.Any(a =>
+                            a.AssetKind == MaterializedAssetKind.Geodata && a.Name == req.ToString() && a.SizeBytes > 0)).ToHashSet();
+                        if (missing.Count != 0) return new GeodataRequiredError(missing);
+                    }
+                }
+
                 // A provider success acknowledges the supervisor's atomic placement and byte comparison.
                 UnitResult installed;
                 if (geodata is { } geo)
@@ -167,6 +191,22 @@ public sealed class AssetHandlers(
             {
                 if (!Path.IsPathFullyQualified(localPath) || localPath.Any(char.IsControl)
                     || Path.GetFullPath(localPath) != localPath) return invalid;
+
+                // SECURITY INVARIANT: INV-SECRETS-ISOLATED & PRES-ROOT-PLACEMENT
+                // Never let an Administer caller probe or hash SwitchBoard's own installation tree
+                // (switchboard-3.db, leaf.key, staging, or state files) via local geodata import.
+                var forbiddenRoot = ResolveOwnedInstallationRoot();
+                var normalizedSource = NormalizeMacPath(localPath);
+                if (forbiddenRoot is not null && IsInsideTree(normalizedSource, forbiddenRoot))
+                {
+                    return new SecurityViolationError("Refusing to import a file inside SwitchBoard's owned installation tree.");
+                }
+
+                if (localFileOpener is not null)
+                {
+                    return localFileOpener.OpenRegularNoFollow(localPath, limit, forbiddenRoot);
+                }
+
                 var file = new FileInfo(localPath);
                 if (!file.Exists || file.LinkTarget is not null || file.Length <= 0 || file.Length > limit) return invalid;
                 for (var parent = file.Directory; parent is not null; parent = parent.Parent)
@@ -181,4 +221,34 @@ public sealed class AssetHandlers(
             return new MemoryStream(fetched.Value, writable: false);
         }
     }
+
+    private string? ResolveOwnedInstallationRoot()
+    {
+        if (!string.IsNullOrWhiteSpace(ownedInstallationRoot))
+        {
+            return NormalizeMacPath(Path.TrimEndingDirectorySeparator(Path.GetFullPath(ownedInstallationRoot)));
+        }
+
+        if (!Path.IsPathFullyQualified(stagingDirectory))
+        {
+            return null;
+        }
+
+        var staging = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingDirectory));
+        var dataDir = Path.GetDirectoryName(staging);
+        var baseDir = dataDir is not null && string.Equals(Path.GetFileName(dataDir), "data", StringComparison.Ordinal)
+            ? Path.GetDirectoryName(dataDir)
+            : dataDir;
+        return baseDir is { Length: > 1 } ? NormalizeMacPath(Path.TrimEndingDirectorySeparator(baseDir)) : null;
+    }
+
+    private static string NormalizeMacPath(string path) =>
+        path.StartsWith("/var/", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("/tmp/", StringComparison.OrdinalIgnoreCase)
+            ? "/private" + path
+            : path;
+
+    private static bool IsInsideTree(string candidatePath, string forbiddenRoot) =>
+        string.Equals(candidatePath, forbiddenRoot, StringComparison.OrdinalIgnoreCase) ||
+        candidatePath.StartsWith(forbiddenRoot + "/", StringComparison.OrdinalIgnoreCase);
 }

@@ -84,7 +84,7 @@ public sealed class ConnectivityHandlers(
                 if (survey.IsSuccess && survey.Value.Routes.Count > 0 && (guarded || config.Tunnel.AutoRoute))
                 {
                     var observed = survey.Value.Routes.Where(r => !r.IsDefault && r.Flags.Contains('U')
-                        && !r.Flags.Contains('I') && !r.Flags.Contains('R')).ToLookup(r => r.Destination, StringComparer.Ordinal);
+                        && !r.Flags.Contains('I') && !r.Flags.Contains('R') && !r.Flags.Contains('B')).ToLookup(r => r.Destination, StringComparer.Ordinal);
                     var primary = link.IsSuccess ? link.Value.PrimaryInterfaceName : survey.Value.PrimaryInterface;
                     var required = config.EffectiveEngineTunnelRoutes();
                     var absent = 0;

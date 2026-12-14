@@ -209,6 +209,33 @@ public sealed class OutboundHttpSecurityUnitTests
         Assert.Equal(Payload.Length, stream.BytesRead);
     }
 
+    [Fact]
+    public async Task DnsOutboundHostValidatorRejectsPrivateLoopbackMixedAndUnresolvableAnswersAndAllowsPublic()
+    {
+        string[] privateIps = ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "fc00::1", "::ffff:127.0.0.1"];
+        foreach (var ip in privateIps)
+        {
+            var validator = new DnsOutboundHostValidator((_, _) => Task.FromResult(new[] { IPAddress.Parse(ip) }));
+            Assert.IsType<SecurityViolationError>((await validator.ValidatePublicHostAsync(new Uri("https://probe.example.test/check"))).Error);
+        }
+
+        // Mixed public + private answers must fail closed.
+        var mixed = new DnsOutboundHostValidator((_, _) =>
+            Task.FromResult(new[] { IPAddress.Parse("93.184.216.34"), IPAddress.Parse("10.0.0.1") }));
+        Assert.IsType<SecurityViolationError>((await mixed.ValidatePublicHostAsync(new Uri("https://mixed.example.test/check"))).Error);
+
+        // Empty or failing DNS resolution must fail closed.
+        var empty = new DnsOutboundHostValidator((_, _) => Task.FromResult(Array.Empty<IPAddress>()));
+        Assert.IsType<SecurityViolationError>((await empty.ValidatePublicHostAsync(new Uri("https://empty.example.test/check"))).Error);
+        var failed = new DnsOutboundHostValidator((_, _) => throw new System.Net.Sockets.SocketException());
+        Assert.IsType<SecurityViolationError>((await failed.ValidatePublicHostAsync(new Uri("https://fail.example.test/check"))).Error);
+
+        // Public-only resolution succeeds.
+        var valid = new DnsOutboundHostValidator((_, _) =>
+            Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") }));
+        Assert.True((await valid.ValidatePublicHostAsync(new Uri("https://public.example.test/check"))).IsSuccess);
+    }
+
     private static HttpResponseMessage Ok() => new(HttpStatusCode.OK) { Content = new ByteArrayContent(Payload) };
 
     private static HttpResponseMessage Streaming(Stream body, long? length) =>

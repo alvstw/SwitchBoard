@@ -8,7 +8,7 @@ internal static partial class ControlPeerAuthenticator
     private const string LibSystem = "/usr/lib/libSystem.B.dylib";
     private const int XucredSize = 76;
 
-    // SECURITY INVARIANT: INV-LOCAL-PEERCRED
+    // SECURITY INVARIANT: INV-ROOT-PEERCRED
     // The kernel supplies the uid. Libinfo resolves nested memberships beyond xucred's truncated group list.
     internal static uint? Authenticate(Socket socket, bool allowOwnUid)
     {

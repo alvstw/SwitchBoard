@@ -1,95 +1,39 @@
 # Programs That Run As Root
 
-Read this when you touch a program that runs as root, the installer, `release/`, or anything that is done to a machine.
+Read this when you touch `src/executables-rootful`, `SwitchBoard.Root`, `SwitchBoard.Root.MacOS`, `SwitchBoard.Network.Mihomo.Control`, `SwitchBoard.Installer`, `release/`, or anything done to an installed Mac.
 
-- A program that runs as root lives in `src/executables-rootful` and has a dependency tree of its own, kept as
-  small as it can be: no project of ours but the foundation, and no package but those pinned in the
-  `Directory.Packages.props` beside its own project file. Today that is the installer, `System.CommandLine`,
-  which brings nothing with it, and the two libraries of the foundation: the output library and the
-  transport library. A root program is compiled to native code, so its
-  lock file also holds what compiles it, and nothing else: `DependencyTreeTests` names those packages. Nothing
-  else in the product is built on a root program, and the foundation is all the two sides share.
-  `DependencyTreeTests` enforces this from the project files and the lock files. A new root program, or a new
-  package for one, is declared there on purpose and recorded in `local/design/decisions.md`.
-- The installer is the one program of ours that runs as root. It references nothing of the runtime and takes no
-  new package. Everything it does to the machine goes through `ISystem`. Run it for real only on the owner's
-  word; otherwise use `plan` or `--sandbox-root`.
-- A rehearsal, `--sandbox-root`, starts nothing and stops nothing, on any command, the takeover included. It
-  writes down each job it would load and each restart it would ask for, and waits for the real thing to
-  answer; whoever runs the rehearsal stands in for launchd. It never names or signals a process of the
-  machine it is run on.
-- The installer does not read a file around a lock that the engine holds. What the running engine keeps
-  locked, its `cache.db`, is left at staging and taken at the takeover, after that engine has stopped.
-- The installed `switchboard` command runs bare invocation, the sole `--version`, exact
-  `--help`, `-h`, or `-?` before the first `--` (or with no `--`), the three dashboard certificate words,
-  and `machine posture show` as whoever typed them, without a store.
-  Every other word first says why it needs an administrator, then runs through `sudo -k` as the service
-  account. That neither uses nor renews the ticket sudo keeps after a password. Do not take the `-k` away,
-  and do not add a second call to sudo. The wrapper, `release/macos/switchboard`, fixes
-  `SWITCHBOARD_CLI_STARTUP` to `NoStore` or `InstalledStore`; absence means source startup. The CLI checks
-  the caller allowlist again. Both installed modes hide `--data-dir`; installed-store startup refuses it
-  even with help, and caller startup refuses it for actions. The wrapper names `/bin/dash` without options,
-  and starts the caller through `/usr/bin/env -i` with only its fixed settings and set terminal/account
-  values. It calls both `env` and `sudo` by their full paths; all its other commands are shell built-ins.
-- The adopted configuration is changed as text by `ControllerLockdown` and by nothing else: a whole setting is
-  switched off with a marker, and every other byte is kept. A layout it cannot classify is refused, and counts
-  as open. Never parse the file and write it out again.
-- Root runs the engine only as the copy that staging made and hashed, never from where it was found. That copy
-  is hashed again wherever an installation is checked, and before the installer runs it or has it started. A
-  takeover that is not accepted starts nothing in its place: it leaves the engine stopped, and says what
-  state the Mac is in and how the administrator starts the old one.
-- The installer waits for every program it starts. What runs after it has ended is a job of launchd. `ISystem`
-  has no way to start a program and leave it, and a test lists every member it has.
-- What is adopted lies where an account other than root can write. It is read through `ReadForAdoption` and
-  `ReadTreeForAdoption` and by nothing else: no link is followed, in a file or in a directory on the way; a
-  file is opened first and examined through that descriptor; only a regular file with one name is copied; and
-  how much is read is bounded by named values. What is not copied is named. It stops the step when the
-  engine needs it, and is left out and said when it is a file of the engine UI.
-- A process is found with the account it runs as. Only one that root started and that runs as root is adopted
-  or stopped for being the engine. One of another account has to be named by the administrator.
-- Every deletion goes by descriptor and follows no link, and nothing of an account is deleted while a process
-  of that account runs.
-- An installation only moves forward, in the order `ReleaseOrder` gives every release: numbers first, then
-  each alpha, each beta, and the version itself, with a dev build just below what it leads to. A beta is
-  older than the version it led to. No command installs a release older than the one installed, and
-  `rollback` is the way back. It keeps the current release and the one before; the run that installs a new one
-  deletes the others it made, after `plan` has shown them.
-- A store that is replaced is not brought up to date: the release that replaces it gives its own another
-  name, and the installer deletes the one before. It does so only once the new release is up, after `upgrade`
-  or `cutover` and never before, so that an upgrade that goes back still finds the earlier release's store;
-  and `plan` says it first. The installer knows the names a store used to have, `Layout.FormerStoreNames`,
-  and not the name it has now, which is the daemon's. It deletes those names with the files SQLite keeps
-  beside them, each as itself and by descriptor, and nothing else in the daemon's directory: no pattern, and
-  no directory. An earlier release that is gone back to starts a store of its own and is told so.
-- The installer makes the two identities on the Mac, with `TransportIdentity.Make`, and nowhere else: a key is
-  in no release, in no record, and in nothing the installer says. A certificate is root's and for everyone to
-  read. A key is root's, readable by its program's own group and by nobody else, in a directory only that
-  group can enter. `Layout` has the paths, the job definitions name the same ones, and a test compares them.
-- A file is written for its owner alone, then given its owner and group, then its mode, and then renamed into
-  place: it never exists with wider permissions than its final ones, and never through a link. That is
-  `MacSystem.Place`, for every file and not only for a key.
-- An identity is examined at every run and made again when it is not as it was made: its certificate is
-  outside its scope, does not belong to its key, or its key could have been read by someone it is not for.
-  The old key goes in the step that makes the new one. A certificate is compared with its key as two keys
-  are, and never joined to it: joining them has the Mac keep the key in a store of its own.
-- Only `upgrade` makes an identity again for its age, because only `upgrade` starts the programs again: the
-  daemon's with every release, and either one within `CertificateScope.RenewedWithin` of its end. Staging
-  over a running installation makes no new key. The dashboard's certificate that is replaced is kept, one
-  only and without its key, and the installer prints the word by which an account trusts the new one.
-- The installer never reads or changes an account's trust settings, and starts nothing that does. It says, in
-  `plan` and before `uninstall` removes anything, that such a trust is the account's own to take away.
-- Whether the daemon or the web gateway is up is asked over TLS and decided by the key of the certificate the
-  installer made for it, never by a name, by the Mac's trust settings, or by a date. Something else on the
-  port is not the service. When a program does not come up the installer says the check, the key, what it
-  saw, and the end of what the program wrote, read with a bound and shown as text.
-- A socket that a job declares is on loopback: the two addresses are written in the template and are no
-  setting's. A test renders the definitions with every kind of setting and fails on any other address.
-- A release and the job definitions it is started with go together. Before another release's definitions
-  replace them they are kept, as root's own files, and `rollback` puts them back; a release whose definitions
-  were not kept is not gone back to. A job whose definition changed is unloaded and loaded again, because
-  launchd reads a definition and makes a job's sockets only when the job is loaded; one whose definition is
-  as it was is restarted, and launchd holds its port all the while. If an upgrade fails after unloading a job,
-  going back loads that job again from its earlier definition, even when the replacement never loaded, and
-  says if launchd refuses to start it.
-- A rehearsal numbers each job it would load, as it numbers each restart, so that whoever stands in for
-  launchd sees a job that was unloaded and loaded again at once.
+## Separation of Rootful Programs (`SB2005`, `SB2008`)
+
+SwitchBoard separates privileged work into two standalone Native AOT (`PublishAot=true`, `InvariantGlobalization=true`, `osx-arm64;osx-x64`) programs with zero third-party NuGet dependencies:
+
+1. **`SwitchBoard.Installer` (`switchboard-installer`, one-shot administrator CLI):**
+   - Owns accounts (`_switchboard`, `_switchboard_ops`), directory layout and permissions, signed release and bundled `mihomo` staging/cutover/rollback, `launchd` plists (`com.switchboard.root`, `com.switchboard.daemon`), per-release `launchd/` backups, Name-Constrained local Root CA (`tls/ca/`, `tls/leaf/`, public `tls/public/ca.pem`), optional System Keychain trust (`--trust-system-ca`), operator membership (`ops`), engine binary override (`engine set-binary` / `reset-binary`), and update policy (`update-policy`).
+   - Isolated by `SB2008`: references only `SwitchBoard.Kernel`, `SwitchBoard.Transport`, `SwitchBoard.Release`, `SwitchBoard.Network.Contracts`, `SwitchBoard.Network.Internal`, and `SwitchBoard.Network.Mihomo`, with zero incoming production project references.
+   - Everything it does to a Mac routes through `ISystem` (`MacSystem` live, `SandboxSystem` for `--sandbox-root`). Run it live only on the owner's word; use `plan` or `--sandbox-root` otherwise.
+2. **`SwitchBoard.Root` (`switchboard-root`, long-running supervisor daemon):**
+   - Owns `EngineLifecycleFsm`, `ConfigRevisionFsm`, and `NetworkGuardFsm`, typed canonical config compilation and offline validation (`SwitchBoard.Network.Mihomo`), `mihomo` process supervision and 6-endpoint `mihomo.sock` controller (`SwitchBoard.Network.Mihomo.Control`), privileged macOS host network control (`SwitchBoard.Root.MacOS` `MacNetworkAdapter`), immutable `engine/revisions/`, `StagedAssetPromoter`, `AuditTipAnchorStore`, `BaselineDigestAnchorStore`, and offline `DetachedUpdaterVerifier`.
+   - Isolated by `SB2005`: never references `SwitchBoard.Installer`, `*.Persistence`, `SwitchBoard.Network.Http`, `SwitchBoard.Network.Mihomo.Importer`, `SwitchBoard.Composition`, `SwitchBoard.Daemon`, or `SwitchBoard.Cli`. Never performs outbound downloads, account edits, CA issuance, permanent job edits, or uninstallation.
+
+## Installation, Cutover, Rollback, and Uninstall (`PRES-ROOT-PLACEMENT`)
+
+- **Rehearsals (`--sandbox-root`):** Never touch live `/Library`, Keychain, `launchd`, accounts, or running processes. All file operations remain strictly inside the sandbox prefix.
+- **Legacy collision refusal:** Fresh `install` refuses if any legacy `local.switchboard.*` launchd job exists in `/Library/LaunchDaemons`, or if an unowned SwitchBoard command link or plist already occupies target paths.
+- **Headless-first installation & scoped TLS (`ADR-014`):** `install`, `upgrade`, and `repair` skip System Keychain trust by default so `login admin` and SSH sessions succeed without a GUI console; System trust requires explicit `--trust-system-ca` (or an already-recorded `InstalledToSystemTrust: true` on `upgrade`/`repair`) and rolls back if `install` or `upgrade --trust-system-ca` fails before commit. `tls/ca/` (`0700`/`0600 root:wheel`) stays strictly private; `tls/public/ca.pem` (`0644 root:wheel`) holds only the verified public CA certificate for unprivileged per-user `switchboard trust-ca` / `untrust-ca` against `~/Library/Keychains/login.keychain-db`.
+- **Atomic placement & descriptor discipline:** `DarwinFiles` (`Installer`) and `RootFilesystem` (`Root`) pin parent directories with `O_NOFOLLOW_ANY | O_CLOEXEC | O_DIRECTORY`, write temporary files at restrictive permissions, set owner/group/mode on the descriptor (`fchown`/`fchmod`), `fsync`, `renameat`, and verify exact readback. Deletions use `unlinkat` without following links.
+- **Offline engine compatibility gate:** Before cutover on `upgrade`, `engine set-binary`, or `engine reset-binary`, `MacSystem.OfflineConfigVerifier` resolves `engine/active.yaml` strictly into `engine/revisions/rev-<N>/config.yaml`, verifies `0600 root:wheel` + SHA-256 pin + `MihomoConfigVerifier`, stages the config snapshot and required geodata (`MihomoGeodataCatalog`, upstream `Country.mmdb` casing) into a private `0700 root:wheel` scratch directory under `engine/`, pins `SAFE_PATHS` to `engine/providers`, runs `sandbox-exec mihomo -t`, and removes scratch unconditionally.
+- **Service cutover and health verification:** `launchd` jobs bind dual loopback TCP sockets (`127.0.0.1:7780` and `[::1]:7780`) for `com.switchboard.daemon`. `ServiceJobs` verifies no plist drift before upgrade, backs up per-release plists, stops Daemon then Root, swaps `current` and `/usr/local/bin/switchboard{,-installer}` links, starts Root then Daemon, and polls Root `local.sock` health plus Daemon's presented TLS leaf SPKI hash on both loopback families (up to 120 attempts / 30 s) before committing `state/release-state.json` (preserving the highest `LastManifestSequence` across rollback and repair). Failures before commit restore the prior release, engine selection, and saved jobs.
+- **State permissions (`INV-STATE-LEAST-PRIVILEGE`):** `state/` is `0750 root:_switchboard`; only `state/update-policy.json` and `state/release-state.json` are `0640 root:_switchboard`. Private state records (`revision-state.json`, `system-proxy-journal.json`, `ca-trust-record.json`, `engine-binary-state.json`, `uninstall-unsealed`) stay `0600 root:wheel`.
+- **Uninstall:** Requests `GuardUnseal` over `local.sock` and records `state/uninstall-unsealed` before unloading jobs, removing recorded System trust (verified by exact SHA-256), and deleting `/Library/Application Support/SwitchBoard`. Preserves `_switchboard`, `_switchboard_ops`, operator memberships, and shared system directories.
+
+## Root Runtime Supervision & Host Network Control (`SwitchBoard.Root`, `SwitchBoard.Root.MacOS`)
+
+- **Typed revision staging:** Root receives `CanonicalSnapshotJson` + exit-only `ResolvedSecrets` on `daemon.sock`, validates `NetworkConfiguration`, derives `NetworkManagementPlan` and `RequiresRestart`, compiles and self-verifies `config.yaml` via `SwitchBoard.Network.Mihomo`, runs `MihomoOfflineValidator` (`sandbox-exec -p ... mihomo -t` with `/var/` and `/tmp/` canonicalized to `/private/`, denying network, process fork, non-scratch writes, and reads of SwitchBoard's private `tls`/`anchors`/`data`/`state` trees), promotes `rev-<N>`, confirms live health + bindings within 15 s, or rolls back automatically.
+- **Unified `MacNetworkAdapter` (7 privileged operations):**
+  1. `OpenGuardTunnel` (`MacGuardTunnelDevice`): opens `utunG` (`198.19.255.1 -> 198.19.255.2/30`, IPv6 `fd5b:5b5b::1/126` unspecified peer) and installs coarse non-zero Guard routes via `PF_ROUTE` (`AF_LINK`, never `0.0.0.0/*` or `::/*`) with zero-poll self-pipe `GuardDrainLoop`.
+  2. `VerifyEngineTunnelInterface`: verifies `utunM` (discovered from read-only `GET /configs` on `mihomo.sock`) directly in Darwin via `getifaddrs` + `if_nametoindex` (`utunM != utunG`, `IFF_UP`, exact `SyntheticIpPool.HostOneIp`).
+  3. `VerifyEngineProxyListeners`: inspects `enginePid` via Darwin `libproc` (`PROC_PIDLISTFDS` + `PROC_PIDFDSOCKETINFO`) to confirm the engine owns IPv4 loopback `SOCK_STREAM` / `TSI_S_LISTEN` sockets on every required proxy port before committing SystemProxy preferences or confirming reload.
+  4. `ReadPrimaryGateways` (`PfRouteTable`): discovers primary physical next-hops restricted strictly to physical macOS uplinks (`en*`, `vlan*`, `bond*` via `if_indextoname`) for user route exclusions.
+  5. `OpenSessionDns` (`MacSessionDnsController`): opens an ephemeral `SCDynamicStore` session (`kSCDynamicStoreUseSessionKeys = true`, Shape A global resolver `order: 1`), leaving DHCP DNS keys and `preferences.plist` untouched.
+  6. `ApplySystemProxy` / `RestoreSystemProxy` (`SystemProxyReconciler`): journals touched services under `SCPreferencesLock`, retires prior journals cleanly across consecutive revisions/rollbacks, and restores only SwitchBoard-matching values while preserving intervening administrator edits.
+- **Zero `pf` and independent break-glass:** SwitchBoard never edits `pf` or `/etc/pf.conf`. `GuardOperations` validates reconfiguration before teardown, updates fault policy in place while active, reconciles `/(k+1)` split routes + live route/gateway verification across start/reload/stop/crash/rollback/unseal, and restores committed guard/SystemProxy plans on cold restart. `switchboard unseal` talks directly to `local.sock` even when Daemon is stopped, and closing/killing `switchboard-root` causes XNU and `SCDynamicStore` to drop `utunG`, its routes, and session DNS automatically.
+- **Streaming asset promotion & anchors:** `StagedAssetPromoter` streams bounded SHA-256 (`RootFilesystem.TryHashRegularFileBounded`) on status reads and enforces `MihomoConfigVerifier.VerifyProviderPayload` before touching `engine/providers/`. `AuditTipAnchorStore` enforces strict genesis (`sequence == 1` + 64 zeros) and monotonic appends; `BaselineDigestAnchorStore` updates only on operator-authenticated `local.sock` requests (`uid != 0`).

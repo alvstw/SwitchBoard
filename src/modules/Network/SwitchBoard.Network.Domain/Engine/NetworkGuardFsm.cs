@@ -42,6 +42,12 @@ public sealed record GuardState(
 public abstract record GuardEvent;
 
 public sealed record ConfigureGuard(GuardMode Mode, GuardFaultPolicy FaultPolicy, TimeSpan FaultReleaseTimeout, bool BlockIpv6) : GuardEvent;
+public sealed record ReconfigureActiveGuard(
+    long OperationId,
+    GuardFaultPolicy FaultPolicy,
+    TimeSpan FaultReleaseTimeout,
+    bool BlockIpv6,
+    string? SessionDnsKey) : GuardEvent;
 public sealed record ActivateGuard(long OperationId, bool BlockIpv6, string? DnsTarget) : GuardEvent;
 public sealed record GuardTunnelOpened(long OperationId, string InterfaceName) : GuardEvent;
 public sealed record SessionDnsRegistered(long OperationId, string SessionDnsKey) : GuardEvent;
@@ -166,6 +172,33 @@ public static class NetworkGuardFsm
                 eventName,
                 clock,
                 [new PublishGuardStatusEffect()]),
+
+            // SECURITY INVARIANT: INV-GUARD-SELFHEAL
+            // Active GuardTunnel reconfiguration happens strictly in place without closing utun_guard.
+            // While HoldingOnFault, cancel any stale fault timer and re-arm only if the updated policy releases on timeout.
+            (GuardPhase.GuardTunnelActive or GuardPhase.HoldingOnFault, ReconfigureActiveGuard reconfig)
+                when reconfig.OperationId == state.OperationId
+                     && state.ConfiguredMode == GuardMode.GuardTunnel
+                     && state.TunnelOpened
+                     && IsValidConfiguration(GuardMode.GuardTunnel, reconfig.FaultPolicy, reconfig.FaultReleaseTimeout)
+                     && (reconfig.SessionDnsKey is null || !string.IsNullOrWhiteSpace(reconfig.SessionDnsKey)) => Accept(
+                state with
+                {
+                    FaultPolicy = reconfig.FaultPolicy,
+                    FaultReleaseTimeout = reconfig.FaultReleaseTimeout,
+                    BlockIpv6 = reconfig.BlockIpv6,
+                    SessionDnsKey = reconfig.SessionDnsKey,
+                    ExpectsSessionDns = reconfig.SessionDnsKey is not null,
+                    DnsRegistered = reconfig.SessionDnsKey is not null,
+                },
+                fromName,
+                eventName,
+                clock,
+                state.Phase == GuardPhase.HoldingOnFault
+                    ? (reconfig.FaultPolicy == GuardFaultPolicy.ReleaseAfterTimeout
+                        ? [new CancelAllGuardTimersEffect(), new StartFaultReleaseTimerEffect(reconfig.FaultReleaseTimeout), new PublishGuardStatusEffect()]
+                        : [new CancelAllGuardTimersEffect(), new PublishGuardStatusEffect()])
+                    : [new PublishGuardStatusEffect()]),
 
             (GuardPhase.Open, ActivateGuard activate)
                 when state.ConfiguredMode == GuardMode.Off && activate.OperationId > state.OperationId => Accept(

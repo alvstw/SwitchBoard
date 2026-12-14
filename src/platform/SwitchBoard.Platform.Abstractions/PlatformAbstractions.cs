@@ -63,6 +63,19 @@ public interface IAuditAnchorPort
 }
 
 /// <summary>
+/// Chained audit writer for autonomous system security and recovery events emitted by module FSMs.
+/// </summary>
+public interface ISystemAuditRecorder
+{
+    ValueTask<Result<bool>> RecordSystemEventAsync(
+        ControlActionKind actionKind,
+        string target,
+        bool succeeded,
+        string? detail = null,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Bounded append-only transition telemetry store shared across all owners via Platform's public face.
 /// </summary>
 public interface IFsmTransitionStore
@@ -195,7 +208,8 @@ public sealed record AuditVerificationResultDto(
     long TipSequence,
     string TipDigestHex,
     long DroppedWithinFloorCount,
-    string? FailureDetail = null);
+    string? FailureDetail = null,
+    bool AnchorGap = false);
 
 public sealed record ListAccessTokensQuery : IQuery<Result<IReadOnlyList<AccessTokenDto>>>;
 

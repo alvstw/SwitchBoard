@@ -159,32 +159,8 @@ public sealed class RootDaemonIpcClient(string socketPath, TimeProvider? clock =
                 new(provider, fileName, stagedSourcePath, expectedSha256Hex), Json.ProviderInstallStagedRequest));
     }
 
-    public ValueTask<UnitResult> SetGuardConfigAsync(GuardMode mode, GuardFaultPolicy faultPolicy,
-        int faultReleaseTimeoutSeconds, bool blockIpv6, string? dnsTargetIpv4, CancellationToken cancellationToken = default) =>
-        ExecuteAsync(GuardSetConfig, cancellationToken, JsonSerializer.Serialize(
-            new(mode, faultPolicy, faultReleaseTimeoutSeconds, blockIpv6, dnsTargetIpv4), Json.GuardSetConfigRequest));
-
-    public ValueTask<UnitResult> ActivateGuardTunnelAsync(bool blockIpv6, string? sessionDnsTarget,
-        CancellationToken cancellationToken = default) =>
-        SetGuardConfigAsync(GuardMode.GuardTunnel, GuardFaultPolicy.HoldUntilUnseal, 30, blockIpv6, sessionDnsTarget, cancellationToken);
-
     public ValueTask<UnitResult> UnsealIdempotentlyAsync(CancellationToken cancellationToken = default) =>
         ExecuteAsync(GuardUnseal, cancellationToken);
-
-    public ValueTask<UnitResult> ApplySystemProxyAsync(int? httpPort, int? socksPort, IReadOnlyList<string> bypassHosts,
-        CancellationToken cancellationToken = default)
-    {
-        if (bypassHosts.Count > NetworkLimits.MaxBypassHosts ||
-            bypassHosts.Any(host => string.IsNullOrWhiteSpace(host) || host.Length > NetworkLimits.MaxHostLength))
-        {
-            return ValueTask.FromResult<UnitResult>(new InvalidValueError("Invalid system proxy bypass list."));
-        }
-
-        // The port supplies no generation. Root journals this marker with the settings for this application.
-        var generation = RandomNumberGenerator.GetInt32(1, int.MaxValue);
-        return ExecuteAsync(SystemProxyApply, cancellationToken, JsonSerializer.Serialize(
-            new(httpPort, socksPort, bypassHosts, generation), Json.SystemProxyApplyRequest));
-    }
 
     public async ValueTask<Result<SupervisorSystemProxyRestoreResult>> RestoreSystemProxyDetailedAsync(
         CancellationToken cancellationToken = default)

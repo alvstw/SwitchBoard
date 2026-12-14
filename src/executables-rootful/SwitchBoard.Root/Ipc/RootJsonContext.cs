@@ -16,8 +16,6 @@ namespace SwitchBoard.Root.Ipc;
 [JsonSerializable(typeof(GeodataInstallStagedRequest))]
 [JsonSerializable(typeof(GeodataStatusResponse))]
 [JsonSerializable(typeof(ProviderInstallStagedRequest))]
-[JsonSerializable(typeof(GuardSetConfigRequest))]
-[JsonSerializable(typeof(SystemProxyApplyRequest))]
 [JsonSerializable(typeof(SystemProxyRestoreResponse))]
 [JsonSerializable(typeof(AnchorAdvanceAuditTipRequest))]
 [JsonSerializable(typeof(AnchorApproveBaselineDigestRequest))]
@@ -29,6 +27,7 @@ namespace SwitchBoard.Root.Ipc;
 [JsonSerializable(typeof(AuditTipAnchor))]
 [JsonSerializable(typeof(BaselineDigestAnchor))]
 [JsonSerializable(typeof(RevisionOutcomeRecord))]
+[JsonSerializable(typeof(GeodataVerificationRecord))]
 [JsonSerializable(typeof(EngineBinaryDocument))]
 [JsonSerializable(typeof(ReleaseState))]
 internal sealed partial class RootJsonContext : JsonSerializerContext;

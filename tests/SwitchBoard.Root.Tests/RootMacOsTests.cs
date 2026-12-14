@@ -253,6 +253,46 @@ public sealed class RootMacOsTests
         Assert.Equal("2001:db8::1", gateways.Ipv6Gateway);
     }
 
+    [Fact]
+    public void PfRouteTableIgnoresRejectAndBlackholeRoutesAndEnforcesGatewayInterfaceIndex()
+    {
+        var names = new Dictionary<ushort, string> { [6] = "en0", [7] = "en1" };
+        var gwBuffer = new List<byte>();
+        // Reject (0x8) and Blackhole (0x1000) default routes on physical en0 must be skipped.
+        gwBuffer.AddRange(BuildDumpRecord(ifIndex: 6, flags: 0x3 | 0x8,
+            Ipv4SockAddr("0.0.0.0"), Ipv4SockAddr("198.51.100.8"), [0, 0, 0, 0]));
+        gwBuffer.AddRange(BuildDumpRecord(ifIndex: 6, flags: 0x3 | 0x1000,
+            Ipv4SockAddr("0.0.0.0"), Ipv4SockAddr("198.51.100.9"), [0, 0, 0, 0]));
+        gwBuffer.AddRange(BuildDumpRecord(ifIndex: 7, flags: 0x3,
+            Ipv4SockAddr("0.0.0.0"), Ipv4SockAddr("192.0.2.1"), [0, 0, 0, 0]));
+
+        var gateways = PfRouteTable.ParsePrimaryGateways(
+            gwBuffer.ToArray(),
+            guardIfIndex: 42,
+            engineIfIndex: 43,
+            resolveInterfaceName: idx => names.GetValueOrDefault(idx));
+        Assert.Equal("192.0.2.1", gateways.Ipv4Gateway);
+        Assert.Equal((ushort)7, gateways.Ipv4?.InterfaceIndex);
+        Assert.Equal("en1", gateways.Ipv4?.InterfaceName);
+
+        var expectedRoute = new RouteEntry(RoutePrefix.Create("10.0.0.0/8").Value, 7, "192.0.2.1");
+        var rejectOnly = BuildDumpRecord(ifIndex: 7, flags: 0x803 | 0x8,
+            Ipv4SockAddr("10.0.0.0"), Ipv4SockAddr("192.0.2.1"), Ipv4SockAddr("255.0.0.0"));
+        Assert.False(PfRouteTable.Contains(rejectOnly, expectedRoute));
+
+        var blackholeOnly = BuildDumpRecord(ifIndex: 7, flags: 0x803 | 0x1000,
+            Ipv4SockAddr("10.0.0.0"), Ipv4SockAddr("192.0.2.1"), Ipv4SockAddr("255.0.0.0"));
+        Assert.False(PfRouteTable.Contains(blackholeOnly, expectedRoute));
+
+        var wrongInterface = BuildDumpRecord(ifIndex: 6, flags: 0x803,
+            Ipv4SockAddr("10.0.0.0"), Ipv4SockAddr("192.0.2.1"), Ipv4SockAddr("255.0.0.0"));
+        Assert.False(PfRouteTable.Contains(wrongInterface, expectedRoute));
+
+        var matching = BuildDumpRecord(ifIndex: 7, flags: 0x803,
+            Ipv4SockAddr("10.0.0.0"), Ipv4SockAddr("192.0.2.1"), Ipv4SockAddr("255.0.0.0"));
+        Assert.True(PfRouteTable.Contains(matching, expectedRoute));
+    }
+
     [Theory]
     [InlineData("127.0.0.1", true)]
     [InlineData("198.18.0.2", true)]

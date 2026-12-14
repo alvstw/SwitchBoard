@@ -108,6 +108,26 @@ internal static partial class BoundedFile
             : new SourceReadError(ReadFault.NotAFolder, "It is not a folder.");
     }
 
+    /// <summary>
+    /// Reads the raw target bytes of a symbolic link without opening, following, or lossily decoding its target.
+    /// </summary>
+    public static Result<byte[]> ReadLinkTargetBytes(string path)
+    {
+        Span<byte> buffer = stackalloc byte[1024];
+        var length = ReadLink(path, buffer, (nuint)buffer.Length);
+        if (length < 0)
+        {
+            return NotOpened(Marshal.GetLastPInvokeError());
+        }
+
+        if (length == 0 || length >= buffer.Length)
+        {
+            return new SourceReadError(ReadFault.TooLarge, "The symbolic link target exceeds 1023 bytes.");
+        }
+
+        return buffer[..(int)length].ToArray();
+    }
+
     private static SourceReadError NotOpened(int error) => error switch
     {
         MacSystem.NoSuchEntry or MacSystem.NotADirectory => new SourceReadError(ReadFault.NotThere, "It is not there."),
@@ -128,4 +148,7 @@ internal static partial class BoundedFile
 
     [LibraryImport(MacLibraries.System, EntryPoint = "fstat$INODE64", SetLastError = true)]
     private static partial int StatusOnIntel(int descriptor, Span<byte> answer);
+
+    [LibraryImport(MacLibraries.System, EntryPoint = "readlink", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint ReadLink(string path, Span<byte> buffer, nuint size);
 }

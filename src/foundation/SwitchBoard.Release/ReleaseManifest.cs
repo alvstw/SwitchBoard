@@ -156,6 +156,8 @@ public sealed class ReleaseManifest
 {
     internal const int MaxBytes = 256 * 1024;
     public const int MaxAssetBytes = 8 * 1024 * 1024;
+    // SECURITY INVARIANT: INV-SIGNED-RELEASES. Cap signed release archive downloads at 256 MiB (ADR-016).
+    public const long MaxArchiveDownloadBytes = 256L * 1024 * 1024;
 
     private ReleaseManifest(ReleaseManifestDocument document, ReleaseVersion version, ReleaseVersion oldestUpgradable)
     {
@@ -227,7 +229,7 @@ public sealed class ReleaseManifest
             }
 
             if (artifact.ZipFileName != $"switchboard-{version}-{artifact.RuntimeIdentifier}.zip" ||
-                artifact.ZipSizeBytes <= 0 || artifact.EngineBinarySizeBytes <= 0 ||
+                artifact.ZipSizeBytes is <= 0 or > MaxArchiveDownloadBytes || artifact.EngineBinarySizeBytes <= 0 ||
                 !ReleaseFields.IsVersionLabel(artifact.EngineVersion))
             {
                 return new InvalidValueError("The artifact file name, byte sizes or engine version are invalid.");
@@ -306,10 +308,16 @@ public sealed class ReleaseManifest
 
         if (requiredDownloadUrlPrefix is not null)
         {
+            if (requiredDownloadUrlPrefix.Length == 0 || !requiredDownloadUrlPrefix.EndsWith('/'))
+            {
+                return new SecurityViolationError("The pinned release origin prefix is invalid.");
+            }
+
             foreach (var artifact in Artifacts)
             {
+                var expectedUrl = $"{requiredDownloadUrlPrefix}v{Version}/{artifact.ZipFileName}";
                 if (artifact.DownloadUrl is null ||
-                    !artifact.DownloadUrl.StartsWith(requiredDownloadUrlPrefix, StringComparison.Ordinal))
+                    !string.Equals(artifact.DownloadUrl, expectedUrl, StringComparison.Ordinal))
                 {
                     return new SecurityViolationError("The manifest artifact download URL does not match the pinned release origin.");
                 }
@@ -321,7 +329,17 @@ public sealed class ReleaseManifest
 
     private static bool IsAllowedGitHubReleaseDownloadUrl(string rawUrl, ReleaseVersion version, string expectedZipFileName)
     {
+        // Reject unnormalized segments, percent-encoding, backslashes, or control chars before Uri normalization.
+        if (rawUrl.Contains("..", StringComparison.Ordinal) ||
+            rawUrl.Contains('%') ||
+            rawUrl.Contains('\\') ||
+            rawUrl.Any(char.IsControl))
+        {
+            return false;
+        }
+
         if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri) ||
+            !string.Equals(rawUrl, uri.AbsoluteUri, StringComparison.Ordinal) ||
             uri.Scheme != Uri.UriSchemeHttps ||
             !uri.IsDefaultPort ||
             !string.IsNullOrEmpty(uri.UserInfo) ||
@@ -333,9 +351,23 @@ public sealed class ReleaseManifest
         }
 
         var expectedSuffix = $"/releases/download/v{version}/{expectedZipFileName}";
-        return uri.AbsolutePath.EndsWith(expectedSuffix, StringComparison.Ordinal) &&
-               uri.AbsolutePath.Count(c => c == '/') == 6;
+        if (!uri.AbsolutePath.EndsWith(expectedSuffix, StringComparison.Ordinal) ||
+            uri.AbsolutePath.Count(c => c == '/') != 6)
+        {
+            return false;
+        }
+
+        var prefixSegments = uri.AbsolutePath[..^expectedSuffix.Length].Split('/');
+        return prefixSegments.Length == 3 &&
+               prefixSegments[0].Length == 0 &&
+               IsGitHubPathSegment(prefixSegments[1]) &&
+               IsGitHubPathSegment(prefixSegments[2]);
     }
+
+    private static bool IsGitHubPathSegment(string segment) =>
+        segment is { Length: >= 1 and <= 100 } &&
+        segment is not ("." or "..") &&
+        segment.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
     public bool TryGetArtifact(string rid, [NotNullWhen(true)] out ReleaseArtifactRecord? artifact)
     {

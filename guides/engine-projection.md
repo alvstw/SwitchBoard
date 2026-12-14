@@ -85,9 +85,9 @@ Unprivileged `SwitchBoard.Daemon` fetches remote proxy and rule providers and st
 | Provider Kind | Allowed Extensions | Schema / Payload Enforcement |
 | --- | --- | --- |
 | `proxy` | `.yaml` only | Closed exact-case block-YAML (`MihomoProjectionWhitelist.ProxyProviderFileSchema`, single top-level `proxies` sequence of `ProxyItemSchema` maps checked against `ProxyAllowedKeysByType` and global `ForbiddenKeys`, `private-key` restricted exclusively to `type: wireguard`, zero anchors/aliases/flow maps/tags/escape smuggling, max 16 MiB). Non-`.yaml` proxy providers are rejected. |
-| `rule` | `.yaml` | Closed exact-case block-YAML (`MihomoProjectionWhitelist.RuleProviderFileSchema`, single top-level `payload` sequence of safe scalars, zero anchors/aliases/flow maps/tags, max 16 MiB). |
-| `rule` | `.txt` | Strict UTF-8 plain text containing zero NUL, control (except `\n`/`\r`), Bidi, format, private-use, or surrogate code points (max 16 MiB). |
-| `rule` | `.mrs` | Non-empty binary blob beginning with the verified Zstandard frame magic `28 B5 2F FD` (max 16 MiB). |
+| `rule` | `.yaml` | Closed exact-case block-YAML (`MihomoProjectionWhitelist.RuleProviderFileSchema`, single top-level `payload` sequence of safe scalars, zero anchors/aliases/flow maps/tags, max 16 MiB). Classical rule entries are scanned for `GEOIP`/`GEOSITE`/`ASN` geodata dependencies. |
+| `rule` | `.txt` | Strict UTF-8 plain text containing zero NUL, control (except `\n`/`\r`), Bidi, format, private-use, or surrogate code points (max 16 MiB). Classical rule entries are scanned for `GEOIP`/`GEOSITE`/`ASN` geodata dependencies. |
+| `rule` | `.mrs` | **Rejected (suspended for alpha, `ADR-017`).** Upstream `mrs_reader.go` allocates from embedded decompressed lengths; binary `.mrs` providers remain refused until a bounded Zstd + MRS structural verifier exists (`guides/planned.md`). |
 
 ## 3. Audited macOS-Safe Candidates (Not Yet Modeled — Excluded Until Added to Domain)
 

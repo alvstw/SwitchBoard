@@ -29,9 +29,6 @@ public sealed record GeodataStatusEntry(GeodataKind Kind, long SizeBytes, string
 public sealed record GeodataStatusResponse(IReadOnlyList<GeodataStatusEntry> Entries);
 public sealed record ProviderInstallStagedRequest(string ProviderKind, string FileName, string StagedSourcePath,
     string ExpectedSha256Hex);
-public sealed record GuardSetConfigRequest(GuardMode Mode, GuardFaultPolicy FaultPolicy = GuardFaultPolicy.HoldUntilUnseal,
-    int FaultReleaseTimeoutSeconds = 30, bool BlockIpv6 = true, string? DnsTargetIpv4 = null);
-public sealed record SystemProxyApplyRequest(int? HttpPort, int? SocksPort, string[] BypassHosts, long Generation);
 public sealed record SystemProxyRestoreResponse(int RestoredCount, IReadOnlyList<PreservedProxyEdit> PreservedAdminEdits,
     IReadOnlyList<ProxyService> UnresolvedServices);
 public sealed record AnchorAdvanceAuditTipRequest(long NextSequence, string ExpectedPreviousHashHex, string NewTipHashHex);

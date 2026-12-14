@@ -432,10 +432,14 @@ public sealed class FullStackE2EIntegrationTests
         public IRootEngineController Controller => this;
         public Result<EngineExecutable> ResolveEngineExecutable() => new EngineExecutable("/fixture/engine", new string('a', 64));
         public Result<string> VerifyEngineBinary(EngineExecutable engine) => engine.Sha256Hex;
+        public UnitResult VerifyActiveConfigAssets(long? expectedRevision = null, bool allowPendingTransition = false) => UnitResult.Success();
+        public Result<string?> ResolveVerifiedEngineDigestForGeodata() => Result.Success<string?>(null);
+        public ValueTask<Result<string?>> ValidateStagedGeodataOfflineAsync(SwitchBoard.Network.Contracts.Configuration.GeodataKind kind,
+            ReadOnlyMemory<byte> verifiedBytes, CancellationToken ct) => ValueTask.FromResult(Result.Success<string?>(null));
         public ValueTask<UnitResult> ValidateConfigOfflineAsync(EngineExecutable engine, string stagedConfigPath,
             string expectedProviderRootPath, string geodataDir, CancellationToken ct) => ValueTask.FromResult(UnitResult.Success());
 
-        public Result<int> StartEngineProcess(EngineExecutable engine, long generation)
+        public Result<int> StartEngineProcess(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false)
         {
             _generation = generation;
             return 1234;
@@ -481,6 +485,7 @@ public sealed class FullStackE2EIntegrationTests
     private sealed class Dns : ISessionDnsHandle
     {
         public string Key => "fixture";
+        public void UpdateTarget(string dnsTargetIpv4) { }
         public void Dispose() { }
     }
 
@@ -491,8 +496,10 @@ public sealed class FullStackE2EIntegrationTests
         public long DroppedPacketCount => 0;
         public bool IsDraining { get; private set; } = true;
         public void Dispose() => IsDraining = false;
+        public void UpdateGuardRoutes(bool blockIpv6, IReadOnlyList<RoutePrefix> guardRoutes) { }
         public void InstallEngineSplitRoutes(string engineInterfaceName, IReadOnlyList<RoutePrefix> engineRoutes,
-            IReadOnlyList<RoutePrefix> excludeRoutes, string? primaryIpv4Gateway, string? primaryIpv6Gateway)
+            IReadOnlyList<RoutePrefix> excludeRoutes, string? primaryIpv4Gateway, string? primaryIpv6Gateway,
+            ushort primaryIpv4InterfaceIndex = 0, ushort primaryIpv6InterfaceIndex = 0)
         {
         }
         public bool VerifyEngineSplitRoutes() => true;

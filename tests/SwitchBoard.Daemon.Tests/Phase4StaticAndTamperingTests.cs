@@ -188,7 +188,7 @@ public sealed class Phase4StaticAndTamperingTests
             Assert.True(reading.IsRead);
             Assert.Equal(2, reading.Members.Count);
             var member = Assert.Single(reading.Members, item => item.Identity.Value == identity);
-            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))), member.Fingerprint.Value);
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData([0x00, .. File.ReadAllBytes(path)])), member.Fingerprint.Value);
             return inventory.Digest;
         }
 

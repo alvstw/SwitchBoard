@@ -13,7 +13,8 @@ using SwitchBoard.Root.MacOS.Native;
 namespace SwitchBoard.Root.Storage;
 
 public sealed record RevisionOutcomeRecord(long ActiveRevision, long PreviousGoodRevision, long LastOperationId,
-    string LastOutcome, DateTimeOffset UpdatedAtUtc, int SchemaVersion = 1, long? InFlightRevision = null);
+    string LastOutcome, DateTimeOffset UpdatedAtUtc, int SchemaVersion = 1, long? InFlightRevision = null,
+    bool IsRollback = false);
 
 public sealed record CompiledRevisionCandidate(
     NetworkConfiguration Configuration,

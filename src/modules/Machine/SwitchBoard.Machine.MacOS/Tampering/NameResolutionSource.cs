@@ -13,5 +13,6 @@ internal sealed class NameResolutionSource(
 {
     protected override UnitResult Read(WatchedMembers members, CancellationToken cancellationToken) =>
         WatchedFiles.ReadHosts(members, hostsFile)
-            .Bind(() => WatchedFiles.ReadFolder(members, resolverDirectory, "resolver", string.Empty, cancellationToken));
+            .Bind(() => WatchedFiles.ReadFolder(members, resolverDirectory, "resolver", string.Empty, cancellationToken,
+                skipLinks: false, recordLinks: true));
 }

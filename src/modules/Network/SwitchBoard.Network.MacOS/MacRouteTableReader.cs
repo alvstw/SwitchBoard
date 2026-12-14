@@ -278,8 +278,9 @@ public sealed partial class MacRouteTableReader(TimeProvider clock) : IRouteSurv
 
     private static string FormatFlags(int flags)
     {
-        ReadOnlySpan<int> masks = [Up, 2, Host, 0x800, 0x10000, 0x20000, 0x400, Reject, Scoped];
-        const string letters = "UGHScWLRI";
+        // Include RTF_BLACKHOLE (0x1000 -> 'B') alongside RTF_REJECT ('R') so leak audit excludes blackhole routes.
+        ReadOnlySpan<int> masks = [Up, 2, Host, 0x800, 0x10000, 0x20000, 0x400, Reject, 0x1000, Scoped];
+        const string letters = "UGHScWLRBI";
         Span<char> text = stackalloc char[letters.Length];
         var count = 0;
         for (var i = 0; i < masks.Length; i++)

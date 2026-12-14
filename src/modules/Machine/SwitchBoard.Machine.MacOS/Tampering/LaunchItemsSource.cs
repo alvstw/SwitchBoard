@@ -20,7 +20,7 @@ internal sealed class LaunchItemsSource(
     protected override UnitResult Read(WatchedMembers members, CancellationToken cancellationToken)
     {
         UnitResult ReadScope(string folder, string scope) =>
-            WatchedFiles.ReadFolder(members, folder, scope, ".plist", cancellationToken);
+            WatchedFiles.ReadFolder(members, folder, scope, ".plist", cancellationToken, skipLinks: false, recordLinks: true);
 
         return ReadScope(launchDaemons, "system-daemon")
             .Bind(() => ReadScope(launchAgents, "system-agent"))

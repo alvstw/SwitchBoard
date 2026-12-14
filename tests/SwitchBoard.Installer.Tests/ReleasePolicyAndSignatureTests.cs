@@ -289,6 +289,39 @@ public sealed class ReleasePolicyAndSignatureTests
     }
 
     [Theory]
+    [InlineData("https://github.com/owner/repo/../evil/releases/download/v0.3.0/" + Zip)]
+    [InlineData("https://github.com/owner/repo/%2e%2e/releases/download/v0.3.0/" + Zip)]
+    [InlineData("https://github.com/owner/repo/releases/download/v0.3.0/" + Zip + "?x=1")]
+    public void DownloadUrlTraversalAndEncodedPathsAreRejectedByReleaseManifest(string badUrl)
+    {
+        var doc = Document() with { Artifacts = [Document().Artifacts[0] with { DownloadUrl = badUrl }] };
+        Assert.IsType<InvalidValueError>(ReleaseManifest.ParseAndValidate(Encode(doc)).Error);
+    }
+
+    [Fact]
+    public void ReleaseManifestEnforcesThe256MiBArchiveDownloadBoundAndExactOriginEquality()
+    {
+        var atLimit = Document() with
+        {
+            Artifacts = [Document().Artifacts[0] with { ZipSizeBytes = ReleaseManifest.MaxArchiveDownloadBytes }],
+        };
+        var valid = ReleaseManifest.ParseAndValidate(Encode(atLimit));
+        Assert.True(valid.IsSuccess);
+        Assert.True(valid.Value.ValidateChannelFreshness(
+            atLimit.PublishedAtUtc.AddMinutes(1),
+            requiredDownloadUrlPrefix: Origin).IsSuccess);
+        Assert.IsType<SecurityViolationError>(valid.Value.ValidateChannelFreshness(
+            atLimit.PublishedAtUtc.AddMinutes(1),
+            requiredDownloadUrlPrefix: "https://github.com/other/switchboard/releases/download/").Error);
+
+        var overLimit = Document() with
+        {
+            Artifacts = [Document().Artifacts[0] with { ZipSizeBytes = ReleaseManifest.MaxArchiveDownloadBytes + 1 }],
+        };
+        Assert.IsType<InvalidValueError>(ReleaseManifest.ParseAndValidate(Encode(overLimit)).Error);
+    }
+
+    [Theory]
     [InlineData("\"schemaVersion\":1", "\"schemaVersion\":1,\"schemaVersion\":1")]
     [InlineData("\"zipSizeBytes\":123", "\"zipSizeBytes\":123,\"zipSize\\u0042ytes\":123")]
     [InlineData("+00:00", "+01:00")]

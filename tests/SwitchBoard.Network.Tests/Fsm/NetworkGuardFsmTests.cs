@@ -279,4 +279,57 @@ public sealed class NetworkGuardFsmTests
         Assert.False(NetworkGuardFsm.Step(active, new ConfigureGuard(GuardMode.GuardTunnel, GuardFaultPolicy.HoldUntilUnseal, TimeSpan.FromSeconds(30), BlockIpv6: false), T0).Accepted);
         Assert.False(NetworkGuardFsm.Step(active, new ConfigureGuard(GuardMode.GuardTunnel, GuardFaultPolicy.ReleaseAfterTimeout, TimeSpan.FromSeconds(1), BlockIpv6: true), T0).Accepted);
     }
+
+    [Theory]
+    [InlineData(GuardPhase.GuardTunnelActive)]
+    [InlineData(GuardPhase.HoldingOnFault)]
+    public void ReconfigureActiveGuard_UpdatesIpv6DnsAndPolicyInPlaceWithoutClosingGuard(GuardPhase phase)
+    {
+        var active = new GuardState(
+            phase,
+            OperationId: 7,
+            ConfiguredMode: GuardMode.GuardTunnel,
+            FaultPolicy: GuardFaultPolicy.HoldUntilUnseal,
+            FaultReleaseTimeout: TimeSpan.FromSeconds(30),
+            BlockIpv6: true,
+            GuardInterfaceName: "utun9",
+            SessionDnsKey: "State:/Network/Service/sb/DNS",
+            ExpectsSessionDns: true,
+            TunnelOpened: true,
+            DnsRegistered: true);
+
+        // Matching OperationId updates in place without closing utun_guard.
+        var updated = NetworkGuardFsm.Step(
+            active,
+            new ReconfigureActiveGuard(7, GuardFaultPolicy.ReleaseAfterTimeout, TimeSpan.FromSeconds(60), BlockIpv6: false, "State:/Network/Service/sb/DNS-2"),
+            T0);
+
+        Assert.True(updated.Accepted);
+        Assert.Equal(phase, updated.NextState.Phase);
+        Assert.Equal(7L, updated.NextState.OperationId);
+        Assert.False(updated.NextState.BlockIpv6);
+        Assert.Equal(GuardFaultPolicy.ReleaseAfterTimeout, updated.NextState.FaultPolicy);
+        Assert.Equal(TimeSpan.FromSeconds(60), updated.NextState.EffectiveFaultReleaseTimeout);
+        Assert.Equal("State:/Network/Service/sb/DNS-2", updated.NextState.SessionDnsKey);
+        Assert.DoesNotContain(updated.Effects, static e => e is CloseGuardTunnelEffect or StopSessionDnsOverrideEffect);
+        if (phase == GuardPhase.HoldingOnFault)
+        {
+            Assert.Contains(updated.Effects, static e => e is CancelAllGuardTimersEffect);
+            Assert.Contains(updated.Effects, static e => e is StartFaultReleaseTimerEffect { Duration.TotalSeconds: 60 });
+
+            var holdPolicy = NetworkGuardFsm.Step(
+                updated.NextState,
+                new ReconfigureActiveGuard(7, GuardFaultPolicy.HoldUntilUnseal, TimeSpan.FromSeconds(30), BlockIpv6: false, "State:/Network/Service/sb/DNS-2"),
+                T0);
+            Assert.True(holdPolicy.Accepted);
+            Assert.Contains(holdPolicy.Effects, static e => e is CancelAllGuardTimersEffect);
+            Assert.DoesNotContain(holdPolicy.Effects, static e => e is StartFaultReleaseTimerEffect);
+        }
+
+        // Stale/mismatched OperationId and Open phase must be rejected.
+        Assert.False(NetworkGuardFsm.Step(active,
+            new ReconfigureActiveGuard(8, GuardFaultPolicy.HoldUntilUnseal, TimeSpan.FromSeconds(30), BlockIpv6: true, null), T0).Accepted);
+        Assert.False(NetworkGuardFsm.Step(GuardState.Initial,
+            new ReconfigureActiveGuard(0, GuardFaultPolicy.HoldUntilUnseal, TimeSpan.FromSeconds(30), BlockIpv6: true, null), T0).Accepted);
+    }
 }

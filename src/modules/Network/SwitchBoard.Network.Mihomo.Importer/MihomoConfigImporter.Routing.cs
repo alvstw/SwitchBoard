@@ -247,7 +247,6 @@ internal sealed partial class LegacyConfiguration
         {
             null or "yaml" => RuleSetFormat.Structured,
             "text" => RuleSetFormat.PlainText,
-            "mrs" => RuleSetFormat.Binary,
             _ => Invalid<RuleSetFormat>(fields, "format"),
         };
         return Checked(RuleProviderSpec.Create(EntityId.NewGuidV7(clock), source.Name, source.Kind, behavior, format,

@@ -1274,6 +1274,16 @@ public sealed record ExitSpec
 
         return new ExitSpec(id, name, protocol, server, port, udp, excludeFromAutoProbe, options, secretRef);
     }
+
+    // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+    // Retaining a write-only exit secret is permitted only when the authentication destination, protocol,
+    // and transport/TLS security options are unchanged.
+    public bool HasSameCredentialBinding(ExitSpec other) =>
+        other is not null
+        && Protocol == other.Protocol
+        && Server == other.Server
+        && Port == other.Port
+        && Options.HasSameCredentialBinding(other.Options);
 }
 
 public sealed record ProxyProviderSpec
@@ -1475,6 +1485,15 @@ public sealed record RuleProviderSpec
         if (!Enum.IsDefined(format))
         {
             return new InvalidValueError("Unsupported rule set format.", nameof(format));
+        }
+
+        // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG
+        // Binary .mrs rule providers are suspended until a bounded Zstd + MRS structural verifier exists (ADR-017).
+        if (format == RuleSetFormat.Binary)
+        {
+            return new InvalidValueError(
+                "Binary '.mrs' rule providers are suspended until bounded format verification is implemented.",
+                nameof(format));
         }
 
         if (remoteUrlSecretRef is { Value: var secretGuid } && secretGuid == Guid.Empty)

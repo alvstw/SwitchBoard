@@ -105,7 +105,7 @@ public sealed class MihomoConfigImporterTests
             health-check: {enable: true, url: https://check.example.com/ping, interval: 120, lazy: false}
           Offline: {type: file, path: proxies/local.yaml}
         rule-providers:
-          Domains: {type: http, url: "{{RuleUrl}}", interval: 7200, behavior: domain, format: mrs}
+          Domains: {type: http, url: "{{RuleUrl}}", interval: 7200, behavior: domain, format: yaml}
           Networks: {type: file, path: rules/local.txt, behavior: ipcidr, format: text}
           Custom: {type: file, path: rules/custom.yaml, behavior: classical, format: yaml}
         """;
@@ -231,7 +231,7 @@ public sealed class MihomoConfigImporterTests
         Assert.Equal(RuleUrl, imported.ExtractedSecrets[Assert.IsType<SecretReference>(rules[0].RemoteUrlSecretRef)]);
         Assert.Equal(7200, rules[0].RefreshIntervalSeconds);
         Assert.Equal(RuleSetBehavior.Domain, rules[0].Behavior);
-        Assert.Equal(RuleSetFormat.Binary, rules[0].Format);
+        Assert.Equal(RuleSetFormat.Structured, rules[0].Format);
         Assert.Equal(ProviderSourceKind.LocalFile, rules[1].SourceKind);
         Assert.Equal("rules/local.txt", rules[1].LocalFilePath?.Value);
         Assert.Null(rules[1].RemoteUrlSecretRef);
@@ -477,6 +477,23 @@ public sealed class MihomoConfigImporterTests
             Assert.DoesNotContain(credential, error.Message, StringComparison.Ordinal);
             Assert.DoesNotContain(credential, error.Detail ?? string.Empty, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void Import_RejectsSuspendedBinaryMrsRuleProviderFormat()
+    {
+        const string yaml = """
+            rule-providers:
+              Blocked:
+                type: file
+                path: rules/blocked.mrs
+                behavior: domain
+                format: mrs
+            rules:
+              - MATCH,DIRECT
+            """;
+        var result = new MihomoConfigImporter().Import(yaml, Clock);
+        Assert.IsType<InvalidValueError>(result.Error);
     }
 
     private static EngineConfigImportResult Import(string yaml)

@@ -94,10 +94,13 @@ public sealed class MihomoProcessLauncher : IEngineProcessRunner
 
                 EngineFiles.EnsurePrivateDirectory(_home);
                 // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
-                // The live engine resolves assets relative to -d. Refuse missing materializations before launch.
-                foreach (var asset in MihomoOfflineValidator.RequiredAssets(Encoding.UTF8.GetString(bytes)))
+                // The live engine resolves assets relative to -d. Refuse missing or structurally invalid geodata
+                // across both the active config and all referenced classical rule providers before launch.
+                var assetsCheck = MihomoOfflineValidator.VerifyRequiredGeodataInDirectory(
+                    Encoding.UTF8.GetString(bytes), providers, _home, useEngineFileNames: true);
+                if (assetsCheck.IsFailure)
                 {
-                    using var file = EngineFiles.OpenRegular(Path.Combine(_home, asset), 64 * 1024 * 1024);
+                    return assetsCheck.Error;
                 }
 
                 // SECURITY INVARIANT: INV-ROOT-CONTROLLER-ISOLATED & INV-ROOT-CLOSED-CONFIG

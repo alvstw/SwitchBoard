@@ -71,8 +71,6 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
     public static UnitResult VerifyYaml(string yaml, string? expectedProviderRootPath = null) =>
         VerifyYaml(yaml, new MihomoVerificationPolicy(expectedProviderRootPath));
 
-    private static ReadOnlySpan<byte> ZstdFrameMagic => [0x28, 0xB5, 0x2F, 0xFD];
-
     // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG & INV-NO-PRIV-DOWNLOADS
     // Enforces the same closed block-YAML and per-protocol ProxyItem whitelist on promoted proxy-provider
     // and rule-provider files so untrusted provider payloads cannot smuggle forbidden keys, private-key file reads,
@@ -141,15 +139,11 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
 
             if (fileName.EndsWith(".mrs", StringComparison.Ordinal))
             {
-                if (payload.Length < ZstdFrameMagic.Length || !payload[..ZstdFrameMagic.Length].SequenceEqual(ZstdFrameMagic))
-                {
-                    return new SecurityViolationError("Binary rule provider '.mrs' must begin with a valid Zstandard frame header.");
-                }
-
-                return UnitResult.Success();
+                return new SecurityViolationError(
+                    "Binary rule provider '.mrs' is suspended until bounded format verification is implemented.");
             }
 
-            return new InvalidValueError("Rule provider files must use '.yaml', '.txt', or '.mrs'.");
+            return new InvalidValueError("Rule provider files must use '.yaml' or '.txt'.");
         }
 
         return new InvalidValueError("Unsupported provider kind.");
@@ -707,7 +701,34 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
                         $"Provider 'path' must reside strictly inside '{requiredProviderPrefix}' at line {lineNumber}.");
                 }
 
+                if (frame.Schema == SchemaId.RuleProviderEntry
+                    && !(scalar.Value.EndsWith(".yaml", StringComparison.Ordinal)
+                         || scalar.Value.EndsWith(".txt", StringComparison.Ordinal)))
+                {
+                    return new SecurityViolationError(
+                        $"Rule provider 'path' must use '.yaml' or '.txt' (binary '.mrs' is suspended) at line {lineNumber}.");
+                }
+
+                if (frame.Schema == SchemaId.ProxyProviderEntry
+                    && !scalar.Value.EndsWith(".yaml", StringComparison.Ordinal))
+                {
+                    return new SecurityViolationError(
+                        $"Proxy provider 'path' must use '.yaml' at line {lineNumber}.");
+                }
+
                 frame.SawProviderPath = true;
+            }
+
+            return UnitResult.Success();
+        }
+
+        // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG
+        if (frame.Schema == SchemaId.RuleProviderEntry && string.Equals(key, "format", StringComparison.Ordinal))
+        {
+            if (scalar.Value is not ("yaml" or "text"))
+            {
+                return new SecurityViolationError(
+                    $"Rule provider 'format' must be 'yaml' or 'text' (got '{scalar.Value}') at line {lineNumber}.");
             }
 
             return UnitResult.Success();
@@ -1341,6 +1362,18 @@ public sealed class MihomoConfigVerifier : IEngineConfigVerifier
 
         scalar = new ParsedScalar(raw.ToString(), IsQuoted: false);
         return UnitResult.Success();
+    }
+
+    internal static bool TryDecodeScalarValue(ReadOnlySpan<char> raw, out string decoded)
+    {
+        if (TryParseScalar(raw.Trim(), lineNumber: 1, out var parsed).IsSuccess)
+        {
+            decoded = parsed.Value;
+            return true;
+        }
+
+        decoded = string.Empty;
+        return false;
     }
 
     private static UnitResult TryReadDoubleQuoted(

@@ -11,7 +11,8 @@ public sealed record AuditStoreState(
     AuditDigest TipDigest,
     long DroppedWithinFloorCount,
     long? LastDroppedSequence,
-    AuditDigest? LastDroppedDigest);
+    AuditDigest? LastDroppedDigest,
+    long? LastAnchoredSequence = null);
 
 public interface IControlAuditRepository
 {
@@ -20,6 +21,8 @@ public interface IControlAuditRepository
     ValueTask<Result<AuditStoreState>> GetStateAsync(CancellationToken cancellationToken = default);
 
     ValueTask<UnitResult> AppendAsync(ControlAuditEntry entry, CancellationToken cancellationToken = default);
+
+    ValueTask<UnitResult> RecordAnchoredSequenceAsync(long anchoredSequence, CancellationToken cancellationToken = default);
 
     ValueTask<Result<IReadOnlyList<ControlAuditEntry>>> QueryAsync(
         long afterSequence,

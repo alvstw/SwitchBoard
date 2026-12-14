@@ -215,9 +215,10 @@ public sealed class SwitchBoardCliAppTests
 
     [Theory]
     [InlineData('c', 'b')]
+    [InlineData('a', 'b')]
     [InlineData('a', 'g')]
     [InlineData('a', 'B')]
-    public async Task ApprovalNeverContactsRootForDifferentInventoryOrInvalidAnchor(char observed, char anchor)
+    public async Task ApprovalNeverContactsRootForDifferentInventoryOrMismatchedAnchor(char observed, char anchor)
     {
         var stub = new Stub(Prepared(new string(observed, 64), new string(anchor, 64)));
         var result = await stub.RunAsync("machine", "tampering", "approve", "--seen-digest", Seen);
@@ -228,9 +229,9 @@ public sealed class SwitchBoardCliAppTests
     }
 
     [Fact]
-    public async Task RootRefusalLeavesThePinUnconfirmedAndOnlyTheComputedDigestIsForwarded()
+    public async Task RootRefusalLeavesThePinUnconfirmedAndOnlyTheVerifiedSeenDigestIsForwarded()
     {
-        var stub = new Stub(Prepared(Seen, Anchor)) { PinError = new(ErrorCode.Forbidden, "Denied.") };
+        var stub = new Stub(Prepared(Seen, Seen)) { PinError = new(ErrorCode.Forbidden, "Denied.") };
         var result = await stub.RunAsync("--sandbox-root", "/private/tmp/fixture/", "machine", "tampering",
             "approve", "--seen-digest", Seen, "--json");
         result.AssertFailure(1, "Forbidden: Denied.\nPin unconfirmed. Run switchboard machine tampering show.");
@@ -245,7 +246,7 @@ public sealed class SwitchBoardCliAppTests
             Assert.Equal(RootLocal, pin.Socket);
             Assert.Equal("/private/tmp/fixture" + LocalPath, pin.Path);
             Assert.Equal(AnchorApproveBaselineDigest, pin.Request.Command);
-            Assert.Equal($$"""{"digestSha256Hex":"{{Anchor}}"}""", pin.Request.PayloadJson);
+            Assert.Equal($$"""{"digestSha256Hex":"{{Seen}}"}""", pin.Request.PayloadJson);
         });
         Assert.NotEqual(stub.Calls[0].Request.RequestId, stub.Calls[1].Request.RequestId);
     }

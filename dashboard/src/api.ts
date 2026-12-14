@@ -109,6 +109,10 @@ export type ControlActionKind =
   | 'RecoveryCircuitReset'
   | 'GuardUnsealed'
   | 'BaselineApproved'
+  | 'PostureRegressed'
+  | 'TamperingDriftDetected'
+  | 'BaselineAnchorMismatch'
+  | 'RecoveryActionRecorded'
 export type EngineState =
   | 'Stopped'
   | 'VerifyingBinary'

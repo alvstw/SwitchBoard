@@ -228,6 +228,24 @@ public sealed partial class NetworkConfigHandlers(
             }
             else
             {
+                // SECURITY INVARIANT: INV-SECRETS-ISOLATED (ADR-017 3A)
+                // Never allow retaining or reusing an exit's write-only secret unless it matches the currently active
+                // exit's exact secret version and endpoint/protocol/TLS binding (blocks historical removed-exit reuse).
+                if (reference.OwnerKind == SecretOwnerKind.Exit)
+                {
+                    var priorExit = active?.Exits.FirstOrDefault(e => e.Id == reference.OwnerId);
+                    var candidateExit = config.Exits.FirstOrDefault(e => e.Id == reference.OwnerId);
+                    if (priorExit is null
+                        || priorExit.SecretRef is null
+                        || priorExit.SecretRef != reference.SecretId
+                        || candidateExit is null
+                        || !priorExit.HasSameCredentialBinding(candidateExit))
+                    {
+                        return new SecurityViolationError(
+                            "Retaining an exit secret requires matching the active exit's current secret version, server, port, protocol, and transport security.");
+                    }
+                }
+
                 existing.Add(reference);
             }
         }
@@ -393,7 +411,9 @@ public sealed partial class NetworkConfigHandlers(
         {
             switch (status.LastOutcomeName)
             {
-                case "Rejected": return ConfigApplyOutcome.Rejected;
+                case "Rejected":
+                case "Interrupted":
+                    return ConfigApplyOutcome.Rejected;
                 case "RolledBack": return ConfigApplyOutcome.RolledBack;
                 case "RollbackFailed": return ConfigApplyOutcome.RollbackFailed;
                 case "Committed": break;

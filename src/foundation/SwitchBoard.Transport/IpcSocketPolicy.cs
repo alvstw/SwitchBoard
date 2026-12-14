@@ -26,9 +26,10 @@ public static class IpcSocketPolicy
     public static readonly TimeSpan AssetIoDeadline = TimeSpan.FromSeconds(30);
     public static readonly TimeSpan ConfigApplyDeadline = TimeSpan.FromSeconds(60);
 
-    // SECURITY INVARIANT: INV-ROOT-CONTROLLER-ISOLATED & INV-ROOT-ANCHORS & INV-NO-PRIV-DOWNLOADS
+    // SECURITY INVARIANT: INV-ROOT-CONTROLLER-ISOLATED & INV-ROOT-ANCHORS & INV-NO-PRIV-DOWNLOADS & INV-GUARD-SELFHEAL
     // Daemon may advance the monotonic audit tip, install Daemon-materialized geodata/provider files,
-    // and invoke the 4 Root-mediated controller operations; Daemon may NEVER approve baseline digests.
+    // invoke the 4 Root-mediated controller operations, and invoke closing commands (GuardUnseal, SystemProxyRestore);
+    // Daemon may NEVER approve baseline digests or write guard/SystemProxy state outside verified committed revisions.
     private static readonly FrozenSet<IpcCommandKind> RootDaemonAllowed = FrozenSet.ToFrozenSet(
     [
         IpcCommandKind.RootGetStatus,
@@ -41,9 +42,7 @@ public static class IpcSocketPolicy
         IpcCommandKind.GeodataInstallStaged,
         IpcCommandKind.GeodataGetStatus,
         IpcCommandKind.ProviderInstallStaged,
-        IpcCommandKind.GuardSetConfig,
         IpcCommandKind.GuardUnseal,
-        IpcCommandKind.SystemProxyApply,
         IpcCommandKind.SystemProxyRestore,
         IpcCommandKind.AnchorAdvanceAuditTip,
         IpcCommandKind.AnchorReadAuditTip,
@@ -129,8 +128,10 @@ public static class IpcSocketPolicy
 
     public static TimeSpan DeadlineFor(IpcCommandKind command) => command switch
     {
-        IpcCommandKind.ConfigSubmitRevision or IpcCommandKind.ConfigApply or IpcCommandKind.ConfigImportApply => ConfigApplyDeadline,
-        IpcCommandKind.GeodataFetch or IpcCommandKind.ProviderSync or IpcCommandKind.UpdateCheck => AssetIoDeadline,
+        IpcCommandKind.ConfigSubmitRevision or IpcCommandKind.ConfigApply or IpcCommandKind.ConfigImportApply
+            or IpcCommandKind.ConfigRollback => ConfigApplyDeadline,
+        IpcCommandKind.GeodataFetch or IpcCommandKind.GeodataInstallStaged or IpcCommandKind.ProviderSync
+            or IpcCommandKind.ProviderInstallStaged or IpcCommandKind.UpdateCheck => AssetIoDeadline,
         _ => DefaultIoDeadline,
     };
 

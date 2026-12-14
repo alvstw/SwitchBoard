@@ -467,7 +467,8 @@ public sealed class MihomoCompilerAndVerifierTests
         Assert.True(MihomoConfigVerifier.VerifyProviderPayload("proxy", "sub.yaml", Encoding.UTF8.GetBytes(validProxyProvider)).IsSuccess);
         Assert.True(MihomoConfigVerifier.VerifyProviderPayload("rule", "rules.yaml", "payload:\n  - \"example.com\"\n"u8).IsSuccess);
         Assert.True(MihomoConfigVerifier.VerifyProviderPayload("rule", "rules.txt", "example.com\nexample.org\n"u8).IsSuccess);
-        Assert.True(MihomoConfigVerifier.VerifyProviderPayload("rule", "rules.mrs", [0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x01]).IsSuccess);
+        // Binary .mrs rule providers are suspended under ADR-017 2A even with valid Zstd magic.
+        Assert.IsType<SecurityViolationError>(MihomoConfigVerifier.VerifyProviderPayload("rule", "rules.mrs", [0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x01]).Error);
 
         string[] hostileProxyPayloads =
         [
@@ -776,7 +777,7 @@ public sealed class MihomoCompilerAndVerifierTests
             ProviderName.Create("Remote Rules").Value,
             ProviderSourceKind.Remote,
             RuleSetBehavior.Domain,
-            RuleSetFormat.Binary,
+            RuleSetFormat.Structured,
             remoteUrlSecretRef: remoteSecretRef).Value;
         var localRuleProvider = RuleProviderSpec.Create(
             EntityId.NewGuidV7(clock),
@@ -817,7 +818,7 @@ public sealed class MihomoCompilerAndVerifierTests
             MihomoConstants.DefaultProviderRootPath,
             MihomoConstants.RuleProviderSubdirectory,
             "Remote Rules",
-            "mrs");
+            "yaml");
         var expectedRuleLocalPath = MihomoConfigCompiler.BuildMaterializedProviderPath(
             MihomoConstants.DefaultProviderRootPath,
             MihomoConstants.RuleProviderSubdirectory,
@@ -1319,6 +1320,236 @@ public sealed class MihomoCompilerAndVerifierTests
                 stack.Push((spec.ChildSchema, -1, true, null, null));
             }
         }
+    }
+
+    [Fact]
+    public void MihomoGeodataCatalog_DecodesEscapedRuleScalarsAndUsesUpstreamCountryMmdbCasing()
+    {
+        const string yaml = """
+            geodata-mode: false
+            geo-auto-update: false
+            rules:
+              - "\u0047EOIP,CN,DIRECT"
+              - "\x47EOSITE,cn,DIRECT"
+              - "IP-ASN,13335,DIRECT"
+            """;
+
+        var assets = MihomoGeodataCatalog.RequiredAssets(yaml);
+        Assert.Equal(["Country.mmdb", "geosite.dat", "ASN.mmdb"],
+            assets.Select(static a => a.EngineFileName).ToArray());
+    }
+
+    [Fact]
+    public void GeodataCatalog_VerifiesMmdbAndV2RayProtobufStructureAndScansRuleProviders()
+    {
+        var validMmdb = BuildSpecValidMmdb("GeoLite2-Country", withPointerDedup: false);
+        var validMmdbWithPointers = BuildSpecValidMmdb("GeoLite2-ASN", withPointerDedup: true);
+        Assert.True(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.CountryMmdb, validMmdb).IsSuccess);
+        Assert.True(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.AsnMmdb, validMmdbWithPointers).IsSuccess);
+        Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.CountryMmdb, "not-an-mmdb"u8).Error);
+
+        // Old fake ASCII metadata substring must be rejected by the real binary MMDB metadata decoder.
+        byte[] fakeAsciiMmdb = [.. new byte[32], 0xAB, 0xCD, 0xEF, .. "MaxMind.com"u8, 0xE2, .. "node_count record_size"u8];
+        Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.CountryMmdb, fakeAsciiMmdb).Error);
+
+        // Non-zero 16-byte separator after the search tree must be rejected.
+        var badSeparator = validMmdb.ToArray();
+        badSeparator[6] = 0xFF;
+        Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.CountryMmdb, badSeparator).Error);
+
+        // Trailing garbage after the MMDB metadata map must be rejected.
+        byte[] trailingMmdb = [.. validMmdb, 0x00];
+        Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.CountryMmdb, trailingMmdb).Error);
+
+        // Incompatible types for recognized maxminddb-golang Metadata fields must be rejected for BOTH MMDB kinds.
+        var badDbType = BuildMmdbWithCustomField(("database_type", [0xA1, 0x2A]));
+        var badBuildEpoch = BuildMmdbWithCustomField(("build_epoch", [0x41, (byte)'1']));
+        var badLanguagesType = BuildMmdbWithCustomField(("languages", [0xA1, 0x01]));
+        var badLanguagesElem = BuildMmdbWithCustomField(("languages", [0x01, 0x04, 0xA1, 0x01]));
+        var badDescriptionType = BuildMmdbWithCustomField(("description", [0x42, (byte)'e', (byte)'n']));
+        var badDescriptionVal = BuildMmdbWithCustomField(("description", [0xE1, 0x42, (byte)'e', (byte)'n', 0xA1, 0x01]));
+        var validBuildEpoch = BuildMmdbWithCustomField(("build_epoch", [0x04, 0x02, 0x65, 0x53, 0xF1, 0x00]));
+        Assert.True(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.CountryMmdb, validBuildEpoch).IsSuccess);
+        foreach (var badMmdb in new[] { badDbType, badBuildEpoch, badLanguagesType, badLanguagesElem, badDescriptionType, badDescriptionVal })
+        {
+            Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.CountryMmdb, badMmdb).Error);
+            Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.AsnMmdb, badMmdb).Error);
+        }
+
+        // Rich valid V2Ray GeoIP (CN + CIDR IPv4) and GeoSite (CN + Domain + Attribute).
+        byte[] validGeoIp =
+        [
+            0x0A, 0x10,
+            0x0A, 0x02, (byte)'C', (byte)'N',
+            0x12, 0x08, 0x0A, 0x04, 198, 51, 100, 0, 0x10, 24,
+            0x18, 0x00,
+        ];
+        byte[] validGeoSite =
+        [
+            0x0A, 0x1B,
+            0x0A, 0x02, (byte)'C', (byte)'N',
+            0x12, 0x15,
+            0x08, 0x02,
+            0x12, 0x0A, .. "example.cn"u8,
+            0x1A, 0x05, 0x0A, 0x01, (byte)'a', 0x10, 0x01,
+        ];
+        Assert.True(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoIp, validGeoIp).IsSuccess);
+        Assert.True(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoSite, validGeoSite).IsSuccess);
+        Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoIp, [0x08, 0x01]).Error);
+        Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoSite, [0x0A, 0x10, 0x0A, 0x02]).Error);
+
+        // Missing CN entry (US-only) must be rejected because upstream mihomo verifies both datasets by loading "cn".
+        byte[] usOnlyDat = [0x0A, 0x04, 0x0A, 0x02, (byte)'U', (byte)'S'];
+        Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoIp, usOnlyDat).Error);
+        Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoSite, usOnlyDat).Error);
+
+        // Unusable GeoSite entries (empty Domain, empty Full, leading dot ".cn", bad regex "[", Perl lookahead "(?=a)") must be rejected.
+        byte[] emptyDomain = [0x0A, 0x08, 0x0A, 0x02, (byte)'C', (byte)'N', 0x12, 0x02, 0x08, 0x02];
+        byte[] emptyFull = [0x0A, 0x08, 0x0A, 0x02, (byte)'C', (byte)'N', 0x12, 0x02, 0x08, 0x03];
+        byte[] leadingDotDomain = [0x0A, 0x0D, 0x0A, 0x02, (byte)'C', (byte)'N', 0x12, 0x07, 0x08, 0x02, 0x12, 0x03, (byte)'.', (byte)'c', (byte)'n'];
+        byte[] invalidRegex = [0x0A, 0x0B, 0x0A, 0x02, (byte)'C', (byte)'N', 0x12, 0x05, 0x08, 0x01, 0x12, 0x01, (byte)'['];
+        byte[] perlLookaheadRegex = [0x0A, 0x0F, 0x0A, 0x02, (byte)'C', (byte)'N', 0x12, 0x09, 0x08, 0x01, 0x12, 0x05, .. "(?=a)"u8];
+        foreach (var badSite in new[] { emptyDomain, emptyFull, leadingDotDomain, invalidRegex, perlLookaheadRegex })
+        {
+            Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoSite, badSite).Error);
+        }
+
+        // Trailing corrupt/unknown field after country_code (bad IP length 3, IPv4 prefix 33, unknown domain enum 4) must be rejected.
+        byte[] badIpLen = [0x0A, 0x0D, 0x0A, 0x02, (byte)'C', (byte)'N', 0x12, 0x07, 0x0A, 0x03, 1, 2, 3, 0x10, 24];
+        byte[] badPrefix = [0x0A, 0x0E, 0x0A, 0x02, (byte)'C', (byte)'N', 0x12, 0x08, 0x0A, 0x04, 1, 2, 3, 4, 0x10, 33];
+        byte[] badDomainEnum = [0x0A, 0x0A, 0x0A, 0x02, (byte)'C', (byte)'N', 0x12, 0x04, 0x08, 0x04, 0x12, 0x00];
+        Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoIp, badIpLen).Error);
+        Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoIp, badPrefix).Error);
+        Assert.IsType<SecurityViolationError>(MihomoGeodataCatalog.VerifyGeodataIntegrity(GeodataKind.GeoSite, badDomainEnum).Error);
+
+        // Rule scanning must trim whitespace around rule tokens (matching upstream mihomo rules/common/base.go).
+        var yamlProvider = "payload:\n  - \"SRC-GEOIP , CN\"\n  - \"(AND,( GEOSITE , ads ),( DOMAIN , a.test ))\"\n  - \"SRC-IP-ASN , 13335\"\n"u8;
+        var mmdbAssets = MihomoGeodataCatalog.RequiredAssetsForRuleProvider("rules.yaml", yamlProvider, geodataMode: false);
+        Assert.Equal([GeodataKind.CountryMmdb, GeodataKind.GeoSite, GeodataKind.AsnMmdb], mmdbAssets.Select(a => a.Kind).ToArray());
+
+        var datAssets = MihomoGeodataCatalog.RequiredAssetsForRuleProvider("rules.txt", "  GEOIP , US\n"u8, geodataMode: true);
+        Assert.Equal([GeodataKind.GeoIp], datAssets.Select(a => a.Kind).ToArray());
+
+        const string configYaml = """
+            rule-providers:
+              a:
+                type: file
+                behavior: classical
+                format: yaml
+                path: "/Library/Application Support/SwitchBoard/engine/providers/rule/a.yaml"
+            """;
+        Assert.Equal(["/Library/Application Support/SwitchBoard/engine/providers/rule/a.yaml"],
+            MihomoGeodataCatalog.ReferencedRuleProviderPaths(configYaml));
+    }
+
+    private static byte[] BuildMmdbWithCustomField((string Key, byte[] EncodedValue) extra)
+    {
+        using var ms = new MemoryStream();
+        ms.Write([0x00, 0x00, 0x01, 0x00, 0x00, 0x01]);
+        ms.Write(new byte[16]);
+        ms.Write([0xAB, 0xCD, 0xEF, .. "MaxMind.com"u8]);
+        void WriteStr(string s)
+        {
+            var utf8 = Encoding.UTF8.GetBytes(s);
+            ms.WriteByte((byte)(0x40 | utf8.Length));
+            ms.Write(utf8);
+        }
+
+        var replacesDbType = extra.Key == "database_type";
+        ms.WriteByte(replacesDbType ? (byte)0xE6 : (byte)0xE7);
+        WriteStr("node_count");
+        ms.Write([0xC1, 0x01]);
+        WriteStr("record_size");
+        ms.Write([0xA1, 0x18]);
+        WriteStr("ip_version");
+        ms.Write([0xA1, 0x06]);
+        WriteStr("binary_format_major_version");
+        ms.Write([0xA1, 0x02]);
+        WriteStr("binary_format_minor_version");
+        ms.Write([0xA0]);
+        if (!replacesDbType)
+        {
+            WriteStr("database_type");
+            WriteStr("GeoLite2-Country");
+        }
+
+        WriteStr(extra.Key);
+        ms.Write(extra.EncodedValue);
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildSpecValidMmdb(string databaseType, bool withPointerDedup)
+    {
+        using var ms = new MemoryStream();
+        // 6-byte search tree (node_count=1, record_size=24: left=1, right=1) + 16-byte all-zero data separator.
+        ms.Write([0x00, 0x00, 0x01, 0x00, 0x00, 0x01]);
+        ms.Write(new byte[16]);
+        ms.Write([0xAB, 0xCD, 0xEF, .. "MaxMind.com"u8]);
+        var metadataStart = (int)ms.Position;
+
+        void WriteStr(string s)
+        {
+            var utf8 = Encoding.UTF8.GetBytes(s);
+            ms.WriteByte((byte)(0x40 | utf8.Length));
+            ms.Write(utf8);
+        }
+
+        ms.WriteByte(withPointerDedup ? (byte)0xE8 : (byte)0xE6);
+        WriteStr("node_count");
+        ms.Write([0xC1, 0x01]); // uint32(1)
+        WriteStr("record_size");
+        ms.Write([0xA1, 0x18]); // uint16(24)
+        WriteStr("ip_version");
+        ms.Write([0xA1, 0x06]); // uint16(6)
+        WriteStr("binary_format_major_version");
+        ms.Write([0xA1, 0x02]); // uint16(2)
+        WriteStr("binary_format_minor_version");
+        ms.Write([0xA0]); // uint16(0)
+        WriteStr("database_type");
+        WriteStr(databaseType);
+        if (withPointerDedup)
+        {
+            WriteStr("languages");
+            ms.Write([0x01, 0x04]); // extended type 11 (Array), size 1 -> ctrl=0x01, ext=4
+            var enOffset = (int)ms.Position - metadataStart;
+            WriteStr("en");
+            WriteStr("description");
+            ms.WriteByte(0xE1); // map with 1 entry whose key is an MMDB pointer to "en"
+            ms.Write([(byte)(0x20 | ((enOffset >> 8) & 0x07)), (byte)(enOffset & 0xFF)]);
+            WriteStr("Synthetic DB");
+        }
+
+        return ms.ToArray();
+    }
+
+    [Fact]
+    public void BinaryMrsRuleProvidersAreRejectedAcrossDomainAndYamlVerifier()
+    {
+        var clock = new FixedTimeProvider(BaseUtc);
+        var domainResult = RuleProviderSpec.Create(
+            EntityId.NewGuidV7(clock),
+            ProviderName.Create("BinarySet").Value,
+            ProviderSourceKind.LocalFile,
+            RuleSetBehavior.Domain,
+            RuleSetFormat.Binary,
+            localFilePath: SafeRelativeFilePath.Create("rules/set.mrs").Value);
+        Assert.IsType<InvalidValueError>(domainResult.Error);
+
+        const string mrsYaml = """
+            mixed-port: 7890
+            allow-lan: false
+            bind-address: "127.0.0.1"
+            mode: rule
+            rule-providers:
+              bin:
+                type: file
+                behavior: domain
+                format: mrs
+                path: "/Library/Application Support/SwitchBoard/engine/providers/rule/set.mrs"
+            rules:
+              - "MATCH,DIRECT"
+            """;
+        Assert.IsType<SecurityViolationError>(MihomoConfigVerifier.VerifyYaml(mrsYaml).Error);
     }
 
     private static string FindRepositoryRoot()

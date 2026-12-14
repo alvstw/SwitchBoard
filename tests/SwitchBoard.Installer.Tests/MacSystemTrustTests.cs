@@ -149,4 +149,21 @@ public sealed class MacSystemTrustTests
         Assert.Equal(expectedLive, InstallerTls.ShouldInstallTrust(false, trustSystemCa, installing, prior));
         Assert.False(InstallerTls.ShouldInstallTrust(true, trustSystemCa, installing, prior));
     }
+
+    [Theory]
+    [InlineData(false, null, false)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, null, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public void RollbackRemovesSystemTrustOnlyWhenCurrentOperationNewlyOptedIn(
+        bool trustSystemCa, bool? wasTrusted, bool expectedRollback)
+    {
+        var prior = wasTrusted is { } trusted
+            ? new CaTrustRecord(1, Fingerprint, "ssl", "switchboard.localhost", trusted, new FixedTimeProvider().GetUtcNow())
+            : null;
+        Assert.Equal(expectedRollback, InstallerTls.ShouldRollbackNewTrust(false, trustSystemCa, prior));
+        Assert.False(InstallerTls.ShouldRollbackNewTrust(true, trustSystemCa, prior));
+    }
 }

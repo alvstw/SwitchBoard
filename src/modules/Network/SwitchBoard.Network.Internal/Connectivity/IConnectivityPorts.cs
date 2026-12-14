@@ -55,6 +55,17 @@ public interface IDirectPathProbe
 }
 
 /// <summary>
+/// Unprivileged local DNS pre-resolution validator ensuring an outbound HTTPS hostname resolves
+/// exclusively to public IPv4/IPv6 addresses before forwarding a single-exit delay test (ADR-017 4B).
+/// </summary>
+public interface IOutboundHostValidator
+{
+    ValueTask<UnitResult> ValidatePublicHostAsync(
+        Uri uri,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>
 /// Durable recovery state combining policy, independent circuit-breaker latch, and persisted action timestamps.
 /// </summary>
 public sealed record PersistedRecoveryState(

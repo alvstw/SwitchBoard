@@ -11,9 +11,25 @@ using SwitchBoard.Root.MacOS.SystemProxy;
 namespace SwitchBoard.Root.MacOS.Network;
 
 /// <summary>
+/// One observed non-tunnel primary default gateway bound to its physical Darwin interface identity.
+/// </summary>
+public sealed record PrimaryGateway(string Address, ushort InterfaceIndex, string InterfaceName);
+
+/// <summary>
 /// Observed non-tunnel primary default gateways discovered from the Darwin routing table.
 /// </summary>
-public sealed record PrimaryGateways(string? Ipv4Gateway, string? Ipv6Gateway);
+public sealed record PrimaryGateways(PrimaryGateway? Ipv4, PrimaryGateway? Ipv6)
+{
+    public PrimaryGateways(string? ipv4Gateway, string? ipv6Gateway)
+        : this(
+            ipv4Gateway is not null ? new PrimaryGateway(ipv4Gateway, 0, string.Empty) : null,
+            ipv6Gateway is not null ? new PrimaryGateway(ipv6Gateway, 0, string.Empty) : null)
+    {
+    }
+
+    public string? Ipv4Gateway => Ipv4?.Address;
+    public string? Ipv6Gateway => Ipv6?.Address;
+}
 
 /// <summary>
 /// Unified macOS host network adapter consolidating guard tunnel lifecycle, kernel engine-tunnel

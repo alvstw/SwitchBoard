@@ -316,7 +316,11 @@ public sealed class OperationalScenarioIntegrationTests
             var diagnostic = transitions.EnumerateArray().Single(t => t.GetProperty("eventName").GetString() == "RecoveryActionFailed");
             Assert.Equal(full ? "private diagnostic" : null, diagnostic.GetProperty("detail").GetString());
             var map = await app.JsonAsync(Get, Routing + "/map", token);
-            foreach (var detail in new[] { "Work", "Tokyo 01", "git.example.com", "tokyo.example.test" })
+            // ADR-016 Decision 1C: group and exit labels are visible to Observe/Operate consistently with
+            // /v1/network/routing/groups, while rule matchers and exit server hosts remain Administer-only.
+            foreach (var visibleLabel in new[] { "Work", "Tokyo 01" })
+                Assert.Contains(visibleLabel, map.GetRawText(), StringComparison.Ordinal);
+            foreach (var detail in new[] { "git.example.com", "tokyo.example.test" })
                 Assert.Equal(full, map.GetRawText().Contains(detail, StringComparison.Ordinal));
         }
 
@@ -445,26 +449,49 @@ public sealed class OperationalScenarioIntegrationTests
         Assert.False(failed.GetProperty("valid").GetBoolean());
         Assert.Contains("Required geodata assets are missing: GeoSite.", failed.GetProperty("errors").EnumerateArray()
             .Select(error => error.GetString()));
-        var data = "synthetic geosite asset"u8.ToArray();
-        var source = Path.Combine(Path.GetDirectoryName(app.StorePath)!, "fixture.dat");
-        await File.WriteAllBytesAsync(source, data);
+        var data = new byte[] { 0x0A, 0x04, 0x0A, 0x02, (byte)'C', (byte)'N' };
         var digest = Convert.ToHexStringLower(SHA256.HashData(data));
-        var import = new { kind = "GeoSite", localSourcePath = source, expectedSha256Hex = digest };
-        var refused = await app.JsonAsync(Post, Geo + "/import", admin, import with { expectedSha256Hex = new string('0', 64) }, Forbidden);
-        Assert.Equal("SecurityViolation", refused.GetProperty("code").GetString());
-        Assert.Empty((await app.JsonAsync(Get, Geo, admin)).GetProperty("installed").EnumerateArray());
-        var promoted = await app.JsonAsync(Post, Geo + "/import", admin, import);
-        var asset = Assert.Single((await app.JsonAsync(Get, Geo, admin)).GetProperty("installed").EnumerateArray());
-        Assert.True(JsonElement.DeepEquals(promoted, asset));
-        Assert.Equal("Geodata", asset.GetProperty("assetKind").GetString());
-        Assert.Equal("GeoSite", asset.GetProperty("name").GetString());
-        Assert.Equal(digest, asset.GetProperty("sha256Hex").GetString());
-        Assert.Equal(data.Length, asset.GetProperty("sizeBytes").GetInt64());
-        var installed = Path.Combine(Path.GetDirectoryName(app.StorePath)!, "../engine/geodata/geosite.dat");
-        Assert.Equal(data, await File.ReadAllBytesAsync(installed));
-        var valid = await app.JsonAsync(Post, Config + "/validate", admin, input);
-        Assert.True(valid.GetProperty("valid").GetBoolean());
-        Assert.Empty(valid.GetProperty("errors").EnumerateArray());
+        // M4: importing files inside SwitchBoard's own installation tree must fail closed.
+        var insideTree = Path.Combine(Path.GetDirectoryName(app.StorePath)!, "fixture.dat");
+        await File.WriteAllBytesAsync(insideTree, data);
+        var insideRefused = await app.JsonAsync(Post, Geo + "/import", admin,
+            new { kind = "GeoSite", localSourcePath = insideTree, expectedSha256Hex = digest }, Forbidden);
+        Assert.Equal("SecurityViolation", insideRefused.GetProperty("code").GetString());
+
+        var externalDir = Directory.CreateTempSubdirectory("sb-geodata-ext-");
+        try
+        {
+            // H-04: corrupt geodata with matching SHA-256 must fail structural verification before promotion.
+            var corruptData = "synthetic geosite asset"u8.ToArray();
+            var corruptPath = Path.Combine(externalDir.FullName, "corrupt.dat");
+            await File.WriteAllBytesAsync(corruptPath, corruptData);
+            var corruptRefused = await app.JsonAsync(Post, Geo + "/import", admin,
+                new { kind = "GeoSite", localSourcePath = corruptPath, expectedSha256Hex = Convert.ToHexStringLower(SHA256.HashData(corruptData)) }, Forbidden);
+            Assert.Equal("SecurityViolation", corruptRefused.GetProperty("code").GetString());
+
+            var source = Path.Combine(externalDir.FullName, "fixture.dat");
+            await File.WriteAllBytesAsync(source, data);
+            var import = new { kind = "GeoSite", localSourcePath = source, expectedSha256Hex = digest };
+            var refused = await app.JsonAsync(Post, Geo + "/import", admin, import with { expectedSha256Hex = new string('0', 64) }, Forbidden);
+            Assert.Equal("SecurityViolation", refused.GetProperty("code").GetString());
+            Assert.Empty((await app.JsonAsync(Get, Geo, admin)).GetProperty("installed").EnumerateArray());
+            var promoted = await app.JsonAsync(Post, Geo + "/import", admin, import);
+            var asset = Assert.Single((await app.JsonAsync(Get, Geo, admin)).GetProperty("installed").EnumerateArray());
+            Assert.True(JsonElement.DeepEquals(promoted, asset));
+            Assert.Equal("Geodata", asset.GetProperty("assetKind").GetString());
+            Assert.Equal("GeoSite", asset.GetProperty("name").GetString());
+            Assert.Equal(digest, asset.GetProperty("sha256Hex").GetString());
+            Assert.Equal(data.Length, asset.GetProperty("sizeBytes").GetInt64());
+            var installed = Path.Combine(Path.GetDirectoryName(app.StorePath)!, "../engine/geodata/geosite.dat");
+            Assert.Equal(data, await File.ReadAllBytesAsync(installed));
+            var valid = await app.JsonAsync(Post, Config + "/validate", admin, input);
+            Assert.True(valid.GetProperty("valid").GetBoolean());
+            Assert.Empty(valid.GetProperty("errors").EnumerateArray());
+        }
+        finally
+        {
+            externalDir.Delete(recursive: true);
+        }
     }
 
     [Fact]
@@ -907,7 +934,13 @@ public sealed class OperationalScenarioIntegrationTests
 
         public Result<EngineExecutable> ResolveEngineExecutable() => Engine.ResolveEngineExecutable();
         public Result<string> VerifyEngineBinary(EngineExecutable engine) => Engine.VerifyEngineBinary(engine);
-        public Result<int> StartEngineProcess(EngineExecutable engine, long generation) => Engine.StartEngineProcess(engine, generation);
+        public UnitResult VerifyActiveConfigAssets(long? expectedRevision = null, bool allowPendingTransition = false) =>
+            Engine.VerifyActiveConfigAssets(expectedRevision, allowPendingTransition);
+        public Result<string?> ResolveVerifiedEngineDigestForGeodata() => Engine.ResolveVerifiedEngineDigestForGeodata();
+        public ValueTask<Result<string?>> ValidateStagedGeodataOfflineAsync(SwitchBoard.Network.Contracts.Configuration.GeodataKind kind,
+            ReadOnlyMemory<byte> verifiedBytes, CancellationToken ct) => Engine.ValidateStagedGeodataOfflineAsync(kind, verifiedBytes, ct);
+        public Result<int> StartEngineProcess(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false) =>
+            Engine.StartEngineProcess(engine, generation, expectedRevision, allowPendingTransition);
         public UnitResult SendSigTerm(int pid) => Engine.SendSigTerm(pid);
         public UnitResult SendSigKill(int pid) => Engine.SendSigKill(pid);
         public Result<SystemProxyRestoreReport> RestoreSystemProxy() => Engine.RestoreSystemProxy();

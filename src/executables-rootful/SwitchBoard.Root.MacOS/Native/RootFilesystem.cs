@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 using static SwitchBoard.Root.MacOS.Native.DarwinNative;
@@ -203,6 +204,48 @@ public sealed class RootFilesystem
         }
 
         return bytes;
+    }
+
+    public bool TryHashRegularFileBounded(string path, int maxBytes, out long size, out string sha256Hex)
+    {
+        size = 0;
+        sha256Hex = string.Empty;
+        using var file = OpenFile(path);
+        if (file is null)
+        {
+            return false;
+        }
+
+        var fileSize = Inspect(file).Size;
+        if (fileSize < 0 || fileSize > maxBytes)
+        {
+            throw new IOException("File exceeds the permitted length.");
+        }
+
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[64 * 1024];
+        long offset = 0;
+        while (offset < fileSize)
+        {
+            var chunk = (int)Math.Min(buffer.Length, fileSize - offset);
+            var count = RandomAccess.Read(file, buffer.AsSpan(0, chunk), offset);
+            if (count == 0)
+            {
+                throw new EndOfStreamException();
+            }
+
+            hash.AppendData(buffer, 0, count);
+            offset += count;
+        }
+
+        if (RandomAccess.GetLength(file) != fileSize)
+        {
+            throw new IOException("File changed during the read.");
+        }
+
+        size = fileSize;
+        sha256Hex = Convert.ToHexStringLower(hash.GetHashAndReset());
+        return true;
     }
 
     public void PlaceFileAtomically(string path, ReadOnlySpan<byte> content, int mode = PrivateFile, uint group = 0)

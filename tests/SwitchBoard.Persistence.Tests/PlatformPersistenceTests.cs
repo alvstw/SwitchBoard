@@ -46,7 +46,9 @@ public sealed class PlatformPersistenceTests
     public async Task ConnectionsUseWalAndForeignKeysAndTablesRejectWrongStorageTypes()
     {
         using var store = await TestStore.CreateAsync();
-        Assert.Equal("3.54.0", store.Text("SELECT sqlite_version()"));
+        var rawVersion = store.Text("SELECT sqlite_version()");
+        Assert.True(Version.TryParse(rawVersion, out var sqliteVersion) && sqliteVersion >= new Version(3, 44, 0),
+            $"Expected system libsqlite3 >= 3.44.0 (STRICT tables and ordered group_concat), got '{rawVersion}'.");
         Assert.Equal("wal", store.Text("PRAGMA journal_mode"));
         Assert.Equal(1, store.Scalar("PRAGMA foreign_keys"));
         Assert.Equal(0, store.Scalar("""

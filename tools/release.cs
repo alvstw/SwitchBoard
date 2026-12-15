@@ -455,16 +455,32 @@ static void Package(Dictionary<string, string> options)
             throw new InvalidDataException("Engine executable SHA-256 does not match the pinned release.");
         }
 
-        const string notice = "documents/THIRD-PARTY-LICENSES.md";
-        var noticePath = Path.Combine(repository, "release", notice);
+        string[] shippedDocs =
+        [
+            "documents/THIRD-PARTY-LICENSES.md",
+            "documents/INSTALL.md",
+            "documents/OPERATING.md",
+            "documents/LEGACY-UNINSTALL.md",
+            "documents/ENGINE-PROJECTION.md",
+        ];
         var summary = options.GetValueOrDefault("notes");
-        if (File.ReadAllText(noticePath).Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase) ||
-            summary?.Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase) == true)
+        if (summary?.Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase) == true)
         {
             throw new InvalidDataException("Release documents must not refer to repository instructions.");
         }
 
-        File.Copy(noticePath, Path.Combine(stage, notice));
+        foreach (var doc in shippedDocs)
+        {
+            var docPath = Path.Combine(repository, "release", doc);
+            var text = File.ReadAllText(docPath);
+            if (text.Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("Release documents must not refer to repository instructions.");
+            }
+
+            File.Copy(docPath, Path.Combine(stage, doc));
+        }
+
         const string notes = "documents/RELEASE-NOTES.md";
         File.WriteAllText(Path.Combine(stage, notes), $"# SwitchBoard {version}\n\n{summary}\n");
 
@@ -478,7 +494,7 @@ static void Package(Dictionary<string, string> options)
         Publish("executables", "Daemon", daemon);
         var dashboardNames = BuildAndStageDashboard(repository, stage);
 
-        string[] names = [cli, daemon, installer, root, notes, notice, engineName, .. dashboardNames];
+        string[] names = [cli, daemon, installer, root, notes, .. shippedDocs, engineName, .. dashboardNames];
         var files = names.ToDictionary(name => name, name => Digest(Path.Combine(stage, name)));
         if (files[engineName] != engineDigest)
         {

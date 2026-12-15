@@ -1,101 +1,58 @@
-# SwitchBoard @VERSION@
+# SwitchBoard
 
-SwitchBoard is a management service for macOS. Its first feature is **Managed Network**, with network
-tunnelling: it puts a guarded front on [mihomo](https://github.com/MetaCubeX/mihomo), which does the tunnelling,
-and watches that this Mac's network is what you meant it to be. It also reads how this Mac itself is protected.
+SwitchBoard is a local management service for macOS. It gives engineers a guarded control plane, a local HTTPS dashboard, and a scriptable CLI for **Managed Network** tunnelling on top of `mihomo`, together with read-only macOS security posture and tampering monitoring.
 
-mihomo has to run as root, because it creates a tunnel device and edits the routing table. Its own control
-interface can do anything to it, and is usually open to every program on the machine. SwitchBoard puts a guarded
-front on that: you get a dashboard and an API that ask for an access token, record every change, and can only do
-a short list of things to the engine. mihomo itself, your rules, and your proxies stay exactly as they are.
+SwitchBoard ships as signed, self-contained native macOS binaries for Apple silicon (`osx-arm64`) and Intel (`osx-x64`) with a pinned `mihomo` engine and bundled dashboard. No .NET runtime or external package manager is required.
 
-Throughout these documents mihomo is called **the engine**.
+## What SwitchBoard does
 
-## What you have
+- **Managed Network:** Imports existing `mihomo` YAML configurations, stores revisions as immutable numbered snapshots, isolates proxy credentials from public reads, switches exits and proxy groups, runs live macOS routing and leak audits, and monitors connectivity with configurable recovery modes (`Off`, `Watch`, `Auto`).
+- **Mac security posture:** Reads 18 macOS security protections without elevated privileges or child processes, reporting exact observed states and unread reasons.
+- **Tampering baseline:** Hashes 8 watched macOS system sets and pins operator-approved baselines to a root-owned anchor so drift is detected across scans.
+- **Chained audit trail and scoped access:** Records every control action in a SHA-256 hash-chained audit log anchored on the root supervisor, and separates browser sessions from `Observe`, `Operate`, and `Administer` Bearer tokens.
 
-A zip, **`@RELEASE@.zip`**. Unzipped, it is a folder, `@RELEASE@`, with five parts and these documents:
+## Security model
 
-| Part | What it is |
-| --- | --- |
-| `installer/` | `installer/switchboard-install`, the installer. You run it from this folder; it does not install itself. |
-| `daemon/` | `daemon/SwitchBoard.Daemon`, the API, with its settings file and the database library it loads |
-| `cli/` | `cli/switchboard`, the command an administrator issues access tokens with |
-| `web/` | `web/SwitchBoard.WebGateway`, which serves the dashboard and passes its requests to the daemon |
-| `dashboard/` | The dashboard itself: the web page's files. It is the one part that is not a program |
-| `manifest.json` | The SHA-256 of every file here. The installer refuses a folder that does not match it. |
+- **Privilege separation:** The unprivileged daemon (`_switchboard`) serves the HTTPS API and dashboard, owns the SQLite database, and performs all outbound fetches (geodata, remote providers, and signed update feeds). A minimal root supervisor (`switchboard-root`) manages only the pinned engine process, macOS routes, ephemeral session DNS, and monotonic anchors, with zero outbound downloads.
+- **Closed engine configuration:** Every compiled engine revision passes a strict allowlist that strips legacy controller endpoints, forbids privileged downloads and arbitrary root file reads, and validates offline with `mihomo -t` inside a zero-network macOS Seatbelt sandbox before cutover.
+- **Zero-`pf` guard and independent break-glass:** SwitchBoard never edits `pf` or `/etc/pf.conf`. Guard routes and ephemeral `SCDynamicStore` session DNS clear automatically when `switchboard-root` stops, and `switchboard unseal` talks directly to `switchboard-root` even if the daemon is down.
+- **Loopback-only Name-Constrained HTTPS:** The dashboard and API bind only to `127.0.0.1:7780` and `[::1]:7780` at `https://switchboard.localhost:7780`, backed by a per-Mac local Root CA constrained to `DNS:switchboard.localhost` and single-use 30-second CLI login nonces.
 
-Each of the four programs is one executable file, run directly and not through `dotnet`. The installer and the
-web gateway are compiled to native code and carry what they need of .NET inside them; the daemon and the
-`switchboard` command carry the whole .NET runtime inside their own files. None of them needs a .NET runtime
-on the Mac.
+## Quick start
+
+1. Download the four files for your Mac (`switchboard-<VERSION>-<RID>.zip`, `release-manifest.json`, `release-manifest.sig`, and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/alvstw/SwitchBoard-releases/releases).
+2. Verify the SHA-256 checksums before unpacking:
 
 ```sh
-cd @RELEASE@
-./installer/switchboard-install --version      # says @VERSION@
-sudo ./installer/switchboard-install plan      # shows what installing would do, and changes nothing
+grep -E "(osx-arm64|release-manifest)" SHA256SUMS.txt | shasum -a 256 -c -
 ```
 
-The end of the release's name says which kind of Mac it is for: `osx-arm64` is Apple silicon, `osx-x64` is Intel.
+3. If this Mac runs legacy SwitchBoard 0.3.x, follow [Remove legacy SwitchBoard 0.3.x](docs/LEGACY-UNINSTALL.md) first.
+4. Install SwitchBoard following [Install SwitchBoard](docs/INSTALL.md).
+5. Import your configuration, open the dashboard with `switchboard ui`, and manage daily operations with [Operate SwitchBoard](docs/OPERATING.md).
 
-If macOS refuses to run the installer, see "If macOS will not run it" in `INSTALL.md`. Keep the folder after
-installing: checking, upgrading, and removing the installation are done from it.
+## Documentation
 
-## What runs after installation
-
-Three programs, started at boot, whoever is logged in:
-
-```
-  your browser                                              other devices
-       |                                                          |
-       v                                                          v
-  web gateway  ---->  daemon  ---->  engine (mihomo)  <---- proxy port, DNS
-  port 7781           port 7780      Unix socket only        (unchanged)
-  this Mac only       this Mac only  no control port at all
-```
-
-| Program | Runs as | What it does |
-| --- | --- | --- |
-| **Engine** | root | mihomo, with your own configuration. Carries the traffic. |
-| **Daemon** | `_switchboard`, an account made for it | The API. Checks tokens, applies changes to the engine, keeps the audit trail. |
-| **Web gateway** | `_switchboard_web`, another account made for it | Serves the dashboard to your browser and passes its requests to the daemon. |
-
-You use it through the **dashboard** at `https://switchboard.localhost:7781`, or through the API at
-`https://127.0.0.1:7780`. Both are served over TLS, each with a key and a certificate made on this Mac, and both
-need an access token, which an administrator issues with the `switchboard` command.
-
-## The documents
-
-| Document | What it is |
+| Guide | Purpose |
 | --- | --- |
-| `README.md` | This page |
-| `HOW-IT-WORKS.md` | What each part does, what is put where, and why |
-| `WHAT-THE-INSTALLER-DOES.md` | Everything the installer reads, changes, and starts, step by step, and what it never does |
-| `INSTALL.md` | Installing, step by step, and what to do if macOS will not run the installer |
-| `OPERATING.md` | Day-to-day use, upgrading, removing, and what to do when something is wrong |
-| `RELEASE-NOTES.md` | What changed in each release, and how to move to it from the one before |
+| [Remove legacy SwitchBoard 0.3.x](docs/LEGACY-UNINSTALL.md) | Back up legacy configuration, remove legacy browser trust and `local.switchboard.*` services, and confirm a clean host before installing 1.0 |
+| [Install SwitchBoard](docs/INSTALL.md) | Verify signed downloads, rehearse in a sandbox, install on macOS, trust the local CA, upgrade, repair, roll back, or uninstall |
+| [Operate SwitchBoard](docs/OPERATING.md) | Open the dashboard, import and manage configuration revisions, control the engine, inspect posture and tampering, manage tokens and audit logs, and run break-glass recovery |
+| [Engine configuration projection (`mihomo v1.19.35`)](docs/ENGINE-PROJECTION.md) | Exact allowlist of permitted and forbidden `mihomo` parameters on macOS and the security reason for each rule |
+| [Third-party licenses](docs/THIRD-PARTY-LICENSES.md) | License notices for bundled libraries and the pinned `mihomo` engine |
 
-Read them in this order:
+## Release verification and update channels
 
-1. **`HOW-IT-WORKS.md`** to understand what you are about to install. It is worth ten minutes.
-2. **`WHAT-THE-INSTALLER-DOES.md`** before you run anything as root: every change, in order.
-3. **`INSTALL.md`** to get it running.
-4. **`OPERATING.md`** once it runs.
+Every published release carries two independent cryptographic checks:
 
-If you already run an earlier release, start with **`RELEASE-NOTES.md`** instead.
+1. **SwitchBoard ECDSA P-384 signature:** `release-manifest.sig` and the signed channel manifests under `https://alvstw.github.io/SwitchBoard-releases/channels/` (`stable`, `beta`, `alpha`) are signed with ECDSA P-384 / SHA-384 (IEEE P1363) and verified automatically against the public key compiled into `switchboard-installer` and `switchboard-daemon`.
+2. **GitHub Immutable Release Attestation:** Each published release is frozen permanently by GitHub Immutable Releases and carries a GitHub Sigstore release attestation (`in-toto/attestation/release/v0.2`) binding the tag and all five asset SHA-256 digests. Verify any release with the GitHub CLI:
 
-## What this release is, plainly
+```sh
+gh release verify v<VERSION> --repo alvstw/SwitchBoard-releases
+gh release verify-asset v<VERSION> switchboard-<VERSION>-osx-arm64.zip --repo alvstw/SwitchBoard-releases
+```
 
-- **It is an early one.** Before it was released, this exact zip was unpacked and made to install itself into
-  a sandbox, and every program in it was started and used against a real engine on test ports: tokens, the API, a real
-  change of proxy, the engine's own web interface, the dashboard. What that cannot cover is what needs root:
-  creating the accounts, loading the services, and taking over an engine that carries real traffic. The
-  installer shows you everything it is about to do before it does it, and the one step that interrupts your
-  network is undone if what it finds afterwards is not right: the installed engine is stopped, and the
-  installer prints the command that starts yours again. Read `INSTALL.md` to the end before you start.
-- **It needs** a Mac of the kind named in the release, a working mihomo, and an administrator account. It
-  needs no .NET runtime on the Mac.
-- **It can** show the engine's state, show proxy groups and change which proxy a group uses, say where the
-  engine as it is running lets traffic leave another way than your rules say, record who changed what, and
-  open mihomo's own web interface for a limited time.
-- **It cannot yet** start, stop, or reconfigure the engine from the dashboard, edit your configuration for you,
-  show live traffic, or upgrade the engine binary.
+## Status and platform support
+
+SwitchBoard 1.0 is currently in alpha (`v1.0.0-alpha.*`) for macOS on Apple silicon (`osx-arm64`) and Intel (`osx-x64`). Other operating systems are not supported.

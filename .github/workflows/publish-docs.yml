@@ -1,0 +1,118 @@
+name: Publish Docs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: companion-docs-publication
+  cancel-in-progress: false
+
+env:
+  TZ: UTC
+  COMPANION: alvstw/SwitchBoard-releases
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish-docs:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 10
+    environment: release-signing
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Stage and verify allowlisted public documentation
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/public-docs"
+          mkdir -p "$stage/docs"
+
+          # Explicit allowlist only. Never publish internal guides, local/, or repository instructions.
+          pairs=(
+            "release/documents/README.md:README.md"
+            "release/documents/LEGACY-UNINSTALL.md:docs/LEGACY-UNINSTALL.md"
+            "release/documents/INSTALL.md:docs/INSTALL.md"
+            "release/documents/OPERATING.md:docs/OPERATING.md"
+            "release/documents/ENGINE-PROJECTION.md:docs/ENGINE-PROJECTION.md"
+            "release/documents/THIRD-PARTY-LICENSES.md:docs/THIRD-PARTY-LICENSES.md"
+          )
+
+          for pair in "${pairs[@]}"; do
+            src="${pair%%:*}"
+            dst="${pair#*:}"
+            if [[ ! -f "$src" || -L "$src" ]]; then
+              echo "Allowlisted document missing or symlinked: $src" >&2
+              exit 1
+            fi
+            if grep -Einq '(AGENTS\.md|-----BEGIN[^-]*PRIVATE KEY-----|local/(design|operations|keys|scratch)/|guides/[a-z0-9-]+\.md)' "$src"; then
+              echo "Refusing document containing restricted internal reference: $src" >&2
+              exit 1
+            fi
+            cp "$src" "$stage/$dst"
+          done
+
+          printf 'STAGE=%s\n' "$stage" >> "$GITHUB_ENV"
+
+      # SECURITY INVARIANT: only COMPANION_RELEASES_TOKEN enters this step; signing keys are never bound here.
+      # Documentation updates target main only and never touch gh-pages or immutable releases.
+      - name: Push allowlisted documentation to companion main branch
+        env:
+          GH_TOKEN: ${{ secrets.COMPANION_RELEASES_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          export -n GH_TOKEN
+          repo="$RUNNER_TEMP/companion-main"
+          git init -q -b main "$repo"
+          cgit() { git -C "$repo" "$@"; }
+          cgit remote add origin "https://github.com/$COMPANION.git"
+          cgit fetch --no-tags --depth=1 origin refs/heads/main
+          cgit reset --soft FETCH_HEAD
+
+          # Build an exact allowlist tree on top of the current companion main commit.
+          cgit read-tree --empty
+          for rel in \
+            README.md \
+            docs/LEGACY-UNINSTALL.md \
+            docs/INSTALL.md \
+            docs/OPERATING.md \
+            docs/ENGINE-PROJECTION.md \
+            docs/THIRD-PARTY-LICENSES.md; do
+            blob=$(cgit hash-object -w --stdin < "$STAGE/$rel")
+            cgit update-index --add --cacheinfo "100644,$blob,$rel"
+          done
+
+          new_tree=$(cgit write-tree)
+          old_tree=$(cgit rev-parse 'HEAD^{tree}')
+          if [[ "$new_tree" == "$old_tree" ]]; then
+            echo "Companion main documentation is already up to date."
+            exit 0
+          fi
+
+          cgit -c user.name='SwitchBoard Releases' -c user.email='releases@users.noreply.github.com' \
+            commit -m "Update public documentation"
+
+          for rel in \
+            README.md \
+            docs/LEGACY-UNINSTALL.md \
+            docs/INSTALL.md \
+            docs/OPERATING.md \
+            docs/ENGINE-PROJECTION.md \
+            docs/THIRD-PARTY-LICENSES.md; do
+            cgit show "HEAD:$rel" | cmp - "$STAGE/$rel"
+          done
+
+          GH_TOKEN="$GH_TOKEN" git -C "$repo" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push origin HEAD:refs/heads/main
+          remote=$(cgit ls-remote --heads origin refs/heads/main)
+          [[ "${remote%%[[:space:]]*}" == "$(cgit rev-parse HEAD)" ]]

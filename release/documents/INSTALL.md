@@ -1,320 +1,214 @@
-# Installing SwitchBoard @VERSION@
+# Install SwitchBoard
 
-Installing has four steps: `plan`, `stage`, `cutover`, `verify`. Only `cutover` touches anything that is
-running. It interrupts your network for a few seconds.
+This guide installs SwitchBoard 1.0 on macOS from a signed release bundle. It also covers upgrading, repairing, rolling back, and uninstalling SwitchBoard 1.0.
 
-`WHAT-THE-INSTALLER-DOES.md` lists every change each step makes. The installer's other commands, `upgrade`,
-`rollback`, and `uninstall`, are described where they are needed and in `OPERATING.md`.
+## Prerequisites
 
-Everything here is done from an **administrator account**, in Terminal, **inside the unzipped release folder,
-`@RELEASE@`**. Every command is written out in full so that it can be copied as it stands.
+Verify each requirement before you begin.
 
-## Before you start
-
-| You need | How to check |
+| Requirement | How to verify |
 | --- | --- |
-| A Mac of the kind the release is for | `uname -m` says `arm64` for `osx-arm64`, `x86_64` for `osx-x64` |
-| The engine running the way it normally does | `ps -axo pid=,comm= \| grep mihomo` shows one line |
-| Its configuration named `config.yaml`, in the directory the engine was started with (`-d`) | look in that directory |
-| Ports 7780 and 7781 free | `lsof -nP -iTCP:7780 -iTCP:7781 -sTCP:LISTEN` prints nothing |
-| An administrator account | `sudo -v` accepts your password |
+| Supported Mac architecture | Run `uname -m`. `arm64` uses `osx-arm64`; `x86_64` uses `osx-x64`. |
+| Administrator account | Run `sudo -v`. |
+| No legacy SwitchBoard 0.3.x installation | Follow [LEGACY-UNINSTALL.md](LEGACY-UNINSTALL.md) first if `local.switchboard.*` plists or `/Library/Application Support/SwitchBoard` exist. |
+| TCP port `7780` free on loopback | Run `sudo lsof -nP -iTCP:7780 -sTCP:LISTEN`. Output should be empty. |
 
-Two more things, both about being able to go back:
+No .NET runtime or separate `mihomo` installation is required. Each SwitchBoard release ships four self-contained native executables, the pinned `mihomo` engine binary, and the static dashboard bundle.
 
-- **Leave the engine's directory and the way you start it exactly as they are.** Nothing in them is changed.
-  They are how you return to today's setup.
-- **Be on the network you normally use.** The installer compares the engine before and after.
+## 1. Download and verify the release files
 
-## 0. Check the zip, unpack it, and make sure macOS will run it
+Download four files for your version and architecture from the GitHub release page into a private directory owned only by your account:
 
-Put `@RELEASE@.zip` in a directory that **only your account can write**, such as a new folder in your home
-directory. The installer runs as root from the unpacked folder, so that folder must not sit in a shared or
-world-writable place.
+- `switchboard-<VERSION>-<RID>.zip`
+- `release-manifest.json`
+- `release-manifest.sig`
+- `SHA256SUMS.txt`
 
-```sh
-mkdir -p ~/switchboard && cd ~/switchboard
-cp /path/to/@RELEASE@.zip .
-```
-
-**Compare its SHA-256** with the one given by whoever built the release. This is the step that tells you the
-zip is the one that was built, and it comes before everything else:
+Create a private working folder, verify every SHA-256 digest before unpacking or executing any file, and unpack the archive:
 
 ```sh
-shasum -a 256 @RELEASE@.zip
+mkdir -m 0700 ~/switchboard-release && cd ~/switchboard-release
+# Place the four downloaded files in this directory, then verify checksums:
+grep -E "(<RID>|release-manifest)" SHA256SUMS.txt | shasum -a 256 -c -
+unzip -q "switchboard-<VERSION>-<RID>.zip" -d unpacked
 ```
 
-**Unpack it in Terminal** and go into the folder:
+Check that the unpacked installer runs without `sudo`:
 
 ```sh
-unzip @RELEASE@.zip
-cd @RELEASE@
+./unpacked/bin/switchboard-installer --version
 ```
 
-**Try the installer**, without `sudo`:
+The command prints `<VERSION>`.
+
+If macOS blocks the executable with a Gatekeeper quarantine error, clear the quarantine attribute only after `shasum -a 256 -c` has passed:
 
 ```sh
-./installer/switchboard-install --version
+xattr -dr com.apple.quarantine ./unpacked
 ```
 
-It should print `@VERSION@`. If macOS shows a warning, or the command is killed or not permitted, go to "If
-macOS will not run it" below, then come back.
+Never disable Gatekeeper globally.
 
-The documents you are reading are in this folder too.
+## 2. Inspect the installation plan
 
-## 1. Plan
+Preview the exact steps without changing anything on this Mac:
 
 ```sh
-sudo ./installer/switchboard-install plan
+./unpacked/bin/switchboard-installer plan install
 ```
 
-This changes nothing of the installation. Once the engine has been copied, it runs that copy's own check of
-the configuration, which can fetch a data file the configuration names if it is missing. It prints every step
-with one of three marks:
+Expected output lists seven ordered steps:
 
-| Mark | Meaning |
-| --- | --- |
-| `ok` | Already as it should be |
-| `change` | Will be done by `stage`, and what exactly |
-| `BLOCKED` | Cannot be done. Nothing will be installed until this is resolved. |
+1. `VerifySignedReleaseManifest`
+2. `StageReleaseAndVerifyEngineBinary`
+3. `ReconcileAccountsAndSocketDirs`
+4. `ReconcileScopedTlsAndSystemTrust`
+5. `BackupAndReconcileServiceJobs`
+6. `VerifyRootAndDaemonTlsKey`
+7. `PruneOldReleases`
 
-Read it. In particular:
+By default, installation skips System Keychain modification so headless and SSH installs succeed without a GUI console.
 
-- **"A root-owned copy of the engine binary is installed"** names the file it found your engine running from,
-  and the beginning of its SHA-256. That file is what will run as root at every boot. Only an engine that root
-  started and that runs as root is found by itself.
-- **"The engine's configuration is adopted with its controller closed"** names your configuration file and how
-  many lines of it will be switched off in the installed copy. `HOW-IT-WORKS.md` says which lines and why.
-- **"The daemon has a key and a certificate of its own, made on this Mac"**, and the same line for the web
-  gateway, name the four files and who may read each. The keys are made here and are in no release.
-- **"Beyond these steps"**, at the end, says what no step shows: where the dashboard is served, the command
-  by which an account trusts its certificate, and that removing SwitchBoard does not remove that trust.
+## 3. Optional: Rehearse in an isolated sandbox
 
-If something is `BLOCKED`:
-
-| It says | Do this |
-| --- | --- |
-| This needs root | Put `sudo` in front, as above |
-| No engine is running and none was named | Start the engine, or add `--engine-binary <file>` and `--engine-home <directory>` |
-| No engine runs as root | A process called `mihomo` runs as another account, and the line names it. It is not adopted for its name. If it is the engine you mean, add `--engine-binary <file>` and `--engine-home <directory>` |
-| More than one engine is running | Add `--engine-binary` and `--engine-home` for the one you mean |
-| Something "is not adopted": it is a symbolic link, has 2 links, or is not a regular file | The installer follows no link where your engine keeps its files, in a file or in a directory on the way, and copies only a regular file that has one name. Put the file itself there, or name the file itself: for an engine from a package manager, the file the link in its `bin` directory points to. A path through `/tmp` or `/var` is named as `/private/tmp` or `/private/var` |
-| Release … is older than release …, which is installed | An installation does not go backwards. To return to the release before, use `rollback` |
-| The configuration cannot be adopted as it is | It is written in a way the installer will not edit by guessing. The message says what it met. See "When the configuration is refused" in `HOW-IT-WORKS.md` |
-| A directory must be root's and writable by root only | Something above the install location belongs to another account or is group-writable. Fix its ownership, or do not install there |
-| The release does not match its manifest | A file in the folder was changed, added, or lost. Unzip the zip again, after comparing its SHA-256 |
-
-## 2. Stage
+Before running with `sudo`, you can test manifest signature verification, file staging, TLS certificate generation, plist rendering, and clean removal inside a private temporary directory. Run this without `sudo`:
 
 ```sh
-sudo ./installer/switchboard-install stage
+SBX=$(mktemp -d /private/tmp/sb-rehearsal-XXXXXX)
+./unpacked/bin/switchboard-installer --sandbox-root "$SBX" install \
+	--source ./unpacked \
+	--manifest ./release-manifest.json \
+	--signature ./release-manifest.sig \
+	--operator "$(id -un)"
+./unpacked/bin/switchboard-installer --sandbox-root "$SBX" uninstall
+rm -rf "$SBX"
 ```
 
-This puts a complete installation on disk and **touches nothing that is running**. Your engine keeps running
-from where it always did. Staging:
+The rehearsal touches nothing under `/Library`, `/usr/local/bin`, Keychains, or `launchd`.
 
-- creates the two accounts, `_switchboard` and `_switchboard_web`;
-- creates `/Library/Application Support/SwitchBoard` and `/Library/Logs/SwitchBoard`;
-- copies this release, and a copy of your engine binary, into it;
-- copies your configuration and switches off the controller settings in the copy. **It prints the lines it
-  switched off.** Your own file is not touched;
-- asks your running engine for its settings and records them, to compare after the takeover;
-- has the copied engine check the copied configuration;
-- makes a key and a certificate for the daemon and another for the web gateway, on this Mac. **It prints the
-  command by which an account trusts the dashboard's certificate**, and runs it for nobody;
-- writes three job definitions into `/Library/LaunchDaemons` without loading them;
-- installs the `switchboard` command in `/usr/local/bin`.
+## 4. Run the live installation
 
-Then run the plan again. Every step should say `ok`:
+Run `switchboard-installer install` with `sudo` from your administrator account.
+
+When `--operator` is omitted, the installer grants `_switchboard_ops` membership to `$SUDO_USER`. If you log into the macOS desktop with a different user account (for example `next`) than your `sudo` admin account (for example `x`), pass `--operator` for every user who will run `switchboard` or open the dashboard:
 
 ```sh
-sudo ./installer/switchboard-install plan
+sudo ./unpacked/bin/switchboard-installer install \
+	--source ./unpacked \
+	--manifest ./release-manifest.json \
+	--signature ./release-manifest.sig \
+	--operator <admin-user> \
+	--operator <desktop-user>
 ```
 
-If staging said **"No baseline was recorded"**, the running engine did not answer when asked for its settings.
-Find out why before going on, or accept that the takeover cannot be compared with the engine as it ran before.
+Optional System Keychain trust: pass `--trust-system-ca` to trust the SwitchBoard Name-Constrained Root CA (`DNS:switchboard.localhost` only) in `/Library/Keychains/System.keychain` for all accounts on this Mac. Omit `--trust-system-ca` to keep System Keychain untouched and let each desktop user opt in individually in Step 5.
 
-You can stop here for as long as you like. Nothing is in use yet. To back out now, see "Undo" below.
+What fresh installation configures:
 
-## 3. Cutover
+- Verifies `release-manifest.json` and `release-manifest.sig` against the NIST P-384 signing key compiled into `switchboard-installer`.
+- Stages all binaries, the pinned `mihomo` engine, and the dashboard bundle under `/Library/Application Support/SwitchBoard/releases/<VERSION>/`, and symlinks `current`, `/usr/local/bin/switchboard`, and `/usr/local/bin/switchboard-installer`.
+- Creates or verifies `_switchboard` (service account and group) and `_switchboard_ops` (operator group), and creates directory permissions with strict least privilege.
+- Initializes `state/update-policy.json` to the natural channel of the installed release (`Alpha` for `-alpha.*`, `Beta` for `-beta.*`, `Stable` for `X.Y.Z`) with mode `DownloadAndNotify` and the signed release feed `https://alvstw.github.io/SwitchBoard-releases`.
+- Generates a Name-Constrained local Root CA (`CA:TRUE`, `pathlen:0`, permitted `DNS:switchboard.localhost` only) and leaf certificate for `https://switchboard.localhost:7780`.
+- Installs and starts `com.switchboard.root` and `com.switchboard.daemon` (socket-activated on `127.0.0.1:7780` and `[::1]:7780`), then polls Root `local.sock` and Daemon's TLS leaf public key hash before committing `state/release-state.json`.
+- Rolls back automatically if any step fails before commit.
+
+## 5. Trust the local CA in your desktop account
+
+Skip this step if you installed with `--trust-system-ca`.
+
+Log into your desktop macOS user account (an account listed in `_switchboard_ops`). If that account was just added to `_switchboard_ops`, start a fresh login session so macOS applies the new group membership. Then run without `sudo`:
 
 ```sh
-sudo ./installer/switchboard-install cutover
+switchboard trust-ca
 ```
 
-**Your network drops for a few seconds.** This step:
+This adds `/Library/Application Support/SwitchBoard/tls/public/ca.pem` to `~/Library/Keychains/login.keychain-db`, scoped to SSL for `switchboard.localhost`. macOS prompts for your login password or Touch ID to confirm the keychain change.
 
-1. stops the engine you started by hand;
-2. starts the installed engine;
-3. checks that it reports the same settings as before, that its proxy port accepts connections, and that
-   nothing answers any more where its control port used to be;
-4. starts the daemon and waits for it to answer over TLS, with the key that was made for it at staging;
-5. starts the web gateway and waits for it to serve the dashboard, with its own key.
+## 6. Verify the live installation
 
-What happens when a check fails:
-
-- **At 2 or 3**, the installed engine is stopped and its job unloaded, and **no engine is running**. The
-  installer does not start your old engine again: root runs the engine only as its own copy, never from a
-  file another account can write. It says what state the Mac is in and prints the command that starts your
-  engine as before. Run that command and you are back where you were. Until you do, nothing on this Mac goes
-  through the engine.
-- **At 4 or 5**, the installed engine keeps running, so your network is fine. The installer says what it saw:
-  the check, the key it held the answer to, what answered instead, and the last lines the program wrote. Fix
-  the cause, and run the same command again. It carries on from where it stopped. Something else that listens
-  on port 7780 or 7781 is never taken for the daemon or the web gateway, whatever it answers.
-
-If staging recorded no baseline, cutover refuses until you add `--accept-without-baseline`.
-
-**macOS will probably show "Background Items Added"** for `mihomo`, `SwitchBoard.Daemon`, and
-`SwitchBoard.WebGateway`, saying they come from an unidentified developer. That is expected: they are the three
-services. Leave them switched on. See "If macOS will not run it" for where that switch is.
-
-## 4. Check
-
-**Look at your own traffic first.** Open a few sites, check whatever normally goes through a proxy. The
-installer checks that the engine is up and reports the right settings. It does not load a page for you.
-
-Then:
+Run these read-only checks to confirm every installed component is healthy:
 
 ```sh
-sudo ./installer/switchboard-install verify
+sudo switchboard-installer ops list
+sudo switchboard-installer update-policy show
+sudo launchctl print system/com.switchboard.root | grep -E 'state =|pid ='
+sudo launchctl print system/com.switchboard.daemon | grep -E 'state =|pid ='
+switchboard status
+switchboard root status
+curl -fsS --cacert "/Library/Application Support/SwitchBoard/tls/public/ca.pem" \
+	https://switchboard.localhost:7780/health
 ```
 
-Every line should say `ok`.
+Expected results:
 
-## 5. First use
+- `ops list` prints your operator usernames.
+- `update-policy show` prints `<Channel> DownloadAndNotify https://alvstw.github.io/SwitchBoard-releases`.
+- Both `com.switchboard.root` and `com.switchboard.daemon` report `state = running` with live PIDs.
+- `switchboard status` reports `Engine Stopped  active revision 0  guard Open ...`.
+- `curl` returns `{"status":"ok"}`.
 
-Issue yourself an access token. A word that reads or changes what SwitchBoard keeps asks for your
-administrator's password every time, because it runs as SwitchBoard's own account:
+Next, follow [OPERATING.md](OPERATING.md) to import your Managed Network configuration, start the engine, approve your tampering baseline, and open the dashboard.
 
-```sh
-switchboard platform access token issue --name my-dashboard --permission Observe --permission Control
-```
+## Installed file layout
 
-The token is printed **once**.
-
-The dashboard is served over TLS at `https://switchboard.localhost:7781`, with the certificate that was made on
-this Mac at staging. No account trusts that certificate until it says so. In each account that opens the
-dashboard, as that account and **without `sudo`**:
-
-```sh
-switchboard platform dashboard trust
-```
-
-macOS asks for that account's own password. The trust is for that one account, for TLS, and for the name
-`switchboard.localhost` alone. `switchboard platform dashboard show` prints the certificate's key and whether
-this account trusts it, and `switchboard platform dashboard untrust` takes the trust away. Safari then accepts
-it; Chrome keeps its warning because it does not read a trust limited to one name. Open
-`https://switchboard.localhost:7781` and paste the token.
-
-`OPERATING.md` explains the three permissions and how to give other accounts on this Mac a token of their own.
-
-## 6. Restart once
-
-Restart the Mac and check that everything came back by itself, before you log in to anything:
-
-```sh
-cd ~/switchboard/@RELEASE@ && sudo ./installer/switchboard-install verify
-```
-
-On a Mac with FileVault, "at boot" means after the disk has been unlocked at power-on.
-
-**From now on, do not start the engine by hand.** It is started for you, and a second copy would fight the first
-for the same ports.
-
-## If macOS will not run it
-
-The programs in this release are signed "ad hoc". That is enough for macOS to run them, and it is what makes
-them runnable on Apple silicon at all, but they carry no Apple developer identity and were not sent to Apple to
-be checked. macOS objects to such a program **only when the file is marked as having come from elsewhere**.
-
-- The zip is marked when a browser, AirDrop, Mail, Messages, or a similar app saved it. A zip copied with `cp`,
-  `scp`, or from a disk in Terminal is not.
-- **How you unpack matters.** `unzip` in Terminal does not pass the mark on to what it unpacks. Double-clicking
-  the zip in Finder does: every file in the folder is then marked.
-
-See whether the installer is marked:
-
-```sh
-xattr -l installer/switchboard-install
-```
-
-If the list includes `com.apple.quarantine`, it is.
-
-| What you see | Why | What to do |
+| Path | Owner and mode | Purpose |
 | --- | --- | --- |
-| A dialog: "cannot be opened because Apple cannot check it for malicious software", or "the developer cannot be verified"; in Terminal, `killed` | The files are marked as downloaded | **After** comparing the zip's SHA-256, remove the mark from everything in the folder: `xattr -dr com.apple.quarantine .` Or, right after a blocked attempt, open System Settings, Privacy & Security, scroll to the message about the file, and choose "Open Anyway" |
-| `permission denied: ./installer/switchboard-install` | It is not marked as runnable; whatever unpacked the zip dropped that | `chmod +x installer/switchboard-install`. Only the installer needs it: it sets the permissions of everything it installs itself |
-| `killed`, with no dialog, and the file is not marked as downloaded | Its signature no longer matches its content: the file was changed or damaged on the way | `codesign --verify --verbose installer/switchboard-install` says whether it is intact. Get the zip again and compare its SHA-256. Do not sign it again yourself: a file that fails this check is not the file that was built |
-| `bad CPU type in executable` | It is for the other kind of Mac | Get the release whose name ends in your kind |
-| After the takeover, a service is not running, and System Settings, General, Login Items & Extensions shows `mihomo`, `SwitchBoard.Daemon`, or `SwitchBoard.WebGateway` switched off under "Allow in the Background" | Someone switched the background item off | Switch it on again, then `sudo launchctl kickstart -k system/local.switchboard.engine`, and the same for `.daemon` and `.web` |
+| `/Library/Application Support/SwitchBoard/releases/<VERSION>/` | `root:wheel` `0755` | Immutable release slot (`bin/`, `engine/mihomo`, `dashboard/`, `launchd/`) |
+| `/Library/Application Support/SwitchBoard/current` | symlink | Active release slot |
+| `/Library/Application Support/SwitchBoard/state/` | `root:_switchboard` `0750` | `release-state.json` and `update-policy.json` (`0640`); private Root and Installer records (`0600 root:wheel`) |
+| `/Library/Application Support/SwitchBoard/data/` | `_switchboard:_switchboard` `0700` | SQLite database (`switchboard-3.db`, `0600`) |
+| `/Library/Application Support/SwitchBoard/tls/ca/` | `root:wheel` `0700` | Private Root CA key and certificate (`0600`) |
+| `/Library/Application Support/SwitchBoard/tls/leaf/` | `root:_switchboard` `0750` | Daemon HTTPS leaf key and certificate |
+| `/Library/Application Support/SwitchBoard/tls/public/ca.pem` | `root:wheel` `0644` | Public Root CA certificate for `switchboard trust-ca` |
+| `/Library/Application Support/SwitchBoard/run/` | `root:wheel` `0755` | Unix domain sockets (`root-daemon/daemon.sock`, `root-local/local.sock`, `daemon/control.sock`, `engine/mihomo.sock`) |
+| `/Library/Application Support/SwitchBoard/anchors/` | `root:wheel` `0700` | Root-pinned monotonic audit tip and baseline digest anchors |
+| `/Library/Application Support/SwitchBoard/engine/` | `root:wheel` `0700` | Compiled revisions (`revisions/`), `active.yaml`, geodata, and providers |
+| `/Library/LaunchDaemons/com.switchboard.{root,daemon}.plist` | `root:wheel` `0644` | System `launchd` definitions |
+| `/usr/local/bin/switchboard`, `/usr/local/bin/switchboard-installer` | symlinks | Command entrypoints pointing through `current/bin/` |
 
-Three things that are **not** needed, and that you should not do for this:
+## Upgrade, repair, rollback, and uninstall
 
-- Do not turn Gatekeeper off for the whole Mac.
-- Do not remove the downloaded mark before you have compared the SHA-256. The mark is macOS asking you to make
-  sure; the comparison is how you make sure.
-- Do not approve anything for the installed programs. The installer writes them itself, as new files, so they
-  are not marked as downloaded whatever the folder's files are. You can see that with
-  `xattr -l "/Library/Application Support/SwitchBoard/current/daemon/SwitchBoard.Daemon"`.
+### Upgrade to a newer signed release
 
-## Undo
-
-At any point:
-
-```sh
-sudo ./installer/switchboard-install uninstall
-```
-
-This stops and removes the three jobs and the `switchboard` command, and keeps everything else, the two keys
-and certificates included, so installing again later picks up where you left off. If you stopped at staging,
-your hand-started engine is still running; if the takeover stopped it, start it the way you always did. Your
-original directory and configuration were never changed.
-
-**Before you remove it for good**, each account that ran `switchboard platform dashboard trust` runs
-`switchboard platform dashboard untrust`, as itself, while the command is still there. The installer never
-reads or changes an account's trust settings, so a trust that is not taken away outlasts the certificate. The
-installer says this before it removes anything.
-
-To remove everything SwitchBoard put on the machine, including the copied configuration, the database, the
-keys and certificates, the logs, and both accounts:
+Download and verify the new release files as in Step 1, inspect the plan, and upgrade:
 
 ```sh
-sudo ./installer/switchboard-install uninstall --purge
+./unpacked/bin/switchboard-installer plan upgrade
+sudo ./unpacked/bin/switchboard-installer upgrade \
+	--source ./unpacked \
+	--manifest ./release-manifest.json \
+	--signature ./release-manifest.sig
 ```
 
-## Rehearse first, if you like
+Before cutover, `upgrade` validates your active engine configuration offline against the target engine binary inside a zero-network Seatbelt sandbox. If validation or post-cutover health checks fail, the installer restores the prior release automatically.
 
-With `--sandbox-root` the installer creates everything beneath a directory you name and only writes down what
-it would have done with root's authority. Nothing real is installed, and no `sudo` is needed:
+### Repair permissions or drifted `launchd` plists
 
 ```sh
-./installer/switchboard-install stage --sandbox-root /tmp/switchboard-rehearsal --engine-binary /path/to/mihomo --engine-home /path/to/a/test/home
+sudo switchboard-installer repair
 ```
 
-Use a test directory with a made-up `config.yaml` for `--engine-home`, not your real one: the sandbox is an
-ordinary directory, and your configuration holds keys. Name it, and the engine binary, as they really are:
-the installer follows no link on the way to either, and `/tmp` is itself a link, to `/private/tmp`.
+### Roll back to the previous release slot
 
-Every command takes `--sandbox-root`, `cutover` included. A rehearsal starts nothing and stops nothing: it
-writes down what it would have asked of the system and then waits for the real thing. So a rehearsed `cutover`
-waits 30 seconds for an engine nobody started and reports that it did not answer, which is the truth. It names
-and signals no process on your Mac.
+```sh
+sudo switchboard-installer rollback
+```
 
-## Options
+Rollback restores the saved release binaries, engine selection, and `launchd` jobs without rewinding the signed manifest sequence floor.
 
-All have defaults that suit a normal Mac. Give them to every command of one installation, not just the first.
+### Uninstall SwitchBoard 1.0
 
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `--engine-binary` | the file that the engine root runs is running | Engine binary to copy. The file itself, not a link to it |
-| `--engine-home` | the `-d` directory of the engine root runs | Where its `config.yaml` is. No link on the way |
-| `--prefix` | `/Library/Application Support/SwitchBoard` | Where SwitchBoard is installed |
-| `--api-port` | `7780` | The daemon's port |
-| `--web-port` | `7781` | The dashboard's port |
-| `--engine-ui-port` | `9090` | Port on which mihomo's own web interface can be opened for a while |
-| `--service-account` | `_switchboard` | Account the daemon runs as |
-| `--web-account` | `_switchboard_web` | Account the web gateway runs as |
-| `--label-prefix` | `local.switchboard` | Prefix of the three job names |
-| `--accept-without-baseline` | off | For `cutover` only: go ahead although the engine's earlier settings were not recorded |
-| `--purge` | off | For `uninstall` only: remove data, configuration, logs, and accounts too |
-| `--sandbox-root` | none | Rehearse beneath this directory instead of installing |
+1. In each desktop user account that ran `switchboard trust-ca`, remove the login keychain trust entry while `switchboard` is still installed:
+
+```sh
+switchboard untrust-ca
+```
+
+2. From an administrator account, run:
+
+```sh
+sudo switchboard-installer uninstall
+```
+
+`uninstall` unseals the network guard and restores any SwitchBoard-managed System Proxy settings over `local.sock`, unloads and deletes `com.switchboard.{root,daemon}.plist`, removes recorded System Keychain trust if `--trust-system-ca` was used, deletes `/Library/Application Support/SwitchBoard`, and removes the `/usr/local/bin/switchboard` and `/usr/local/bin/switchboard-installer` symlinks. Service accounts (`_switchboard`), operator group membership (`_switchboard_ops`), and shared system directories are preserved.

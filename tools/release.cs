@@ -461,7 +461,7 @@ static void Package(Dictionary<string, string> options)
             "documents/INSTALL.md",
             "documents/OPERATING.md",
             "documents/LEGACY-UNINSTALL.md",
-            "documents/ENGINE-PROJECTION.md",
+            "documents/ENGINE-POLICY.md",
         ];
         var summary = options.GetValueOrDefault("notes");
         if (summary?.Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase) == true)

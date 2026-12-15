@@ -1,21 +1,23 @@
 # Operate SwitchBoard
 
-This guide covers day-to-day operation of SwitchBoard 1.0 after installation.
+This guide covers everyday use of SwitchBoard 1.0 after installation, from opening the local dashboard to managing network configurations, security checks, access tokens, updates, and emergency recovery.
 
-All `switchboard` commands run as any user in the `_switchboard_ops` group without `sudo`. Add `--json` before a subcommand (for example `switchboard --json status`) for machine-readable output. Only `switchboard-installer` commands require `sudo`.
+## Roles and permissions
 
-## System overview
+Everyday tasks never require `sudo`.
 
-SwitchBoard runs two background services at boot:
+| Role | Who runs it | Commands |
+| --- | --- | --- |
+| **Desktop operator** | Any user in `_switchboard_ops` (no `sudo`) | `switchboard` (dashboard launch, network configuration, engine control, security posture, tampering approvals, tokens, audit log, break-glass recovery) |
+| **Administrator** | macOS admin account (`sudo`) | `switchboard-installer` (upgrades, repairs, operator membership, update policy, engine overrides, uninstall) |
 
-- **`switchboard-root` (runs as `root`):** Supervises the pinned `mihomo` engine, compiles and validates configuration inside a zero-network Seatbelt sandbox, manages the Guard tunnel, split routes, ephemeral session DNS, and System Proxy journal, and holds monotonic audit and tampering anchors.
-- **`switchboard-daemon` (runs as `_switchboard`):** Serves the HTTPS API and dashboard at `https://switchboard.localhost:7780` on `127.0.0.1` and `[::1]`, owns the SQLite database (`cfg_secrets`, revisions, access tokens, and chained audit log), and fetches signed update manifests, geodata, and remote providers.
+Add `--json` before any `switchboard` subcommand (for example `switchboard --json status`) when scripting or feeding output into automation tools.
 
-## 1. Open the dashboard
+## 1. Open the local dashboard
 
-The dashboard is served at `https://switchboard.localhost:7780`. Browser access uses a single-use 30-second login nonce issued over the local Unix socket, never a reusable URL or embedded secret.
+The dashboard runs locally at `https://switchboard.localhost:7780`. For security, each browser sign-in uses a single-use 30-second link generated locally rather than a static password.
 
-1. Make sure your desktop account trusts the local CA (if you installed without `--trust-system-ca`):
+1. Confirm your desktop account trusts the local certificate (skip if installed with `--trust-system-ca`):
 
 ```sh
 switchboard trust-ca
@@ -27,21 +29,21 @@ switchboard trust-ca
 switchboard ui
 ```
 
-To print the one-time login URL without launching a browser, run `switchboard ui --no-open`. The browser exchanges the fragment nonce for an `HttpOnly`, `Secure`, `SameSite=Strict` `__Host-sb_session` cookie and an in-memory CSRF token.
+To print the one-time login URL without opening a browser window, run `switchboard ui --no-open`.
 
-## 2. Import and apply your Managed Network configuration
+## 2. Import and manage your Managed Network configuration
 
-SwitchBoard owns the engine configuration through immutable, numbered revisions. Legacy controller parameters (`external-controller`, `secret`, `external-controller-unix`, `external-ui`) are stripped automatically, proxy credentials are extracted into isolated secret storage, and unsafe parameters such as `tproxy-port` or `redir-port` are refused.
+SwitchBoard tracks every network configuration change as a numbered revision so you can review history and roll back cleanly. During import, legacy remote-controller settings are removed automatically, proxy credentials are stored separately from readable snapshots, and unsafe parameters are blocked before the engine sees them.
 
-1. Preview a legacy `mihomo` YAML file without changing anything:
+1. Preview an existing `mihomo` YAML configuration without changing anything:
 
 ```sh
 switchboard network config import ~/switchboard-legacy-backup/config.yaml
 ```
 
-Review the output for `valid: true`, stripped keys, extracted secret count, and any warnings or errors.
+Confirm that the preview reports `valid: true` and review any warnings, stripped keys, or extracted credential counts.
 
-2. Import, compile, validate offline inside Seatbelt, and commit Revision 1:
+2. Import, validate offline in a zero-network sandbox, and commit Revision 1:
 
 ```sh
 switchboard network config import ~/switchboard-legacy-backup/config.yaml \
@@ -49,27 +51,27 @@ switchboard network config import ~/switchboard-legacy-backup/config.yaml \
 	--summary "Initial import"
 ```
 
-3. Confirm the active revision:
+3. Verify the active revision summary:
 
 ```sh
 switchboard network config show
 ```
 
-### Manage revisions afterwards
+### Work with revisions
 
 | Task | Command |
 | --- | --- |
-| List recent revisions | `switchboard network config revisions --limit 10` |
-| Export redacted canonical JSON (contains no secret values) | `switchboard network config export` |
-| Validate a candidate canonical JSON file | `switchboard network config validate candidate.json` |
-| Apply a candidate canonical JSON file with optimistic locking | `switchboard network config apply candidate.json --summary "Update rules" --expected-revision 1` |
+| View recent revision history | `switchboard network config revisions --limit 10` |
+| Export a secret-free configuration snapshot | `switchboard network config export` |
+| Validate an edited snapshot before applying | `switchboard network config validate candidate.json` |
+| Apply an edited snapshot with revision locking | `switchboard network config apply candidate.json --summary "Update rules" --expected-revision 1` |
 | Roll back to an earlier committed revision | `switchboard network config rollback --revision 1 --expected-revision 2` |
 
-After you confirm Revision 1 is committed and running, shred or remove your temporary plaintext backup file if you no longer need it.
+Once Revision 1 is running as expected, remove any temporary plaintext backup file if you no longer need it.
 
-## 3. Control the engine and Managed Network
+## 3. Control the engine and routing
 
-Start, reload, restart, or stop the engine:
+Check status or start, reload, restart, and stop the network engine:
 
 ```sh
 switchboard status
@@ -79,16 +81,16 @@ switchboard network engine restart
 switchboard network engine stop
 ```
 
-`switchboard status` prints the engine phase, active revision, guard phase, health phase, and recovery mode on one line.
+`switchboard status` shows the engine state, active revision, guard state, health status, and recovery mode on a single line.
 
-### Inspect routing groups and switch exits
+### View proxy groups and change routes
 
 ```sh
 switchboard network routing groups
 switchboard network routing select "<GROUP>" "<PROXY>"
 ```
 
-### Check the network guard, live macOS routes, and leak audit
+### Check network guard, live macOS routes, and leak audit
 
 ```sh
 switchboard network guard status
@@ -98,11 +100,11 @@ switchboard network leak-audit
 
 ### Configure automatic recovery mode
 
-Recovery mode controls how the network monitor reacts to sustained faults:
+Recovery mode determines how SwitchBoard responds when connectivity checks detect sustained failures:
 
-- `Off`: Monitor does not run recovery actions.
-- `Watch`: Monitor observes probes and records diagnoses without taking action.
-- `Auto`: Monitor executes bounded automatic recovery with a circuit breaker.
+- `Off`: No automatic recovery actions run.
+- `Watch`: SwitchBoard monitors probes and records diagnoses without taking action.
+- `Auto`: SwitchBoard runs bounded automatic recovery protected by a circuit breaker.
 
 ```sh
 switchboard network recovery status
@@ -110,9 +112,9 @@ switchboard network recovery mode set Watch
 switchboard network recovery reset-circuit
 ```
 
-## 4. Manage geodata and remote providers
+## 4. Update geodata and rule or proxy providers
 
-SwitchBoard never allows `mihomo` or `switchboard-root` to download files from the internet. All geodata and provider updates are fetched by unprivileged `switchboard-daemon` or imported from a local file with an explicit SHA-256 digest pin, then verified offline inside a zero-network Seatbelt sandbox before atomic promotion.
+For least privilege, the root network engine never downloads files from the internet. Instead, the unprivileged daemon downloads or imports files against an explicit SHA-256 checksum you provide, and the supervisor validates them offline inside a zero-network sandbox before activation.
 
 ```sh
 switchboard network geodata status
@@ -128,16 +130,16 @@ Supported geodata kinds are `GeoIp`, `GeoSite`, `CountryMmdb`, and `AsnMmdb`. Su
 
 ### Security posture
 
-Read all 18 macOS security protections (read-only, zero elevated privileges):
+Inspect all 18 read-only macOS security protections:
 
 ```sh
 switchboard machine posture show
 switchboard machine posture scan
 ```
 
-### Tampering baseline (Root-pinned anchor)
+### Tampering baseline approval
 
-SwitchBoard hashes 8 watched macOS system sets (such as launch items, administrators, and name resolution). Approving a baseline requires an operator to confirm the exact SHA-256 digest from a fresh scan; the CLI then pins that digest directly in `switchboard-root` over `local.sock`.
+SwitchBoard monitors 8 sensitive macOS system sets (including launch items, administrator accounts, and DNS configuration). Approving a baseline requires confirming the exact SHA-256 digest from a fresh scan so an operator explicitly verifies what is being trusted. SwitchBoard saves that approved digest in a root-owned verification checkpoint.
 
 1. Run a fresh scan and read `observedInventoryDigest`:
 
@@ -145,53 +147,59 @@ SwitchBoard hashes 8 watched macOS system sets (such as launch items, administra
 switchboard --json machine tampering scan
 ```
 
-2. Approve and pin the digest you inspected:
+2. Approve and pin the reviewed digest:
 
 ```sh
 switchboard machine tampering approve --seen-digest <64-hex-observedInventoryDigest>
 ```
 
-3. Confirm `anchorStatus` is `Matched`:
+3. Verify that `anchorStatus` reports `Matched`:
 
 ```sh
 switchboard machine tampering show
 ```
 
-## 6. Access tokens, audit log, and updates
+## 6. Manage API tokens, audit logs, updates, and operators
 
-### Automation bearer tokens
+### Scoped API tokens
 
-Access tokens authenticate HTTPS API clients using `Authorization: Bearer <TOKEN>`. Tokens are issued only over `control.sock`, never over HTTPS. Each token has one permission level: `Observe`, `Operate`, or `Administer`. The plaintext secret is printed once at issuance and cannot be recovered later.
+Issue Bearer tokens for scripts, monitoring, or automation tools. Each token grants exactly one level of access:
+
+- `Observe`: Read-only summaries and health checks.
+- `Operate`: Routine operational actions (engine start/stop/reload, route selection, guard unseal, posture scan).
+- `Administer`: Full configuration, tampering, token, audit verification, and update checks.
+
+Tokens are issued only locally over the CLI and the secret value is shown once.
 
 ```sh
-switchboard platform token issue scripts-ro --permission Observe --expires-in-days 30
+switchboard platform token issue monitoring-ro --permission Observe --expires-in-days 30
 switchboard platform token list
 switchboard platform token revoke <TOKEN-UUID>
 ```
 
-Do not mix a browser session cookie and a Bearer header in the same HTTP request; the daemon rejects mixed authentication with HTTP `400`.
+Never send both a browser session cookie and an `Authorization: Bearer` header in the same request; the API rejects mixed credentials with HTTP `400`.
 
-### Chained audit trail
+### Verify the audit log
 
-Every mutating action writes a SHA-256 hash-chained audit entry whose tip is anchored monotonically on `switchboard-root`.
+Every control change appends a hash-chained audit entry verified against a root-owned checkpoint.
 
 ```sh
 switchboard platform audit show --limit 50
 switchboard platform audit verify
 ```
 
-`platform audit verify` streams the full chain and confirms `chainValid: true` and `anchorMatched: true`.
+Confirm `chainValid: true` and `anchorMatched: true`.
 
-### Signed updates and policy
+### Check for signed updates and configure update policy
 
-Inspect the cached update status or run a live signature-verified check against the signed channel feed:
+Check cached status or contact the signed release channel:
 
 ```sh
 switchboard platform update status
 switchboard platform update check
 ```
 
-Change the update channel, mode, or feed URL with `sudo switchboard-installer`:
+Adjust update channel (`Stable`, `Beta`, `Alpha`) or mode (`Disabled`, `NotifyOnly`, `DownloadAndNotify`, `AutoApply`) with `sudo`:
 
 ```sh
 sudo switchboard-installer update-policy show
@@ -199,11 +207,9 @@ sudo switchboard-installer update-policy set --channel Alpha --mode DownloadAndN
 sudo switchboard-installer update-policy set --channel Stable --mode NotifyOnly
 ```
 
-Supported channels are `Stable`, `Beta`, and `Alpha`. Supported modes are `Disabled`, `NotifyOnly`, `DownloadAndNotify`, and `AutoApply`.
+### Manage authorized operators and engine binaries
 
-### Operators and engine binary overrides
-
-Add or remove `_switchboard_ops` members:
+Grant or revoke `_switchboard_ops` membership:
 
 ```sh
 sudo switchboard-installer ops list
@@ -211,7 +217,7 @@ sudo switchboard-installer ops add <user>
 sudo switchboard-installer ops remove <user>
 ```
 
-Pin a custom `mihomo` binary with an explicit lowercase SHA-256 digest, or return to the bundled engine:
+Pin an administrator-supplied `mihomo` binary by its lowercase SHA-256 digest, or switch back to the bundled engine:
 
 ```sh
 sudo switchboard-installer engine set-binary /path/to/mihomo --sha256 <64-hex>
@@ -220,20 +226,20 @@ sudo switchboard-installer engine reset-binary
 
 ## 7. Emergency and break-glass recovery
 
-If `switchboard-daemon` stops or becomes unresponsive, direct recovery commands communicate with `switchboard-root` over `local.sock` without touching the daemon:
+If the SwitchBoard web service stops or becomes unreachable, recovery commands communicate directly with the root supervisor without depending on the daemon:
 
-| Situation | Command |
+| Need | Command |
 | --- | --- |
-| Release the Guard tunnel and restore System Proxy immediately | `switchboard unseal` |
-| Inspect Root supervisor state directly | `switchboard root status` |
-| Stop the engine directly | `switchboard root engine stop` |
-| Restart the engine directly | `switchboard root engine restart` |
-| Roll back to a known-good config revision directly | `switchboard root config rollback --revision <N>` |
+| Release the network guard and restore macOS proxy settings immediately | `switchboard unseal` |
+| Inspect root supervisor state directly | `switchboard root status` |
+| Stop the network engine directly | `switchboard root engine stop` |
+| Restart the network engine directly | `switchboard root engine restart` |
+| Roll back directly to an earlier committed configuration revision | `switchboard root config rollback --revision <N>` |
 
-If `switchboard-root` itself must be stopped completely, run:
+If you ever need to stop the root supervisor completely, run:
 
 ```sh
 sudo launchctl bootout system/com.switchboard.root
 ```
 
-When `switchboard-root` exits, macOS automatically drops the Guard `utun` interface, its routes, and the ephemeral session DNS resolver. SwitchBoard never modifies `pf` or `/etc/pf.conf`.
+When `switchboard-root` stops, macOS automatically removes its virtual guard interface, its routes, and its temporary session DNS entry. SwitchBoard never alters `/etc/pf.conf` or persistent DHCP DNS settings.

@@ -43,7 +43,7 @@ jobs:
             "release/documents/LEGACY-UNINSTALL.md:docs/LEGACY-UNINSTALL.md"
             "release/documents/INSTALL.md:docs/INSTALL.md"
             "release/documents/OPERATING.md:docs/OPERATING.md"
-            "release/documents/ENGINE-PROJECTION.md:docs/ENGINE-PROJECTION.md"
+            "release/documents/ENGINE-POLICY.md:docs/ENGINE-POLICY.md"
             "release/documents/THIRD-PARTY-LICENSES.md:docs/THIRD-PARTY-LICENSES.md"
           )
 
@@ -86,7 +86,7 @@ jobs:
             docs/LEGACY-UNINSTALL.md \
             docs/INSTALL.md \
             docs/OPERATING.md \
-            docs/ENGINE-PROJECTION.md \
+            docs/ENGINE-POLICY.md \
             docs/THIRD-PARTY-LICENSES.md; do
             blob=$(cgit hash-object -w --stdin < "$STAGE/$rel")
             cgit update-index --add --cacheinfo "100644,$blob,$rel"
@@ -107,7 +107,7 @@ jobs:
             docs/LEGACY-UNINSTALL.md \
             docs/INSTALL.md \
             docs/OPERATING.md \
-            docs/ENGINE-PROJECTION.md \
+            docs/ENGINE-POLICY.md \
             docs/THIRD-PARTY-LICENSES.md; do
             cgit show "HEAD:$rel" | cmp - "$STAGE/$rel"
           done

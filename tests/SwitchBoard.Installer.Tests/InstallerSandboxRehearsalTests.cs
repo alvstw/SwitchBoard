@@ -676,7 +676,11 @@ public sealed class InstallerSandboxRehearsalTests
         Assert.Equal(ReleaseChannel.Stable, live.Channel);
         Assert.Equal(UpdateMode.DownloadAndNotify, live.Mode);
         Assert.Equal(now, live.UpdatedAtUtc);
+        var liveAlpha = InstallerOrchestrator.DefaultPolicyFor(isSandbox: false, now, ReleaseChannel.Alpha);
+        Assert.Equal(ReleaseChannel.Alpha, liveAlpha.Channel);
+        Assert.Equal("https://alvstw.github.io/SwitchBoard-releases", liveAlpha.FeedBaseUrl);
         Assert.Null(InstallerOrchestrator.DefaultPolicyFor(isSandbox: true, now).FeedBaseUrl);
+        Assert.Equal(ReleaseChannel.Beta, InstallerOrchestrator.DefaultPolicyFor(isSandbox: true, now, ReleaseChannel.Beta).Channel);
     }
 
     [Fact]
@@ -750,6 +754,71 @@ public sealed class InstallerSandboxRehearsalTests
         Assert.Empty(target.EnumerateFileSystemInfos());
     });
 
+    [Fact]
+    public void FreshInstallOfPrereleaseInitializesNaturalChannelAndEnforcesUpgrades() => Rehearse(s =>
+    {
+        Assert.IsType<ForbiddenError>(s.Installer.Install(new(Version: "1.0.0-alpha.2-dev.20261215T000000Z")).Error);
+
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+        var externalSource = Path.GetDirectoryName(s.Layout.RootPrefix)! + "/external-alpha";
+        var options = s.SignedSource(key, "1.0.0-alpha.2", null, sourceDir: externalSource,
+            oldestUpgradable: "1.0.0-alpha.2", includeDashboard: true);
+        var authenticated = s.WithTrust(key);
+        Success(authenticated.Install(options));
+        s.AssertSelection("1.0.0-alpha.2", EngineBinarySource.Bundled);
+        Assert.Equal(ReleaseChannel.Alpha, s.Store.ReadUpdatePolicy()?.Channel);
+        Assert.Null(s.Store.ReadUpdatePolicy()?.FeedBaseUrl);
+        Assert.True(File.Exists(s.Release("1.0.0-alpha.2") + "/dashboard/index.html"));
+
+        File.Delete(s.Layout.UpdatePolicyPath);
+        Success(authenticated.Repair(new()));
+        Assert.Equal(ReleaseChannel.Alpha, s.Store.ReadUpdatePolicy()?.Channel);
+
+        Success(authenticated.UpdatePolicySet(ReleaseChannel.Beta, UpdateMode.DownloadAndNotify));
+        var alphaNext = s.SignedSource(key, "1.0.0-alpha.3", null, sourceDir: externalSource + "-next",
+            oldestUpgradable: "1.0.0-alpha.2");
+        Assert.IsType<ForbiddenError>(authenticated.Upgrade(alphaNext).Error);
+        var betaNext = s.SignedSource(key, "1.0.0-beta.1", null, sourceDir: externalSource + "-beta",
+            oldestUpgradable: "1.0.0-alpha.2");
+        Success(authenticated.Upgrade(betaNext));
+        s.AssertSelection("1.0.0-beta.1", EngineBinarySource.Bundled);
+    });
+
+    [Fact]
+    public void ExternalSignedSourceOutsideSandboxUsesCompiledTrustAndRefusesSymlinks() => Rehearse(s =>
+    {
+        using var untrustedKey = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+        var externalSource = Path.GetDirectoryName(s.Layout.RootPrefix)! + "/external-untrusted";
+        var options = s.SignedSource(untrustedKey, "1.0.0-alpha.2", null, sourceDir: externalSource,
+            oldestUpgradable: "1.0.0-alpha.2");
+        var untrustedFailure = s.Installer.Install(options);
+        Assert.IsType<SecurityViolationError>(untrustedFailure.Error);
+        Assert.DoesNotContain("No pinned release signing key", untrustedFailure.Error.Message, StringComparison.Ordinal);
+
+        var symlinkedSource = Path.GetDirectoryName(s.Layout.RootPrefix)! + "/external-symlink";
+        var symlinkOptions = s.SignedSource(untrustedKey, "1.0.0-alpha.2", null, sourceDir: symlinkedSource,
+            oldestUpgradable: "1.0.0-alpha.2");
+        var realRoot = symlinkedSource + "/bin/switchboard-root";
+        var movedRoot = symlinkedSource + "/bin/switchboard-root.real";
+        File.Move(realRoot, movedRoot);
+        File.CreateSymbolicLink(realRoot, movedRoot);
+        Assert.IsType<UnavailableError>(s.WithTrust(untrustedKey).Install(symlinkOptions).Error);
+        Assert.False(Directory.Exists(s.Release("1.0.0-alpha.2")));
+
+        Success(s.Installer.Install(new(Version: "1.0.0")));
+        var externalOverride = Path.GetDirectoryName(s.Layout.RootPrefix)! + "/external-engine";
+        File.WriteAllText(externalOverride, "inert external override");
+        var overridePin = Hash(externalOverride);
+        Success(s.Installer.EngineSetBinary(externalOverride, overridePin));
+        s.AssertSelection("1.0.0", EngineBinarySource.AdminOverride);
+
+        var externalOverride2 = Path.GetDirectoryName(s.Layout.RootPrefix)! + "/external-engine-2";
+        File.WriteAllText(externalOverride2, "second inert external override");
+        var symlinkOverride = Path.GetDirectoryName(s.Layout.RootPrefix)! + "/external-engine-link";
+        File.CreateSymbolicLink(symlinkOverride, externalOverride2);
+        Assert.IsType<UnavailableError>(s.Installer.EngineSetBinary(symlinkOverride, Hash(externalOverride2)).Error);
+    });
+
     private static string Hash(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
 
     private static void Success(UnitResult result) =>
@@ -798,21 +867,33 @@ public sealed class InstallerSandboxRehearsalTests
         internal InstallerOrchestrator WithTrust(ECDsa key) =>
             new(Files, Clock, PinnedReleaseTrust.CreatePinnedTrustRing("active", key.ExportSubjectPublicKeyInfoPem()).Value);
 
-        internal InstallerOptions SignedSource(ECDsa key, string version, long? sequence, DateTimeOffset? expiry = null, bool machO = false)
+        internal InstallerOptions SignedSource(ECDsa key, string version, long? sequence, DateTimeOffset? expiry = null,
+            bool machO = false, string? sourceDir = null, string? oldestUpgradable = null, bool includeDashboard = false)
         {
-            var source = Layout.RootPrefix + "/source";
+            var source = sourceDir ?? Layout.RootPrefix + "/source";
             Directory.CreateDirectory(source + "/bin");
             Directory.CreateDirectory(source + "/engine");
             var engine = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
                 ? MihomoReleaseCatalog.Arm64 : MihomoReleaseCatalog.X64;
             var rid = engine.RuntimeIdentifier;
             var enginePin = Write("engine/mihomo");
+            IReadOnlyList<ReleaseAssetRecord>? dashboardAssets = null;
+            if (includeDashboard)
+            {
+                Directory.CreateDirectory(source + "/dashboard");
+                var html = Encoding.UTF8.GetBytes("<!doctype html><html><body>SwitchBoard</body></html>");
+                var htmlPath = source + "/dashboard/index.html";
+                File.WriteAllBytes(htmlPath, html);
+                dashboardAssets = [new("dashboard/index.html", html.Length, Hash(htmlPath))];
+            }
+
+            var parsedVersion = ReleaseVersion.Parse(version).Value;
             var artifact = new ReleaseArtifactRecord(rid, $"switchboard-{version}-{rid}.zip", 1, new string('a', 64),
                 Write("bin/switchboard-installer"), Write("bin/switchboard-root"), Write("bin/switchboard-daemon"),
                 Write("bin/switchboard"), engine.Version, engine.ArchiveSha256Hex, enginePin,
-                new FileInfo(source + "/engine/mihomo").Length);
-            var doc = new ReleaseManifestDocument(1, version, ReleaseChannel.Stable, "1.0.0", Clock.GetUtcNow().AddHours(-1),
-                [artifact], ManifestSequence: sequence, ExpiresAtUtc: expiry);
+                new FileInfo(source + "/engine/mihomo").Length, DashboardAssets: dashboardAssets);
+            var doc = new ReleaseManifestDocument(1, version, parsedVersion.NaturalChannel, oldestUpgradable ?? "1.0.0",
+                Clock.GetUtcNow().AddHours(-1), [artifact], ManifestSequence: sequence, ExpiresAtUtc: expiry);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(doc, ReleaseJsonContext.Default.ReleaseManifestDocument);
             File.WriteAllBytes(source + "/release-manifest.json", bytes);
             File.WriteAllBytes(source + "/release-manifest.sig", ReleaseSignatureVerifier.SignManifestForTooling(bytes, "active", key).Value);

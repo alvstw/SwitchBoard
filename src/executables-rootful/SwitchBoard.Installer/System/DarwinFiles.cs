@@ -43,6 +43,11 @@ public abstract class DarwinFiles
 
     internal string PhysicalPath(string path) => CheckedPath(path);
 
+    private static string ExpandKnownAlias(string path) =>
+        // Only these system-owned aliases are expanded. No component supplied by a caller is resolved.
+        path.StartsWith("/var/", StringComparison.Ordinal) || path.StartsWith("/tmp/", StringComparison.Ordinal)
+            ? "/private" + path : path;
+
     protected string CheckedPath(string path)
     {
         if (!Path.IsPathFullyQualified(path) || path != Path.GetFullPath(path) ||
@@ -51,9 +56,17 @@ public abstract class DarwinFiles
             throw new IOException("Expected a canonical path inside the installation root.");
         }
 
-        // Only these system-owned aliases are expanded. No component supplied by a caller is resolved.
-        return path.StartsWith("/var/", StringComparison.Ordinal) || path.StartsWith("/tmp/", StringComparison.Ordinal)
-            ? "/private" + path : path;
+        return ExpandKnownAlias(path);
+    }
+
+    private static string CheckedExternalPath(string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || path != Path.GetFullPath(path) || path.EndsWith('/'))
+        {
+            throw new IOException("Expected a canonical file path.");
+        }
+
+        return ExpandKnownAlias(path);
     }
 
     private SafeFileHandle? DirectoryHandle(string path, bool create, bool writable)
@@ -238,6 +251,18 @@ public abstract class DarwinFiles
             }
         }
 
+        return ReadBounded(file, maxBytes);
+    }
+
+    // SECURITY INVARIANT: PRES-ROOT-PLACEMENT
+    // External release inputs may live outside a sandbox root, but are opened strictly read-only with
+    // O_NOFOLLOW_ANY and bounded single-link regular-file validation. All writes remain confined to RootPrefix.
+    public byte[] ReadExternalInputBounded(string path, int maxBytes)
+    {
+        var full = CheckedExternalPath(path);
+        using var parent = DirectoryHandle(Path.GetDirectoryName(full)!, create: false, writable: false)
+            ?? throw new DirectoryNotFoundException();
+        using var file = Handle(Native.OpenAt(Number(parent), Path.GetFileName(full), Read));
         return ReadBounded(file, maxBytes);
     }
 

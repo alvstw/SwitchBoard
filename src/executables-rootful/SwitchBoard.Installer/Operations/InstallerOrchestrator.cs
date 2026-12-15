@@ -90,10 +90,10 @@ public sealed class InstallerOrchestrator
     public UnitResult Rollback(InstallerOptions options) => Execute(InstallOperation.Rollback, options);
     public UnitResult Uninstall(InstallerOptions options) => Execute(InstallOperation.Uninstall, options);
 
-    internal static UpdatePolicy DefaultPolicyFor(bool isSandbox, DateTimeOffset atUtc) => isSandbox
-        ? UpdatePolicy.CreateDefault(atUtc)
-        : Require(UpdatePolicy.Create(ReleaseChannel.Stable, UpdateMode.DownloadAndNotify, atUtc,
-            PinnedReleaseTrust.DefaultFeedBaseUrl));
+    internal static UpdatePolicy DefaultPolicyFor(bool isSandbox, DateTimeOffset atUtc,
+        ReleaseChannel channel = ReleaseChannel.Stable) =>
+        Require(UpdatePolicy.Create(channel, UpdateMode.DownloadAndNotify, atUtc,
+            isSandbox ? null : PinnedReleaseTrust.DefaultFeedBaseUrl));
 
     private UnitResult Execute(InstallOperation operation, InstallerOptions options) => Mutate(() =>
     {
@@ -120,8 +120,11 @@ public sealed class InstallerOrchestrator
 
         var policy = operation is InstallOperation.Uninstall or InstallOperation.Rollback
             ? UpdatePolicy.CreateDefault(_clock.GetUtcNow())
-            : _store.ReadUpdatePolicy() ?? (before is null || operation == InstallOperation.Repair
-                ? DefaultPolicyFor(_system.IsSandbox, _clock.GetUtcNow()) : throw new InvalidDataException("Missing update policy."));
+            : operation == InstallOperation.Install
+                ? DefaultPolicyFor(_system.IsSandbox, _clock.GetUtcNow())
+                : _store.ReadUpdatePolicy() ?? (operation == InstallOperation.Repair
+                    ? DefaultPolicyFor(_system.IsSandbox, _clock.GetUtcNow(), before!.Current.ParsedVersion().NaturalChannel)
+                    : throw new InvalidDataException("Missing update policy."));
         // Validate the whole list before granting any memberships, which survive failed installations.
         var operatorNames = operation == InstallOperation.Install && options.OperatorUsers is { Count: > 0 } operators
             ? operators.Where(user => user != RootUser).Distinct(StringComparer.Ordinal).Select(OperatorName).ToArray()
@@ -250,6 +253,11 @@ public sealed class InstallerOrchestrator
             {
                 case InstallStepKind.VerifySignedReleaseManifest:
                     (target, verifiedSequence) = _staging.Verify(options, before, policy);
+                    if (operation == InstallOperation.Install)
+                    {
+                        policy = DefaultPolicyFor(_system.IsSandbox, _clock.GetUtcNow(), target.ParsedVersion().NaturalChannel);
+                    }
+
                     break;
                 case InstallStepKind.StageReleaseAndVerifyEngineBinary:
                     RootDirectory(_layout.BaseDir, Modes.PublicDir);
@@ -510,7 +518,7 @@ public sealed class InstallerOrchestrator
         {
             if (path is not null)
             {
-                _staging.PlaceBinary(candidate, _system.ReadFileBounded(Path.GetFullPath(path), ReleaseStaging.MaxBinary),
+                _staging.PlaceBinary(candidate, _system.ReadExternalInputBounded(Path.GetFullPath(path), ReleaseStaging.MaxBinary),
                     engine.PinnedSha256Hex);
             }
 

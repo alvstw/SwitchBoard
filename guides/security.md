@@ -35,7 +35,7 @@ Read this when your change is at something a caller, a browser, the engine, or a
 
 ## Signed Releases
 
-- **Compiled trust & freshness (`INV-SIGNED-RELEASES`, `INV-ENGINE-PINNED`):** Live release verification uses strictly the NIST P-384 SPKI pins compiled into `PinnedReleaseTrust` (`SwitchBoard.Release`); external keys are restricted to tests and `--sandbox-root` rehearsals. `ReleaseManifest` enforces canonical exact HTTPS GitHub download URLs (no `..` or `%`), a `256 MiB` archive cap (`MaxArchiveDownloadBytes`), dual-SHA-256 engine pins (`MihomoReleaseCatalog`), and monotonic `ManifestSequence` + UTC expiry. `SignedReleaseFeedClient` checks channel acceptance before updating its sequence floor, and `DetachedUpdaterVerifier` requires mandatory sequence, expiry, and pinned download origin.
+- **Compiled trust & freshness (`INV-SIGNED-RELEASES`, `INV-ENGINE-PINNED`):** Live release verification and CLI `--sandbox-root --source` rehearsals use the NIST P-384 SPKI pins compiled into `PinnedReleaseTrust` (`SwitchBoard.Release`); injected test rings are restricted to unit tests. Fresh installs verify `IsPublishable` (refusing dev builds) and initialize `update-policy.json` to the verified release's `NaturalChannel`; upgrades strictly enforce the persisted channel subscription. `ReleaseManifest` enforces canonical exact HTTPS GitHub download URLs (no `..` or `%`), a `256 MiB` archive cap (`MaxArchiveDownloadBytes`), dual-SHA-256 engine pins (`MihomoReleaseCatalog`), and monotonic `ManifestSequence` + UTC expiry. `SignedReleaseFeedClient` checks channel acceptance before updating its sequence floor, and `DetachedUpdaterVerifier` requires mandatory sequence, expiry, and pinned download origin.
 
 ## Defensive Design and Code at a Boundary
 

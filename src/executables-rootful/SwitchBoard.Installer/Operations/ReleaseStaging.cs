@@ -54,13 +54,17 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
             var trusted = system switch
             {
                 MacSystem mac => mac.ReadTrustRing(),
-                { IsSandbox: true } when ring is not null => ring,
+                { IsSandbox: true } => ring ?? Require(PinnedReleaseTrust.CreateCompiledTrustRing()),
                 _ => throw new InstallerFailure(new SecurityViolationError("No pinned release signing key is available.")),
             };
             var source = Source(options);
+            var manifestPath = options.ManifestPath is { } manifestFile
+                ? Path.GetFullPath(manifestFile) : source + "/release-manifest.json";
+            var signaturePath = options.SignaturePath is { } signatureFile
+                ? Path.GetFullPath(signatureFile) : source + "/release-manifest.sig";
             var manifest = Require(ReleaseSignatureVerifier.VerifyManifest(
-                system.ReadFileBounded(options.ManifestPath ?? source + "/release-manifest.json", 256 * 1024),
-                system.ReadFileBounded(options.SignaturePath ?? source + "/release-manifest.sig", 4096), trusted));
+                system.ReadExternalInputBounded(manifestPath, 256 * 1024),
+                system.ReadExternalInputBounded(signaturePath, 4096), trusted));
             Require(manifest.ValidateChannelFreshness(clock.GetUtcNow(), installed?.LastManifestSequence));
             manifestSequence = manifest.ManifestSequence;
             if (!manifest.TryGetArtifact(Rid, out var found) ||
@@ -74,7 +78,11 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
             artifact = found;
         }
 
-        if (!ReleaseChannelPolicy.Accepts(policy.Channel, version))
+        // SECURITY INVARIANT: INV-SIGNED-RELEASES
+        // Fresh installs initialize channel subscription from the verified release's natural channel while
+        // still refusing dev builds; upgrades strictly enforce the persisted channel subscription.
+        var channel = installed is null ? version.NaturalChannel : policy.Channel;
+        if (!ReleaseChannelPolicy.Accepts(channel, version))
         {
             throw new InstallerFailure(new ForbiddenError("Release is outside the subscribed channel."));
         }
@@ -155,7 +163,7 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
             foreach (var (name, pin) in Files(target.Artifact))
             {
                 var bytes = Synthetic(options) ? FixtureFile(name, target.Version)
-                    : system.ReadFileBounded(Source(options) + "/" + name, MaxBinary);
+                    : system.ReadExternalInputBounded(Source(options) + "/" + name, MaxBinary);
                 PlaceBinary(dir + "/" + name, bytes, pin);
             }
 
@@ -176,7 +184,7 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
                         }
                     }
 
-                    var bytes = ReadAsset(source + "/" + name, asset);
+                    var bytes = ReadAsset(source + "/" + name, asset, external: true);
                     PlaceAsset(dir + "/" + name, bytes, asset);
                 }
             }
@@ -209,9 +217,11 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
         }
     }
 
-    private byte[] ReadAsset(string path, ReleaseAssetRecord asset)
+    private byte[] ReadAsset(string path, ReleaseAssetRecord asset, bool external = false)
     {
-        var bytes = system.ReadFileBounded(path, ReleaseManifest.MaxAssetBytes);
+        var bytes = external
+            ? system.ReadExternalInputBounded(path, ReleaseManifest.MaxAssetBytes)
+            : system.ReadFileBounded(path, ReleaseManifest.MaxAssetBytes);
         if (bytes.Length != asset.SizeBytes || Hash(bytes) != asset.Sha256Hex)
         {
             throw new InstallerFailure(new SecurityViolationError("Dashboard asset size or digest mismatch."));

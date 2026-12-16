@@ -276,12 +276,12 @@ jobs:
                 pages_git show "HEAD:channels/$ch.json" > "$RUNNER_TEMP/previous-$ch.json"
                 pages_git cat-file -e "HEAD:channels/$ch.sig"
                 python3 - "$RUNNER_TEMP/previous-$ch.json" "$SEQUENCE" "$ch" <<'PY'
-            import json, sys
-            with open(sys.argv[1], encoding="utf-8") as source:
-                prior = json.load(source)["manifestSequence"]
-            if type(prior) is not int or not 0 < prior < int(sys.argv[2]):
-                sys.exit(f"Channel sequence {sys.argv[2]} must be strictly greater than {sys.argv[3]} sequence {prior}.")
-            PY
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as source:
+              prior = json.load(source)["manifestSequence"]
+          if type(prior) is not int or not 0 < prior < int(sys.argv[2]):
+              sys.exit(f"Channel sequence {sys.argv[2]} must be strictly greater than {sys.argv[3]} sequence {prior}.")
+          PY
               fi
             done
           fi

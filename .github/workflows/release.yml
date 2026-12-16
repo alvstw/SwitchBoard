@@ -159,6 +159,8 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      id-token: write
+      attestations: write
     env:
       COMPANION: alvstw/SwitchBoard-releases
       DOWNLOAD_BASE: https://github.com/alvstw/SwitchBoard-releases/releases/download
@@ -244,6 +246,20 @@ jobs:
           sh -n "$GITHUB_WORKSPACE/release/install.sh"
           cd "$OUT"
           shasum -a 256 -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          shasum -a 256 "channels/$CHANNEL.json" "channels/$CHANNEL.sig" "$GITHUB_WORKSPACE/release/install.sh"
+
+      # SECURITY INVARIANT: cryptographically bind every published artifact to this exact workflow run and source commit.
+      - name: Attest SLSA build provenance for published release artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ env.OUT }}/switchboard-${{ env.VERSION }}-osx-arm64.zip
+            ${{ env.OUT }}/switchboard-${{ env.VERSION }}-osx-x64.zip
+            ${{ env.OUT }}/SHA256SUMS.txt
+            ${{ env.OUT }}/channels/${{ env.CHANNEL }}.json
+            ${{ env.OUT }}/channels/${{ env.CHANNEL }}.sig
+            release/install.sh
 
       # SECURITY INVARIANT: of what the repository itself runs, one step receives the token that can write.
       # Keep it out of the release tool, the git remote and every build. Publish only the checked draft.
@@ -316,8 +332,13 @@ jobs:
           prerelease=false
           if [[ "$CHANNEL" != stable ]]; then prerelease=true; fi
           files=("switchboard-$VERSION-osx-arm64.zip" "switchboard-$VERSION-osx-x64.zip" SHA256SUMS.txt)
+          printf '%s\n\n---\n**Build provenance**\n- Source commit: `%s@%s`\n- Build run: %s/%s/actions/runs/%s\n- Verify SLSA provenance: `gh attestation verify switchboard-%s-osx-arm64.zip --repo %s`\n' \
+            "${NOTES:-SwitchBoard $VERSION}" \
+            "$GITHUB_REPOSITORY" "$GITHUB_SHA" \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" \
+            "$VERSION" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/release-notes.txt"
           companion release create "$tag" --repo "$COMPANION" --draft --prerelease="$prerelease" \
-            --title "SwitchBoard $VERSION" --notes "${NOTES:-SwitchBoard $VERSION}" "${files[@]}"
+            --title "SwitchBoard $VERSION" --notes-file "$RUNNER_TEMP/release-notes.txt" "${files[@]}"
           id=$(companion release view "$tag" --repo "$COMPANION" --json databaseId --jq .databaseId)
           [[ "$id" =~ ^[1-9][0-9]*$ ]]
           release="repos/$COMPANION/releases/$id"

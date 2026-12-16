@@ -1,0 +1,319 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using SwitchBoard.Network.Mihomo;
+using SwitchBoard.Release;
+
+namespace SwitchBoard.Installer.Tests;
+
+// SECURITY INVARIANT: INV-SIGNED-RELEASES & INV-ENGINE-PINNED.
+// Enforce GitHub CI/CD workflow pins, environment isolation, SLSA provenance, and install.sh P-384 verification.
+public sealed partial class WorkflowAndInstallScriptSecurityTests
+{
+    private const string Origin = "https://github.com/alvstw/SwitchBoard-releases/releases/download/";
+
+    [GeneratedRegex(@"^\s*-?\s*uses:\s*([^\s#]+)", RegexOptions.Multiline)]
+    private static partial Regex UsesDirectiveRegex();
+
+    [GeneratedRegex(@"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$")]
+    private static partial Regex PinnedActionRegex();
+
+    private static string FindRepositoryRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(directory.FullName, "SwitchBoard.slnx")))
+        {
+            directory = directory.Parent ?? throw new DirectoryNotFoundException("Cannot locate SwitchBoard.slnx.");
+        }
+
+        return directory.FullName;
+    }
+
+    private static string ExportCompiledActivePublicKeyPem()
+    {
+        var ring = PinnedReleaseTrust.CreateCompiledTrustRing();
+        Assert.True(ring.IsSuccess);
+        using var key = ECDsa.Create();
+        key.ImportSubjectPublicKeyInfo(ring.Value.ActiveKey.SubjectPublicKeyInfoDer, out _);
+        return key.ExportSubjectPublicKeyInfoPem().Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
+    }
+
+    [Fact]
+    public void WorkflowsInventoryAndPinEveryExternalActionByCommitSha()
+    {
+        var root = FindRepositoryRoot();
+        var githubDir = Path.Combine(root, ".github");
+        var files = Directory.EnumerateFiles(githubDir, "*", SearchOption.AllDirectories)
+            .Select(path => Path.GetRelativePath(githubDir, path).Replace('\\', '/'))
+            .OrderBy(static path => path, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Equal(
+            [
+                "workflows/ci.yml",
+                "workflows/publish-docs.yml",
+                "workflows/release.yml",
+            ],
+            files);
+
+        foreach (var relative in files)
+        {
+            var text = File.ReadAllText(Path.Combine(githubDir, relative));
+            Assert.Contains("permissions:\n  contents: read\n", text, StringComparison.Ordinal);
+
+            var matches = UsesDirectiveRegex().Matches(text);
+            Assert.NotEmpty(matches);
+            foreach (Match match in matches)
+            {
+                var target = match.Groups[1].Value;
+                if (target == "./.github/workflows/ci.yml")
+                {
+                    continue;
+                }
+
+                Assert.True(
+                    PinnedActionRegex().IsMatch(target),
+                    $"{relative} must pin action '{target}' to a 40-character commit SHA.");
+
+                if (target.StartsWith("actions/checkout@", StringComparison.Ordinal))
+                {
+                    var after = text[match.Index..Math.Min(text.Length, match.Index + 200)];
+                    Assert.Contains("persist-credentials: false", after, StringComparison.Ordinal);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void ReleaseAndDocsWorkflowsEnforceEnvironmentIsolationProvenanceAndEnginePins()
+    {
+        var root = FindRepositoryRoot();
+        var ci = File.ReadAllText(Path.Combine(root, ".github/workflows/ci.yml"));
+        var release = File.ReadAllText(Path.Combine(root, ".github/workflows/release.yml"));
+        var publishDocs = File.ReadAllText(Path.Combine(root, ".github/workflows/publish-docs.yml"));
+
+        Assert.Contains("npm audit --omit=dev --audit-level=low", ci, StringComparison.Ordinal);
+
+        Assert.Contains("environment: docs-publish", publishDocs, StringComparison.Ordinal);
+        Assert.DoesNotContain("release-signing", publishDocs, StringComparison.Ordinal);
+        Assert.DoesNotContain("SWITCHBOARD_RELEASE_SIGNING_KEY_PEM", publishDocs, StringComparison.Ordinal);
+
+        var publishIndex = release.IndexOf("\n  publish:\n", StringComparison.Ordinal);
+        Assert.True(publishIndex > 0);
+        var buildSection = release[..publishIndex];
+        var publishSection = release[publishIndex..];
+
+        Assert.Contains("cache: false", buildSection, StringComparison.Ordinal);
+        Assert.Contains("package-manager-cache: false", buildSection, StringComparison.Ordinal);
+        Assert.Contains("dotnet restore SwitchBoard.slnx --locked-mode --no-http-cache", buildSection, StringComparison.Ordinal);
+        Assert.Contains(MihomoReleaseCatalog.Arm64ArchiveSha256Hex, buildSection, StringComparison.Ordinal);
+        Assert.Contains(MihomoReleaseCatalog.X64ArchiveSha256Hex, buildSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("id-token: write", buildSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("attestations: write", buildSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("SWITCHBOARD_RELEASE_SIGNING_KEY_PEM", buildSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("COMPANION_RELEASES_TOKEN", buildSection, StringComparison.Ordinal);
+
+        Assert.Contains("environment: release-signing", publishSection, StringComparison.Ordinal);
+        Assert.Contains("id-token: write", publishSection, StringComparison.Ordinal);
+        Assert.Contains("attestations: write", publishSection, StringComparison.Ordinal);
+        Assert.Contains("actions/attest-build-provenance@", publishSection, StringComparison.Ordinal);
+        Assert.Contains("${{ env.OUT }}/switchboard-${{ env.VERSION }}-osx-arm64.zip", publishSection, StringComparison.Ordinal);
+        Assert.Contains("${{ env.OUT }}/switchboard-${{ env.VERSION }}-osx-x64.zip", publishSection, StringComparison.Ordinal);
+        Assert.Contains("${{ env.OUT }}/SHA256SUMS.txt", publishSection, StringComparison.Ordinal);
+        Assert.Contains("${{ env.OUT }}/channels/${{ env.CHANNEL }}.json", publishSection, StringComparison.Ordinal);
+        Assert.Contains("${{ env.OUT }}/channels/${{ env.CHANNEL }}.sig", publishSection, StringComparison.Ordinal);
+        Assert.Contains("release/install.sh", publishSection, StringComparison.Ordinal);
+        Assert.Single(Regex.Matches(release, "SWITCHBOARD_RELEASE_SIGNING_KEY_PEM"));
+        Assert.Single(Regex.Matches(release, "COMPANION_RELEASES_TOKEN"));
+    }
+
+    [Fact]
+    public async Task InstallScriptAndPublicDocsPinCompiledTrustKeyAndOrigins()
+    {
+        var root = FindRepositoryRoot();
+        var scriptPath = Path.Combine(root, "release/install.sh");
+        var script = File.ReadAllText(scriptPath).Replace("\r\n", "\n", StringComparison.Ordinal);
+        var readme = File.ReadAllText(Path.Combine(root, "release/documents/README.md")).Replace("\r\n", "\n", StringComparison.Ordinal);
+
+        var (exitCode, _, stderr) = await RunShellAsync("/bin/sh", "-n", scriptPath);
+        Assert.True(exitCode == 0, $"sh -n release/install.sh failed: {stderr}");
+
+        var ring = PinnedReleaseTrust.CreateCompiledTrustRing().Value;
+        var expectedPem = ExportCompiledActivePublicKeyPem();
+
+        Assert.Contains($"FEED_BASE=\"{PinnedReleaseTrust.DefaultFeedBaseUrl}\"", script, StringComparison.Ordinal);
+        Assert.Contains($"DOWNLOAD_PREFIX=\"{PinnedReleaseTrust.DefaultDownloadUrlPrefix}\"", script, StringComparison.Ordinal);
+        Assert.Contains($"PINNED_KEY_ID=\"{ring.ActiveKey.KeyId}\"", script, StringComparison.Ordinal);
+        Assert.Contains(expectedPem, script, StringComparison.Ordinal);
+
+        Assert.Contains(ring.ActiveKey.KeyId, readme, StringComparison.Ordinal);
+        Assert.Contains(expectedPem, readme, StringComparison.Ordinal);
+        Assert.Contains("gh attestation verify switchboard-<VERSION>-osx-arm64.zip --repo alvstw/SwitchBoard", readme, StringComparison.Ordinal);
+        Assert.DoesNotContain("AGENTS.md", readme, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("PRIVATE KEY", readme, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task InstallScriptVerifierAuthenticatesP384SignaturesAndRefusesTamperingOrExpiry()
+    {
+        var root = FindRepositoryRoot();
+        var script = File.ReadAllText(Path.Combine(root, "release/install.sh")).Replace("\r\n", "\n", StringComparison.Ordinal);
+        const string beginMarker = "# --- begin channel-verification ---";
+        const string endMarker = "# --- end channel-verification ---";
+        var start = script.IndexOf(beginMarker, StringComparison.Ordinal);
+        var end = script.IndexOf(endMarker, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var verifierSnippet = script[start..(end + endMarker.Length)];
+
+        var tempDir = Directory.CreateTempSubdirectory("sb-install-verify-").FullName;
+        try
+        {
+            var harnessPath = Path.Combine(tempDir, "harness.sh");
+            var harness = $$"""
+                #!/bin/sh
+                set -eu
+                fail() {
+                  printf '%s\n' "$1" >&2
+                  exit 1
+                }
+                {{verifierSnippet}}
+                mode="$1"
+                shift
+                if [ "$mode" = "sig" ]; then
+                  verify_channel_signature "$1" "$2" "$3" "$4" "$5"
+                elif [ "$mode" = "fresh" ]; then
+                  verify_channel_freshness "$1" "$2"
+                else
+                  fail "Unknown mode"
+                fi
+                """;
+            File.WriteAllText(harnessPath, harness.Replace("\r\n", "\n", StringComparison.Ordinal));
+
+            using var key = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+            using var otherKey = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+            var keyPemPath = Path.Combine(tempDir, "key.pem");
+            var otherKeyPemPath = Path.Combine(tempDir, "other.pem");
+            File.WriteAllText(keyPemPath, key.ExportSubjectPublicKeyInfoPem());
+            File.WriteAllText(otherKeyPemPath, otherKey.ExportSubjectPublicKeyInfoPem());
+
+            var publishedAt = new DateTimeOffset(2026, 12, 16, 4, 0, 0, TimeSpan.Zero);
+            var expiresAt = new DateTimeOffset(2026, 12, 23, 4, 0, 0, TimeSpan.Zero);
+            var pin = new string('a', 64);
+            var zipName = "switchboard-1.0.0-osx-arm64.zip";
+            var doc = new ChannelManifestDocument(
+                2,
+                "1.0.0",
+                ReleaseChannel.Stable,
+                "1.0.0",
+                publishedAt,
+                1,
+                expiresAt,
+                [
+                    new ChannelArtifactRecord(
+                        zipName,
+                        1024,
+                        pin,
+                        $"{Origin}v1.0.0/{zipName}",
+                        new BundleArtifactRecord("osx-arm64", pin, pin, pin, pin, "v1.19.35", pin, pin, 512)),
+                ],
+                "SwitchBoard 1.0.0");
+            var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(doc, ReleaseJsonContext.Default.ChannelManifestDocument);
+            var manifestPath = Path.Combine(tempDir, "channel.json");
+            File.WriteAllBytes(manifestPath, manifestBytes);
+
+            // Exercise all four DER sign-bit combinations on r[0] and s[0] (< 0x80 vs >= 0x80).
+            var seenMask = 0;
+            byte[]? lastValidSig = null;
+            for (var attempt = 0; attempt < 64 && seenMask != 0b1111; attempt++)
+            {
+                var sigBytes = ReleaseSignatureVerifier.SignManifestForTooling(manifestBytes, "sb-rel-2026-01", key).Value;
+                var sigDoc = JsonSerializer.Deserialize(sigBytes, ReleaseJsonContext.Default.ReleaseSignatureDocument)!;
+                var raw = Convert.FromBase64String(sigDoc.SignatureBase64);
+                var bit = ((raw[0] >= 0x80 ? 1 : 0) << 1) | (raw[48] >= 0x80 ? 1 : 0);
+                var flag = 1 << bit;
+                if ((seenMask & flag) != 0)
+                {
+                    continue;
+                }
+
+                seenMask |= flag;
+                lastValidSig = sigBytes;
+                var sigPath = Path.Combine(tempDir, $"sig-{attempt}.json");
+                File.WriteAllBytes(sigPath, sigBytes);
+                var (code, _, err) = await RunShellAsync("/bin/sh", harnessPath, "sig", manifestPath, sigPath, "sb-rel-2026-01", keyPemPath, tempDir);
+                Assert.True(code == 0, $"Expected valid P-384 signature (mask {bit}) to pass, got: {err}");
+            }
+
+            Assert.Equal(0b1111, seenMask);
+            var validSigPath = Path.Combine(tempDir, "valid.sig");
+            File.WriteAllBytes(validSigPath, lastValidSig!);
+
+            // Tampered manifest must fail verification.
+            var tamperedPath = Path.Combine(tempDir, "tampered.json");
+            var tampered = (byte[])manifestBytes.Clone();
+            var idx = tampered.AsSpan().IndexOf("SwitchBoard"u8);
+            Assert.True(idx >= 0);
+            tampered[idx] = (byte)'s';
+            File.WriteAllBytes(tamperedPath, tampered);
+            var (tamperedCode, _, tamperedErr) = await RunShellAsync("/bin/sh", harnessPath, "sig", tamperedPath, validSigPath, "sb-rel-2026-01", keyPemPath, tempDir);
+            Assert.NotEqual(0, tamperedCode);
+            Assert.Contains("signature verification failed", tamperedErr, StringComparison.Ordinal);
+
+            // Wrong public key must fail verification.
+            var (wrongKeyCode, _, _) = await RunShellAsync("/bin/sh", harnessPath, "sig", manifestPath, validSigPath, "sb-rel-2026-01", otherKeyPemPath, tempDir);
+            Assert.NotEqual(0, wrongKeyCode);
+
+            // Wrong keyId must be refused before invoking openssl.
+            var (wrongIdCode, _, wrongIdErr) = await RunShellAsync("/bin/sh", harnessPath, "sig", manifestPath, validSigPath, "other-key", keyPemPath, tempDir);
+            Assert.NotEqual(0, wrongIdCode);
+            Assert.Contains("Untrusted channel signing key", wrongIdErr, StringComparison.Ordinal);
+
+            // Bad algorithm must be refused.
+            var badAlgPath = Path.Combine(tempDir, "bad-alg.sig");
+            File.WriteAllText(badAlgPath, Encoding.UTF8.GetString(lastValidSig!).Replace("ECDSA-P384-SHA384", "ECDSA-P256-SHA256", StringComparison.Ordinal));
+            var (badAlgCode, _, badAlgErr) = await RunShellAsync("/bin/sh", harnessPath, "sig", manifestPath, badAlgPath, "sb-rel-2026-01", keyPemPath, tempDir);
+            Assert.NotEqual(0, badAlgCode);
+            Assert.Contains("Unsupported channel signature algorithm", badAlgErr, StringComparison.Ordinal);
+
+            // Freshness accepts strictly future UTC and refuses equal/past or non-UTC timestamps.
+            var (freshOk, _, freshOkErr) = await RunShellAsync("/bin/sh", harnessPath, "fresh", manifestPath, "2026-12-23T03:59:59");
+            Assert.True(freshOk == 0, $"Expected fresh manifest to pass: {freshOkErr}");
+
+            var (freshEqual, _, freshEqualErr) = await RunShellAsync("/bin/sh", harnessPath, "fresh", manifestPath, "2026-12-23T04:00:00");
+            Assert.NotEqual(0, freshEqual);
+            Assert.Contains("expired", freshEqualErr, StringComparison.OrdinalIgnoreCase);
+
+            var nonUtcPath = Path.Combine(tempDir, "non-utc.json");
+            File.WriteAllText(nonUtcPath, Encoding.UTF8.GetString(manifestBytes).Replace("+00:00", "+01:00", StringComparison.Ordinal));
+            var (nonUtcCode, _, nonUtcErr) = await RunShellAsync("/bin/sh", harnessPath, "fresh", nonUtcPath, "2026-12-16T04:00:00");
+            Assert.NotEqual(0, nonUtcCode);
+            Assert.Contains("Invalid UTC expiration", nonUtcErr, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunShellAsync(string fileName, params string[] args)
+    {
+        var start = new ProcessStartInfo(fileName)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (var arg in args)
+        {
+            start.ArgumentList.Add(arg);
+        }
+
+        using var process = Process.Start(start) ?? throw new InvalidOperationException($"Could not start {fileName}.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        await Task.WhenAll(process.WaitForExitAsync(), stdout, stderr).WaitAsync(TimeSpan.FromSeconds(15));
+        return (process.ExitCode, await stdout, await stderr);
+    }
+}

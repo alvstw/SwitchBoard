@@ -11,7 +11,7 @@ This guide covers installing, verifying, upgrading, repairing, rolling back, and
 
 ## Option 1: Online install (one command)
 
-Run as your normal macOS user (not with `sudo`). The script detects your Mac architecture, checks the release archive and installer SHA-256 against the signed channel feed, and invokes `sudo` only for the verified installer:
+Run as your normal macOS user (not with `sudo`). The script detects your Mac architecture, verifies the `ECDSA-P384-SHA384` signature and expiration of the channel feed against its pinned `sb-rel-2026-01` public key, checks the release archive and installer SHA-256 digests, and invokes `sudo` only for the verified installer:
 
 ```sh
 # Current alpha channel (omit '--channel alpha' for Stable once released):
@@ -25,10 +25,13 @@ Pass `--operator <user>` (repeatable) if you want to specify operator accounts e
 Every release archive (`switchboard-<VERSION>-<RID>.zip`) is self-contained: it carries the four SwitchBoard executables, the pinned `mihomo` engine, the dashboard, its signed manifest (`manifest.json` + `manifest.sig`), and the user guides under `documents/`.
 
 1. Download `switchboard-<VERSION>-<RID>.zip` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/alvstw/SwitchBoard-releases/releases).
-2. Verify the archive checksum and unpack it:
+2. Verify the archive checksum (and optionally its GitHub SLSA build provenance and immutable release attestation) and unpack it:
 
 ```sh
 grep <RID> SHA256SUMS.txt | shasum -a 256 -c -
+# Optional (requires GitHub CLI): verify build provenance from alvstw/SwitchBoard and immutable release freeze
+gh attestation verify switchboard-<VERSION>-<RID>.zip --repo alvstw/SwitchBoard
+gh release verify-asset v<VERSION> switchboard-<VERSION>-<RID>.zip --repo alvstw/SwitchBoard-releases
 unzip -q switchboard-<VERSION>-<RID>.zip
 ```
 

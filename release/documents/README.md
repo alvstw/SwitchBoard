@@ -62,10 +62,25 @@ The same guides are also bundled inside every release `.zip` under `documents/`.
 
 ## Release verification and update channels
 
-Every release provides two independent authenticity checks:
+Every release provides three independent authenticity checks:
 
-1. **Built-in release signature:** Every release archive contains a signed manifest (`manifest.json` + `manifest.sig`), and channel metadata at `https://alvstw.github.io/SwitchBoard-releases/channels/` (`stable`, `beta`, `alpha`) is independently signed (ECDSA P-384). SwitchBoard verifies these automatically against its compiled-in public key.
-2. **GitHub Immutable Release Attestation:** Published releases are permanently frozen by GitHub Immutable Releases and include a GitHub Sigstore release attestation binding the tag and all release checksums. Security and IT teams can verify any release with the GitHub CLI:
+1. **Built-in release signature (`ECDSA-P384-SHA384`):** Every release archive contains a signed manifest (`manifest.json` + `manifest.sig`), and channel metadata at `https://alvstw.github.io/SwitchBoard-releases/channels/` (`stable`, `beta`, `alpha`) is independently signed. Both `install.sh` and SwitchBoard verify these automatically against the pinned public key (`sb-rel-2026-01`):
+
+```text
+-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEMJXSt7tseXwVAQMxLlNx1HCigwOiQ7XH
+v2XMuMcld0lo3KXbry0pdyAHY27miMiLtSNpYTtGfd24oAg41UoWm0deOrW8eflQ
+ksv4TyuhiKUxo2yC87HT5dvq9wyw3cJ3
+-----END PUBLIC KEY-----
+```
+
+2. **GitHub SLSA Build Provenance Attestation:** Published release archives, `SHA256SUMS.txt`, channel manifests, and `install.sh` are attested directly by GitHub Actions in the source repository (`alvstw/SwitchBoard`), cryptographically binding each artifact's SHA-256 digest to the exact source commit and workflow run:
+
+```sh
+gh attestation verify switchboard-<VERSION>-osx-arm64.zip --repo alvstw/SwitchBoard
+```
+
+3. **GitHub Immutable Release Attestation:** Published releases are permanently frozen by GitHub Immutable Releases and include a GitHub Sigstore release attestation binding the tag and all release checksums. Security and IT teams can verify any release with the GitHub CLI:
 
 ```sh
 gh release verify v<VERSION> --repo alvstw/SwitchBoard-releases

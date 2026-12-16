@@ -3,13 +3,20 @@ set -eu
 
 FEED_BASE="https://alvstw.github.io/SwitchBoard-releases"
 DOWNLOAD_PREFIX="https://github.com/alvstw/SwitchBoard-releases/releases/download/"
+PINNED_KEY_ID="sb-rel-2026-01"
+PINNED_PUBLIC_KEY_PEM='-----BEGIN PUBLIC KEY-----
+MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEMJXSt7tseXwVAQMxLlNx1HCigwOiQ7XH
+v2XMuMcld0lo3KXbry0pdyAHY27miMiLtSNpYTtGfd24oAg41UoWm0deOrW8eflQ
+ksv4TyuhiKUxo2yC87HT5dvq9wyw3cJ3
+-----END PUBLIC KEY-----'
 
 usage() {
 	/bin/cat <<'EOF'
 Usage: install.sh [--channel stable|beta|alpha] [--operator USER]... [--trust-system-ca]
 
-Downloads the latest verified SwitchBoard release archive for this Mac as your
-normal user, checks its SHA-256 digest, and runs sudo switchboard-installer install.
+Downloads the latest signed SwitchBoard release archive for this Mac as your
+normal user, verifies its ECDSA P-384 channel signature and SHA-256 digests,
+and runs sudo switchboard-installer install.
 EOF
 }
 
@@ -17,6 +24,88 @@ fail() {
 	printf 'switchboard install.sh: %s\n' "$1" >&2
 	exit 1
 }
+
+# --- begin channel-verification ---
+# SECURITY INVARIANT: INV-SIGNED-RELEASES.
+# Authenticate channels/<channel>.json with the pinned NIST P-384 public key before parsing
+# any download URL or digest, and reject expired channel manifests.
+verify_channel_signature() {
+	manifest_path="$1"
+	sig_path="$2"
+	expected_key_id="$3"
+	pubkey_path="$4"
+	scratch_dir="$5"
+
+	sig_schema="$(/usr/bin/plutil -extract schemaVersion raw -o - "$sig_path" 2>/dev/null || true)"
+	[ "$sig_schema" = "1" ] || fail "Unexpected channel signature schema version '${sig_schema}'."
+
+	sig_alg="$(/usr/bin/plutil -extract algorithm raw -o - "$sig_path" 2>/dev/null || true)"
+	[ "$sig_alg" = "ECDSA-P384-SHA384" ] || fail "Unsupported channel signature algorithm '${sig_alg}'."
+
+	sig_key_id="$(/usr/bin/plutil -extract keyId raw -o - "$sig_path" 2>/dev/null || true)"
+	[ "$sig_key_id" = "$expected_key_id" ] || fail "Untrusted channel signing key '${sig_key_id}'."
+
+	sig_b64="$(/usr/bin/plutil -extract signatureBase64 raw -o - "$sig_path" 2>/dev/null || true)"
+	[ "${#sig_b64}" -eq 128 ] || fail "Invalid channel signature encoding length."
+	case "$sig_b64" in
+		*[![:alnum:]+/=]*) fail "Invalid characters in channel signature." ;;
+	esac
+
+	sig_raw="${scratch_dir}/channel.sig.raw"
+	sig_der="${scratch_dir}/channel.sig.der"
+	printf '%s' "$sig_b64" | /usr/bin/base64 --decode > "$sig_raw" 2>/dev/null ||
+		fail "Could not decode channel signature."
+	sig_len="$(/usr/bin/wc -c < "$sig_raw" | /usr/bin/tr -d '[:space:]')"
+	[ "$sig_len" -eq 96 ] || fail "Channel signature must decode to exactly 96 bytes."
+
+	# Convert fixed-length 96-byte IEEE P1363 (r || s) into ASN.1 DER for /usr/bin/openssl.
+	der_octal="$(/usr/bin/od -An -tu1 -v "$sig_raw" | LC_ALL=C /usr/bin/awk '
+		function emit_int(start, finish,   i, k, out, len) {
+			i = start
+			while (i < finish && b[i] == 0) i++
+			out = ""
+			len = finish - i + 1
+			if (b[i] >= 128) {
+				out = "\\000"
+				len++
+			}
+			for (k = i; k <= finish; k++) {
+				out = out sprintf("\\%03o", b[k])
+			}
+			return sprintf("\\002\\%03o%s", len, out)
+		}
+		{
+			for (f = 1; f <= NF; f++) b[++n] = $f + 0
+		}
+		END {
+			if (n != 96) exit 1
+			r = emit_int(1, 48)
+			s = emit_int(49, 96)
+			printf "\\060\\%03o%s%s", (length(r) + length(s)) / 4, r, s
+		}')" || fail "Could not encode channel signature."
+	/usr/bin/printf "$der_octal" > "$sig_der"
+
+	/usr/bin/openssl dgst -sha384 -verify "$pubkey_path" -signature "$sig_der" "$manifest_path" >/dev/null 2>&1 ||
+		fail "Channel manifest ECDSA P-384 signature verification failed."
+}
+
+verify_channel_freshness() {
+	manifest_path="$1"
+	now_utc="$2"
+
+	expires_at="$(/usr/bin/plutil -extract expiresAtUtc raw -o - "$manifest_path" 2>/dev/null || true)"
+	expires_core="$(printf '%s' "$expires_at" | LC_ALL=C /usr/bin/awk '
+		/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|\+00:00)$/ {
+			print substr($0, 1, 19)
+			ok = 1
+		}
+		END { if (!ok) exit 1 }')" || fail "Invalid UTC expiration timestamp in channel manifest."
+
+	if ! LC_ALL=C /usr/bin/awk -v expires="$expires_core" -v now="$now_utc" 'BEGIN { exit !(expires > now) }'; then
+		fail "Signed channel manifest expired at ${expires_at}."
+	fi
+}
+# --- end channel-verification ---
 
 if [ "$(/usr/bin/id -u)" -eq 0 ]; then
 	fail "Run this script as your normal macOS user, not with sudo. It invokes sudo only for the verified installer."
@@ -89,11 +178,22 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 channel_url="${FEED_BASE}/channels/${channel}.json"
+sig_url="${FEED_BASE}/channels/${channel}.sig"
 channel_file="${workdir}/channel.json"
+sig_file="${workdir}/channel.sig"
+pubkey_file="${workdir}/signing-key.pem"
 
-printf 'Fetching SwitchBoard %s channel metadata...\n' "$channel"
+printf '%s\n' "$PINNED_PUBLIC_KEY_PEM" > "$pubkey_file"
+/bin/chmod 0600 "$pubkey_file"
+
+printf 'Fetching signed SwitchBoard %s channel metadata...\n' "$channel"
 /usr/bin/curl -fsSL --proto '=https' --tlsv1.2 --max-redirs 5 --max-filesize 262144 --max-time 30 "$channel_url" -o "$channel_file" ||
 	fail "Could not fetch ${channel_url}."
+/usr/bin/curl -fsSL --proto '=https' --tlsv1.2 --max-redirs 5 --max-filesize 4096 --max-time 30 "$sig_url" -o "$sig_file" ||
+	fail "Could not fetch ${sig_url}."
+
+verify_channel_signature "$channel_file" "$sig_file" "$PINNED_KEY_ID" "$pubkey_file" "$workdir"
+verify_channel_freshness "$channel_file" "$(/bin/date -u '+%Y-%m-%dT%H:%M:%S')"
 
 schema_version="$(/usr/bin/plutil -extract schemaVersion raw -o - "$channel_file" 2>/dev/null || true)"
 [ "$schema_version" = "2" ] || fail "Unexpected channel manifest schema version '${schema_version}'."

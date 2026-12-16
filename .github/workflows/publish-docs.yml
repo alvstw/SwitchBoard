@@ -23,7 +23,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 10
-    environment: release-signing
+    environment: docs-publish
     permissions:
       contents: read
     steps:

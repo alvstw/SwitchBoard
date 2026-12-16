@@ -45,3 +45,7 @@ jobs:
 
       - name: The repository's checks
         run: dotnet run --file tools/check.cs
+
+      - name: Audit shipped dashboard production dependencies
+        working-directory: dashboard
+        run: npm audit --omit=dev --audit-level=low

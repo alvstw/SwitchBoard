@@ -629,7 +629,7 @@ static void SealRelease(Dictionary<string, string> options)
 
     var checksums = $"{armZip.Hash}  {armZipName}\n{x64Zip.Hash}  {x64ZipName}\n";
     WriteNew(Path.Combine(outDir, "SHA256SUMS.txt"), Encoding.UTF8.GetBytes(checksums));
-    Console.WriteLine($"Sealed {arm.Version} ({arm.Channel}, seq {sequence}): {armZipName} + {x64ZipName}.");
+    Console.WriteLine($"Sealed {arm.Version} ({arm.Channel}, seq {sequence}): {armZipName} ({armZip.Hash}) + {x64ZipName} ({x64Zip.Hash}).");
 }
 
 static (long Size, string Hash) SealAndPackBundle(

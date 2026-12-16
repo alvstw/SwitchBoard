@@ -5,6 +5,7 @@ using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Contracts.Connectivity;
 using SwitchBoard.Network.Contracts.Engine;
 using SwitchBoard.Platform.Contracts.Access;
+using SwitchBoard.Platform.Contracts.Audit;
 
 namespace SwitchBoard.Cli;
 
@@ -25,6 +26,18 @@ internal sealed record IssueRequest(string Label, AccessPermission Permission, D
 internal sealed record RevokeRequest(Guid TokenId);
 internal sealed record AuditRequest(long AfterSequence, int Limit);
 internal sealed record UserCaTrustResultDto(string Action, string Host, string CaSha256Hex, string KeychainPath, bool Trusted);
+internal sealed record CaTrustStatusDto(bool Trusted, string Scope, string? CaSha256Hex, string? Detail);
+internal sealed record DoctorCheckDto(string Name, string Status, string Detail);
+internal sealed record DoctorReportDto(bool Healthy, IReadOnlyList<DoctorCheckDto> Checks);
+internal sealed record UpdateDownloadResultDto(
+    string Version,
+    string Channel,
+    string RuntimeIdentifier,
+    string FilePath,
+    long ZipSizeBytes,
+    string ZipSha256Hex,
+    string? ReleaseNotesSummary,
+    string UpgradeCommand);
 
 // SECURITY INVARIANT: INV-SECRETS-ISOLATED. Configuration, source URIs and one-time
 // credentials must never become diagnostics through an implicit ToString().
@@ -79,9 +92,15 @@ internal sealed record LoginNonce(string Nonce, DateTimeOffset ExpiresAtUtc)
 [JsonSerializable(typeof(RevokeRequest))]
 [JsonSerializable(typeof(AuditRequest))]
 [JsonSerializable(typeof(UserCaTrustResultDto))]
+[JsonSerializable(typeof(CaTrustStatusDto))]
+[JsonSerializable(typeof(DoctorCheckDto))]
+[JsonSerializable(typeof(DoctorReportDto))]
+[JsonSerializable(typeof(UpdateDownloadResultDto))]
 [JsonSerializable(typeof(IssuedToken))]
 [JsonSerializable(typeof(LoginNonce))]
 [JsonSerializable(typeof(PreparedBaselineApprovalDto))]
+[JsonSerializable(typeof(MachineTamperingDto))]
+[JsonSerializable(typeof(UpdateStatusDto))]
 [JsonSerializable(typeof(NetworkStatusDto))]
 [JsonSerializable(typeof(JsonElement))]
 internal sealed partial class CliJsonContext : JsonSerializerContext;

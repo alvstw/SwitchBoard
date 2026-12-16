@@ -1,6 +1,9 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
+using SwitchBoard.Machine.Contracts.Tampering;
 using SwitchBoard.Transport;
 
 namespace SwitchBoard.Cli;
@@ -17,8 +20,101 @@ internal static class CliOutput
         : $"SSL trust for {result.Host} {(result.Trusted ? "installed" : "removed")} in {result.KeychainPath}.\n" +
           $"CA SHA-256 {result.CaSha256Hex}";
 
+    internal static string DoctorReport(DoctorReportDto report, bool json)
+    {
+        if (json)
+        {
+            return JsonSerializer.Serialize(report, CliJsonContext.Default.DoctorReportDto);
+        }
+
+        var lines = new StringBuilder();
+        foreach (var check in report.Checks)
+        {
+            var tag = check.Status switch
+            {
+                "Pass" => "[PASS]",
+                "Warn" => "[WARN]",
+                _ => "[FAIL]",
+            };
+            lines.Append(tag)
+                .Append(' ')
+                .Append(check.Name.PadRight(10))
+                .Append(' ')
+                .AppendLine(check.Detail);
+        }
+
+        lines.Append(report.Healthy ? "Overall: healthy" : "Overall: unhealthy");
+        return lines.ToString();
+    }
+
+    internal static string UpdateDownloadResult(UpdateDownloadResultDto result, bool json)
+    {
+        if (json)
+        {
+            return JsonSerializer.Serialize(result, CliJsonContext.Default.UpdateDownloadResultDto);
+        }
+
+        var sizeMiB = (result.ZipSizeBytes / (1024.0 * 1024.0)).ToString("F2", CultureInfo.InvariantCulture);
+        var lines = new StringBuilder();
+        lines.AppendLine($"Verified SwitchBoard {result.Version} ({result.Channel}, {result.RuntimeIdentifier})");
+        lines.AppendLine($"Archive: {result.FilePath} ({sizeMiB} MiB)");
+        lines.AppendLine($"SHA-256: {result.ZipSha256Hex}");
+        if (!string.IsNullOrWhiteSpace(result.ReleaseNotesSummary))
+        {
+            lines.AppendLine($"Notes: {result.ReleaseNotesSummary}");
+        }
+
+        lines.Append($"Next: {result.UpgradeCommand}");
+        return lines.ToString();
+    }
+
+    internal static string TamperingReview(MachineTamperingDto scan)
+    {
+        var lines = new StringBuilder();
+        lines.AppendLine($"Observed tampering inventory digest: {scan.ObservedInventoryDigest}");
+        var truncated = false;
+        foreach (var set in scan.Sets)
+        {
+            var changeSummary = set.Changes.Count > 0 ? $" ({set.Changes.Count} change(s))" : "";
+            lines.Append("  ")
+                .Append(set.Set.ToString().PadRight(20))
+                .Append(' ')
+                .Append(set.ObservedMemberCount.ToString(CultureInfo.InvariantCulture).PadLeft(4))
+                .Append(" member(s)  ")
+                .Append(set.State)
+                .AppendLine(changeSummary);
+            for (var i = 0; i < Math.Min(set.Changes.Count, 5); i++)
+            {
+                var change = set.Changes[i];
+                var marker = change.Kind switch
+                {
+                    MemberChangeKind.Added => "+",
+                    MemberChangeKind.Removed => "-",
+                    _ => "~",
+                };
+                var label = IsSingleLine(change.Identity) ? change.Identity : "(non-printable identity)";
+                lines.Append("    ").Append(marker).Append(' ').AppendLine(label);
+            }
+
+            if (set.Changes.Count > 5)
+            {
+                truncated = true;
+                lines.Append("    ... ").Append(set.Changes.Count - 5).AppendLine(" more change(s)");
+            }
+        }
+
+        if (truncated)
+        {
+            lines.AppendLine("Run 'switchboard machine tampering show' to inspect every change before approving.");
+        }
+
+        return lines.ToString().TrimEnd();
+    }
+
     internal static async Task<int> WriteAsync(CliArguments input, string payload, TextWriter stdout,
-        TextWriter stderr, CancellationToken ct)
+        TextWriter stderr, CancellationToken ct,
+        Func<string, TextWriter, CancellationToken, Task<int>>? browserOpener = null,
+        Func<TextWriter, bool>? isInteractive = null)
     {
         var json = CliJsonContext.Default;
         switch (input.Kind)
@@ -47,8 +143,9 @@ internal static class CliOutput
                     throw new JsonException();
                 var url = $"https://switchboard.localhost:{input.Port}/#nonce={login.Nonce}";
                 stdout.WriteLine(input.Json ? payload : url);
-                if (!input.Json && !input.NoOpen && ReferenceEquals(stdout, Console.Out) && !Console.IsOutputRedirected)
-                    return await OpenAsync(url, stderr, ct);
+                var interactive = isInteractive?.Invoke(stdout) ?? (ReferenceEquals(stdout, Console.Out) && !Console.IsOutputRedirected);
+                if (!input.Json && !input.NoOpen && interactive)
+                    return await (browserOpener ?? OpenAsync)(url, stderr, ct);
                 return 0;
             case IpcCommandKind.EngineGetStatus when !input.Json:
                 var status = JsonSerializer.Deserialize(payload, json.NetworkStatusDto) ?? throw new JsonException();

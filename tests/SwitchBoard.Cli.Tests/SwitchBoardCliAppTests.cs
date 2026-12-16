@@ -30,7 +30,7 @@ public sealed class SwitchBoardCliAppTests
         Assert.Contains("  platform token issue LABEL --permission Observe|Operate|Administer", help);
 
         var scoped = (await stub.RunAsync("machine", "tampering", "-h")).Success();
-        Assert.Contains("  machine tampering approve --seen-digest HEX\n", scoped);
+        Assert.Contains("  machine tampering approve [--seen-digest HEX]\n", scoped);
         Assert.DoesNotContain("root status", scoped);
 
         var version = typeof(SwitchBoardCliApp).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>();

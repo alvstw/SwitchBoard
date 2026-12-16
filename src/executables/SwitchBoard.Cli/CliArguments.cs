@@ -4,15 +4,26 @@ using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Contracts.Connectivity;
 using SwitchBoard.Platform.Contracts.Access;
+using SwitchBoard.Release;
 using SwitchBoard.Transport;
 using static SwitchBoard.Transport.IpcCommandKind;
 
 namespace SwitchBoard.Cli;
 
+internal enum LocalCommandKind
+{
+    None = 0,
+    TrustCa = 1,
+    UntrustCa = 2,
+    Doctor = 3,
+    UpdateDownload = 4,
+}
+
 internal sealed class CliArguments
 {
     private sealed record Command(string Words, IpcCommandKind? Kind, string Operands = "", string Options = "",
-        IpcSocketKind Socket = IpcSocketKind.DaemonControl, string Description = "")
+        IpcSocketKind Socket = IpcSocketKind.DaemonControl, string Description = "",
+        LocalCommandKind Local = LocalCommandKind.None)
     {
         internal string Usage => string.Join(' ', new[] { Words, Operands, Options }.Where(s => s.Length > 0));
     }
@@ -21,9 +32,15 @@ internal sealed class CliArguments
     private static readonly Command[] Commands =
     [
         new("status", EngineGetStatus),
-        new("ui", UiIssueLoginNonce, Options: "[--no-open] [--port N]"),
-        new("trust-ca", null, Description: "Trust the CA for switchboard.localhost in your login keychain."),
-        new("untrust-ca", null, Description: "Remove the SwitchBoard CA and its trust settings for your account."),
+        new("doctor", null, Options: "[--port N]", Local: LocalCommandKind.Doctor,
+            Description: "Verify SwitchBoard services, HTTPS, CA trust, tampering, and updates."),
+        new("ui", UiIssueLoginNonce, Options: "[--no-open] [--no-trust] [--port N]"),
+        new("trust-ca", null, Local: LocalCommandKind.TrustCa,
+            Description: "Trust the CA for switchboard.localhost in your login keychain."),
+        new("untrust-ca", null, Local: LocalCommandKind.UntrustCa,
+            Description: "Remove the SwitchBoard CA and its trust settings for your account."),
+        new("update download", null, Options: "[--channel Stable|Beta|Alpha] [--output DIR]", Local: LocalCommandKind.UpdateDownload,
+            Description: "Download and verify a signed release archive for upgrade."),
         new("unseal", GuardUnseal, Socket: Root),
         new("root status", RootGetStatus, Socket: Root),
         new("root engine restart", EngineRestart, Socket: Root),
@@ -37,7 +54,7 @@ internal sealed class CliArguments
         new("network config show", ConfigGet),
         new("network config validate", ConfigValidate, "FILE"),
         new("network config apply", ConfigApply, "FILE", "[--summary TEXT] [--expected-revision N]"),
-        new("network config import", ConfigImport, "FILE", "[--apply] [--summary TEXT] [--expected-revision N]"),
+        new("network config import", ConfigImport, "FILE", "[--apply] [--start] [--summary TEXT] [--expected-revision N]"),
         new("network config export", ConfigExport),
         new("network config revisions", ConfigListRevisions, Options: "[--limit N]"),
         new("network config rollback", ConfigRollback, Options: "[--revision N] [--expected-revision N]"),
@@ -59,7 +76,7 @@ internal sealed class CliArguments
         new("machine posture scan", MachinePostureScan),
         new("machine tampering show", MachineTamperingGet),
         new("machine tampering scan", MachineTamperingScan),
-        new("machine tampering approve", MachineTamperingApprove, Options: "--seen-digest HEX"),
+        new("machine tampering approve", MachineTamperingApprove, Options: "[--seen-digest HEX]"),
         new("platform token list", AccessTokenList),
         new("platform token issue", AccessTokenIssue, "LABEL", "--permission Observe|Operate|Administer [--expires-in-days N]"),
         new("platform token revoke", AccessTokenRevoke, "ID"),
@@ -67,6 +84,8 @@ internal sealed class CliArguments
         new("platform audit verify", AuditVerify),
         new("platform update status", UpdateGetStatus),
         new("platform update check", UpdateCheck),
+        new("platform update download", null, Options: "[--channel Stable|Beta|Alpha] [--output DIR]", Local: LocalCommandKind.UpdateDownload,
+            Description: "Download and verify a signed release archive for upgrade."),
     ];
 
     private readonly Dictionary<string, string> _options = new(StringComparer.Ordinal);
@@ -75,14 +94,20 @@ internal sealed class CliArguments
     internal IpcCommandKind Kind => _command.Kind == ConfigImport && _options.ContainsKey("--apply")
         ? ConfigImportApply
         : _command.Kind ?? throw new InvalidOperationException("Local commands have no IPC payload.");
-    internal string? TrustAction => _command.Kind is null ? _command.Words : null;
+    internal LocalCommandKind LocalCommand => _command.Local;
+    internal string? TrustAction => _command.Local is LocalCommandKind.TrustCa or LocalCommandKind.UntrustCa ? _command.Words : null;
     internal IpcSocketKind Socket => _command.Socket;
     internal bool Json => _options.ContainsKey("--json");
     internal bool NoOpen => _options.ContainsKey("--no-open");
+    internal bool NoTrust => _options.ContainsKey("--no-trust");
+    internal bool StartAfterApply => _options.ContainsKey("--start");
+    internal bool HasSeenDigest => _options.ContainsKey("--seen-digest");
     internal int Port { get; private set; } = 7780;
     internal string? Help { get; private set; }
     internal string? SandboxRoot { get; private set; }
     internal string? SeenDigest { get; private set; }
+    internal ReleaseChannel? RequestedChannel { get; private set; }
+    internal string? OutputDirectory { get; private set; }
 
     internal static Result<CliArguments> Parse(string[] args)
     {
@@ -105,11 +130,11 @@ internal sealed class CliArguments
             // Only geodata fetch takes a pinned asset version. Elsewhere --version is global.
             var pin = name == "--version" && words is ["network", "geodata", "fetch", ..] &&
                 i + 1 < args.Length && !args[i + 1].StartsWith('-');
-            if (pin || name is not ("--json" or "--help" or "--no-open" or "--version" or "--apply"))
+            if (pin || name is not ("--json" or "--help" or "--no-open" or "--no-trust" or "--version" or "--apply" or "--start"))
             {
                 if (name is not ("--sandbox-root" or "--port" or "--revision" or "--expected-revision" or
                     "--summary" or "--limit" or "--sha256" or "--version" or "--permission" or
-                    "--expires-in-days" or "--after" or "--seen-digest"))
+                    "--expires-in-days" or "--after" or "--seen-digest" or "--channel" or "--output"))
                     return new InvalidValueError("Unknown option. Run switchboard --help.");
                 if (++i >= args.Length || string.IsNullOrWhiteSpace(args[i]) || args[i].StartsWith('-') || args[i].Any(char.IsControl))
                     return new InvalidValueError($"Provide a value for {name}.");
@@ -156,12 +181,38 @@ internal sealed class CliArguments
                 if (key is not ("--json" or "--sandbox-root") && !allowed.Contains(key))
                     return new InvalidValueError($"Usage: switchboard {command.Usage}");
             if (command.Kind == ConfigImport && !options.ContainsKey("--apply") &&
-                (options.ContainsKey("--summary") || options.ContainsKey("--expected-revision")))
+                (options.ContainsKey("--summary") || options.ContainsKey("--expected-revision") || options.ContainsKey("--start")))
                 return new InvalidValueError($"Usage: switchboard {command.Usage}");
             return input;
         }
 
         return new InvalidValueError("Expected a command. Run switchboard --help.");
+    }
+
+    internal UnitResult ValidateLocalOptions()
+    {
+        if (LocalCommand == LocalCommandKind.Doctor)
+        {
+            if (!Number("--port", 1, 65535, out var port))
+                return new InvalidValueError("Use --port 1..65535.");
+            Port = (int)(port ?? Port);
+        }
+        else if (LocalCommand == LocalCommandKind.UpdateDownload)
+        {
+            if (_options.TryGetValue("--channel", out var channelText))
+            {
+                if (!Named<ReleaseChannel>(channelText, out var channel))
+                    return new InvalidValueError("Use --channel Stable, Beta or Alpha.");
+                RequestedChannel = channel;
+            }
+
+            if (_options.TryGetValue("--output", out var output))
+            {
+                OutputDirectory = output;
+            }
+        }
+
+        return UnitResult.Success();
     }
 
     internal static bool IsDigest(string? text) => text is { Length: 64 } && text.All(char.IsAsciiHexDigit);

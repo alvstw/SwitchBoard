@@ -45,7 +45,17 @@ public sealed class CliImportApplyTests
         using var directory = new CliDirectory();
         var transport = new RecordingTransport();
         var result = await transport.ImportAsync(WriteConfig(directory.Root, Legacy), option, value);
-        result.AssertFailure(2, "Usage: switchboard network config import FILE [--apply] [--summary TEXT] [--expected-revision N]");
+        result.AssertFailure(2, "Usage: switchboard network config import FILE [--apply] [--start] [--summary TEXT] [--expected-revision N]");
+        Assert.Empty(transport.Calls);
+    }
+
+    [Fact]
+    public async Task PreviewRefusesStartWithoutApplyBeforeIpc()
+    {
+        using var directory = new CliDirectory();
+        var transport = new RecordingTransport();
+        var result = await transport.ImportAsync(WriteConfig(directory.Root, Legacy), "--start");
+        result.AssertFailure(2, "Usage: switchboard network config import FILE [--apply] [--start] [--summary TEXT] [--expected-revision N]");
         Assert.Empty(transport.Calls);
     }
 

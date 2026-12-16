@@ -26,7 +26,18 @@ internal static class ExitOptionsSnapshot
         Hysteria2ExitOptions o => JsonSerializer.SerializeToElement(
             new Hysteria2Fields(o.Sni, o.Alpn, o.SkipCertVerify, o.Obfs, o.Up, o.Down), Json.Hysteria2Fields),
         WireGuardExitOptions o => JsonSerializer.SerializeToElement(
-            new WireGuardFields(o.Ip, o.PublicKey, o.Ipv6, o.Mtu, o.Reserved, o.Udp), Json.WireGuardFields),
+            new WireGuardFields(
+                o.Ip,
+                o.PublicKey,
+                o.Ipv6,
+                o.Mtu,
+                o.Reserved,
+                o.Udp,
+                o.PersistentKeepalive,
+                o.RemoteDnsResolve,
+                o.Dns,
+                o.AllowedIps.Select(static c => c.Value).ToArray()),
+            Json.WireGuardFields),
         Socks5ExitOptions o => JsonSerializer.SerializeToElement(
             new Socks5Fields(o.Username, o.Tls, o.SkipCertVerify, o.Udp), Json.Socks5Fields),
         HttpExitOptions o => JsonSerializer.SerializeToElement(
@@ -89,11 +100,30 @@ internal sealed record Hysteria2Fields(string? Sni, IReadOnlyList<string> Alpn, 
         Require(Hysteria2ExitOptions.Create(Sni, Alpn, SkipCertVerify, Obfs, Up, Down));
 }
 
-internal sealed record WireGuardFields(string Ip, string PublicKey, string? Ipv6, int? Mtu,
-    IReadOnlyList<byte> Reserved, bool Udp)
+internal sealed record WireGuardFields(
+    string Ip,
+    string PublicKey,
+    string? Ipv6,
+    int? Mtu,
+    IReadOnlyList<byte> Reserved,
+    bool Udp,
+    int? PersistentKeepalive,
+    bool RemoteDnsResolve,
+    IReadOnlyList<string> Dns,
+    IReadOnlyList<string> AllowedIps)
 {
     internal WireGuardExitOptions Restore() =>
-        Require(WireGuardExitOptions.Create(Ip, PublicKey, Ipv6, Mtu, Reserved, Udp));
+        Require(WireGuardExitOptions.Create(
+            Ip,
+            PublicKey,
+            Ipv6,
+            Mtu,
+            Reserved,
+            Udp,
+            PersistentKeepalive,
+            RemoteDnsResolve,
+            Dns,
+            AllowedIps.Select(static cidr => Require(NetworkCidr.Create(cidr))).ToArray()));
 }
 
 internal sealed record Socks5Fields(string? Username, bool Tls, bool SkipCertVerify, bool Udp)

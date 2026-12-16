@@ -73,6 +73,9 @@ void test('owner kind and identity isolate replacements and remove stale payload
   assert.ok(!validPayload({ ...change, secretPayload: '[]' }))
   assert.ok(!validPayload({ ...change, secretPayload: 'bad JSON' }))
   assert.ok(!validPayload({ ...change, secretPayload: JSON.stringify({ test: 'ü'.repeat(8200) }) }))
+  assert.ok(validPayload({ ownerKind: 'Exit', ownerId: '1', action: 'Replace', secretPayload: '{"schemaVersion":1,"privateKey":"k","preSharedKey":"p"}' }))
+  assert.ok(!validPayload({ ownerKind: 'Exit', ownerId: '1', action: 'Replace', secretPayload: '{"privateKey":"k"}' }))
+  assert.ok(!validPayload({ ownerKind: 'Exit', ownerId: '1', action: 'Replace', secretPayload: '{"schemaVersion":2,"privateKey":"k"}' }))
 })
 
 void test('compound edits are immutable, retain arity and only change the addressed predicate', () => {
@@ -104,7 +107,7 @@ void test('priority moves preserve every rule and the diff separates secret acti
   assert.equal(base.rules[0]?.target, 'Main')
   assert.equal(move(base.rules, 0, -1), base.rules)
   assert.deepEqual(computeConfigDiff(base, cloneSnapshot(base), []), [])
-  const diff = computeConfigDiff(base, moved, [{ ownerKind: 'Exit', ownerId: '1', action: 'Replace', secretPayload: '{"hidden":true}' }])
+  const diff = computeConfigDiff(base, moved, [{ ownerKind: 'Exit', ownerId: '1', action: 'Replace', secretPayload: '{"schemaVersion":1,"password":"hidden"}' }])
   assert.deepEqual(diff.map(d => d.section), ['listeners', 'fakeIp', 'exits', 'proxyGroups', 'ruleProviders', 'rules', 'rules', 'exits'])
   assert.deepEqual(diff.map(d => d.action), ['Changed', 'Changed', 'Added', 'Changed', 'Removed', 'Moved', 'Moved', 'Changed'])
   assert.match(JSON.stringify(diff), /Replace credential/)

@@ -223,6 +223,14 @@ public sealed partial class NetworkConfigHandlers(
             {
                 if (string.IsNullOrEmpty(payload) || Encoding.UTF8.GetByteCount(payload) > 16_384)
                     return new InvalidValueError("Invalid secret payload size.");
+                if (reference.OwnerKind == SecretOwnerKind.Exit)
+                {
+                    var candidateExit = config.Exits.FirstOrDefault(e => e.Id == reference.OwnerId);
+                    if (candidateExit is null)
+                        return new InvalidValueError("Secret owner is absent from the candidate.");
+                    var decoded = ExitSecretEnvelopeCodec.Decode(candidateExit.Protocol, payload);
+                    if (decoded.IsFailure) return decoded.Error;
+                }
                 versions.Add(new(secret, reference.OwnerKind, reference.OwnerId, payload, clock.GetUtcNow()));
                 resolved.Add(secret, payload);
             }

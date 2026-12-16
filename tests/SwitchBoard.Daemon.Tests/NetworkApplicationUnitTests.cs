@@ -343,18 +343,21 @@ public sealed class NetworkApplicationUnitTests : IDisposable
             return (await _store.LoadActiveAsync()).Value!.Exits.Single(e => e.Id == owner).SecretRef;
         }
 
-        var first = await ChangeAsync(SecretChangeAction.Replace, "fixture-a");
+        string Encode(string raw) => ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(protocol, raw).Value);
+        var secretA = Encode("fixture-a");
+        var secretB = Encode("fixture-b");
+        var first = await ChangeAsync(SecretChangeAction.Replace, secretA);
         Assert.NotNull(first);
         Assert.Equal(first, await ChangeAsync(SecretChangeAction.Keep));
-        var next = await ChangeAsync(SecretChangeAction.Replace, "fixture-b");
+        var next = await ChangeAsync(SecretChangeAction.Replace, secretB);
         Assert.NotNull(next);
         Assert.NotEqual(first, next);
         var stored = (await _store.LoadSecretsForReferencesAsync([
             new SecretOwnerLookup(first.Value, SecretOwnerKind.Exit, owner),
             new SecretOwnerLookup(next.Value, SecretOwnerKind.Exit, owner),
         ])).Value;
-        Assert.Equal("fixture-a", stored[first.Value]);
-        Assert.Equal("fixture-b", stored[next.Value]);
+        Assert.Equal(secretA, stored[first.Value]);
+        Assert.Equal(secretB, stored[next.Value]);
         Assert.Null(await ChangeAsync(SecretChangeAction.Remove));
 
         // Cross-owner validation oracle check: another exit referencing owner's active or rotated secret must fail.
@@ -394,9 +397,10 @@ public sealed class NetworkApplicationUnitTests : IDisposable
         var missing = await _config.ApplyConfigAsync(command with { SecretChanges = [keep] });
         Assert.IsType<InvalidValueError>(missing.Error);
         Assert.Equal("No active secret to retain.", missing.Error.Message);
+        var encoded = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(protocol, "fixture").Value);
         await CommitAsync(command with
         {
-            SecretChanges = [keep with { Action = SecretChangeAction.Replace, PayloadJson = "fixture" }]
+            SecretChanges = [keep with { Action = SecretChangeAction.Replace, PayloadJson = encoded }]
         });
         var remove = await _config.ApplyConfigAsync(command with
         {
@@ -563,7 +567,8 @@ public sealed class NetworkApplicationUnitTests : IDisposable
 
         var initialOptions = TrojanExitOptions.Create(sni: "edge.example.test", alpn: ["h2"], skipCertVerify: false).Value;
         var initialSnapshot = BuildSnapshot("Edge", ExitProtocol.Trojan, "203.0.113.10", 443, true, false, initialOptions);
-        var initialChange = new SecretChangeDto(SecretOwnerKind.Exit, exitId, SecretChangeAction.Replace, "synthetic-trojan-secret");
+        var initialSecret = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.Trojan, "synthetic-trojan-secret").Value);
+        var initialChange = new SecretChangeDto(SecretOwnerKind.Exit, exitId, SecretChangeAction.Replace, initialSecret);
         var committed = await CommitAsync(new(initialSnapshot, "Initial secret exit", _context, SecretChanges: [initialChange]));
         Assert.Equal(1, committed.ActiveRevision);
         var activeSecretRef = (await _store.LoadActiveAsync()).Value!.Exits.Single().SecretRef;
@@ -615,7 +620,8 @@ public sealed class NetworkApplicationUnitTests : IDisposable
 
         // Changing ServerHost WITH explicit SecretChangeAction.Replace succeeds.
         var replacedSnapshot = BuildSnapshot("Edge Renamed", ExitProtocol.Trojan, "198.51.100.55", 443, false, true, initialOptions);
-        var replaceChange = new SecretChangeDto(SecretOwnerKind.Exit, exitId, SecretChangeAction.Replace, "replacement-trojan-secret");
+        var replacementSecret = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.Trojan, "replacement-trojan-secret").Value);
+        var replaceChange = new SecretChangeDto(SecretOwnerKind.Exit, exitId, SecretChangeAction.Replace, replacementSecret);
         var replacedApplied = await CommitAsync(new(replacedSnapshot, "Rotated target and secret", _context, ExpectedActiveRevision: 2, SecretChanges: [replaceChange]));
         Assert.Equal(3, replacedApplied.ActiveRevision);
 

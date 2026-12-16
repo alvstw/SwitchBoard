@@ -635,6 +635,9 @@ public sealed record Hysteria2ExitOptions : ExitProtocolOptions
 
 public sealed record WireGuardExitOptions : ExitProtocolOptions
 {
+    public const int MaxDnsServers = 16;
+    public const int MaxAllowedIps = 64;
+
     public string Ip { get; }
 
     public string PublicKey { get; }
@@ -647,6 +650,14 @@ public sealed record WireGuardExitOptions : ExitProtocolOptions
 
     public bool Udp { get; }
 
+    public int? PersistentKeepalive { get; }
+
+    public bool RemoteDnsResolve { get; }
+
+    public IReadOnlyList<string> Dns { get; }
+
+    public IReadOnlyList<NetworkCidr> AllowedIps { get; }
+
     public override ExitProtocol Protocol => ExitProtocol.WireGuard;
 
     private WireGuardExitOptions(
@@ -655,7 +666,11 @@ public sealed record WireGuardExitOptions : ExitProtocolOptions
         string? ipv6,
         int? mtu,
         IReadOnlyList<byte> reserved,
-        bool udp)
+        bool udp,
+        int? persistentKeepalive,
+        bool remoteDnsResolve,
+        IReadOnlyList<string> dns,
+        IReadOnlyList<NetworkCidr> allowedIps)
     {
         Ip = ip;
         PublicKey = publicKey;
@@ -663,6 +678,10 @@ public sealed record WireGuardExitOptions : ExitProtocolOptions
         Mtu = mtu;
         Reserved = reserved;
         Udp = udp;
+        PersistentKeepalive = persistentKeepalive;
+        RemoteDnsResolve = remoteDnsResolve;
+        Dns = dns;
+        AllowedIps = allowedIps;
     }
 
     public static Result<WireGuardExitOptions> Create(
@@ -671,7 +690,11 @@ public sealed record WireGuardExitOptions : ExitProtocolOptions
         string? ipv6 = null,
         int? mtu = null,
         IReadOnlyList<byte>? reserved = null,
-        bool udp = true)
+        bool udp = true,
+        int? persistentKeepalive = null,
+        bool remoteDnsResolve = false,
+        IReadOnlyList<string>? dns = null,
+        IReadOnlyList<NetworkCidr>? allowedIps = null)
     {
         if (!IsValidWireGuardAddress(ip, expectIpv4: true))
         {
@@ -697,6 +720,13 @@ public sealed record WireGuardExitOptions : ExitProtocolOptions
             return new InvalidValueError("WireGuard MTU must be between 1280 and 9000 when set.", nameof(mtu));
         }
 
+        if (persistentKeepalive is < 1 or > 65535)
+        {
+            return new InvalidValueError(
+                "WireGuard PersistentKeepalive must be between 1 and 65535 seconds when set.",
+                nameof(persistentKeepalive));
+        }
+
         byte[] reservedCopy;
         if (reserved is null || reserved.Count == 0)
         {
@@ -711,7 +741,73 @@ public sealed record WireGuardExitOptions : ExitProtocolOptions
             return new InvalidValueError("WireGuard Reserved must contain either 0 or 3 bytes.", nameof(reserved));
         }
 
-        return new WireGuardExitOptions(ip!, publicKey, ipv6, mtu, reservedCopy, udp);
+        string[] dnsCopy;
+        if (dns is null || dns.Count == 0)
+        {
+            dnsCopy = [];
+        }
+        else
+        {
+            if (dns.Count > MaxDnsServers)
+            {
+                return new CollectionCapExceededError("wireguard.dns", dns.Count, MaxDnsServers);
+            }
+
+            dnsCopy = new string[dns.Count];
+            for (var i = 0; i < dns.Count; i++)
+            {
+                var entry = dns[i];
+                if (!DomainTextRules.IsSafeToken(entry, 256)
+                    || !DomainTextRules.TryExtractResolverHost(entry, out _, out var egressTag)
+                    || egressTag is not null)
+                {
+                    return new InvalidValueError(
+                        $"WireGuard DNS entry at index {i} must be a valid resolver without an egress tag.",
+                        nameof(dns));
+                }
+
+                dnsCopy[i] = entry;
+            }
+        }
+
+        NetworkCidr[] allowedIpsCopy;
+        if (allowedIps is null || allowedIps.Count == 0)
+        {
+            allowedIpsCopy = [];
+        }
+        else
+        {
+            if (allowedIps.Count > MaxAllowedIps)
+            {
+                return new CollectionCapExceededError("wireguard.allowedIps", allowedIps.Count, MaxAllowedIps);
+            }
+
+            allowedIpsCopy = new NetworkCidr[allowedIps.Count];
+            for (var i = 0; i < allowedIps.Count; i++)
+            {
+                var cidr = allowedIps[i];
+                if (cidr is null)
+                {
+                    return new InvalidValueError(
+                        $"WireGuard AllowedIps entry at index {i} must not be null.",
+                        nameof(allowedIps));
+                }
+
+                allowedIpsCopy[i] = cidr;
+            }
+        }
+
+        return new WireGuardExitOptions(
+            ip!,
+            publicKey,
+            ipv6,
+            mtu,
+            reservedCopy,
+            udp,
+            persistentKeepalive,
+            remoteDnsResolve,
+            dnsCopy,
+            allowedIpsCopy);
     }
 
     public bool Equals(WireGuardExitOptions? other) =>
@@ -722,7 +818,11 @@ public sealed record WireGuardExitOptions : ExitProtocolOptions
         && string.Equals(Ipv6, other.Ipv6, StringComparison.Ordinal)
         && Mtu == other.Mtu
         && DomainTextRules.SequenceEquals(Reserved, other.Reserved)
-        && Udp == other.Udp;
+        && Udp == other.Udp
+        && PersistentKeepalive == other.PersistentKeepalive
+        && RemoteDnsResolve == other.RemoteDnsResolve
+        && DomainTextRules.StringSequenceEquals(Dns, other.Dns)
+        && DomainTextRules.SequenceEquals(AllowedIps, other.AllowedIps);
 
     public override int GetHashCode()
     {
@@ -734,6 +834,10 @@ public sealed record WireGuardExitOptions : ExitProtocolOptions
         hash.Add(Mtu);
         DomainTextRules.AddSequenceHash(ref hash, Reserved);
         hash.Add(Udp);
+        hash.Add(PersistentKeepalive);
+        hash.Add(RemoteDnsResolve);
+        DomainTextRules.AddStringSequenceHash(ref hash, Dns);
+        DomainTextRules.AddSequenceHash(ref hash, AllowedIps);
         return hash.ToHashCode();
     }
 

@@ -19,6 +19,7 @@ public sealed class MihomoConfigImporter : IEngineConfigImporter
 internal sealed partial class LegacyConfiguration(TimeProvider clock)
 {
     private readonly Dictionary<SecretReference, string> _secrets = [];
+    private readonly HashSet<string> _sensitiveValues = new(StringComparer.Ordinal);
     private readonly List<string> _stripped = [];
     private readonly List<string> _warnings = [];
     private readonly List<Fields> _sections = [];
@@ -90,20 +91,25 @@ internal sealed partial class LegacyConfiguration(TimeProvider clock)
             return _error;
         }
 
+        var sensitive = new HashSet<string>(_secrets.Values, StringComparer.Ordinal);
+        sensitive.UnionWith(_sensitiveValues);
+        if (!string.IsNullOrEmpty(controllerSecret))
+        {
+            sensitive.Add(controllerSecret);
+        }
+
         // Each typed reader consumes its own fields. Never silently discard unsupported nested options.
         foreach (var section in _sections)
         {
             if (section.Remaining.Count > 0)
             {
+                var (unsupportedKey, node) = section.Remaining.First();
+                var keyLabel = unsupportedKey.Length <= 64 && !sensitive.Contains(unsupportedKey)
+                    && unsupportedKey.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')
+                    ? $" '{unsupportedKey}'" : string.Empty;
                 return new InvalidValueError(
-                    $"Unsupported field in {section.Name} at line {section.Remaining.First().Value.Line}.");
+                    $"Unsupported field{keyLabel} in {section.Name} at line {node.Line}.");
             }
-        }
-
-        var sensitive = _secrets.Values.ToHashSet(StringComparer.Ordinal);
-        if (!string.IsNullOrEmpty(controllerSecret))
-        {
-            sensitive.Add(controllerSecret);
         }
 
         foreach (var (key, node) in root.Remaining)

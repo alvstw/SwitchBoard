@@ -1686,7 +1686,8 @@ public sealed class RootSupervisorCoordinatorTests
     {
         var clock = new FakeTimeProvider();
         var secretRef = SecretReference.New(clock);
-        const string secretValue = "synthetic-root-exit-secret";
+        var secretValue = ExitSecretEnvelopeCodec.Encode(
+            ExitSecretMaterial.Create(ExitProtocol.Trojan, "synthetic-root-exit-secret").Value);
         var exit = ExitSpec.Create(
             EntityId.NewGuidV7(clock),
             ProxyName.Create("Edge").Value,

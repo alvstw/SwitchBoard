@@ -554,7 +554,7 @@ public sealed class OperationalScenarioIntegrationTests
                 ownerKind = "Exit",
                 ownerId = exit.GetProperty("id").GetGuid(),
                 action = password is null ? "Keep" : "Replace",
-                payloadJson = password is null ? null : JsonSerializer.Serialize(new { password }),
+                payloadJson = password is null ? null : JsonSerializer.Serialize(new { schemaVersion = 1, password }),
             };
         }).ToArray();
 

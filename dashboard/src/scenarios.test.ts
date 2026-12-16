@@ -277,17 +277,17 @@ function edit(base: ConfigSnapshot, retained: ExitFields) {
   const updated = updateSection(draft, 'rules', draft.rules.with(0, { matcher, target: 'Work' }))
 
   const replacements = [
-    { id: north.id, payload: { password: 'north-fixture' } },
-    { id: east.id, payload: { uuid: createItemId() } },
-    { id: west.id, payload: { 'private-key': Buffer.alloc(32, 7).toString('base64') } },
-    { id: south.id, payload: { password: 'south-fixture' } },
+    { id: north.id, payload: { schemaVersion: 1, password: 'north-fixture' } },
+    { id: east.id, payload: { schemaVersion: 1, uuid: createItemId() } },
+    { id: west.id, payload: { schemaVersion: 1, privateKey: Buffer.alloc(32, 7).toString('base64'), preSharedKey: Buffer.alloc(32, 9).toString('base64') } },
+    { id: south.id, payload: { schemaVersion: 1, password: 'south-fixture' } },
   ]
   let changes: SecretChangeDto[] = []
   for (const { id, payload } of replacements) {
     changes = setSecretChange(changes, { ownerId: id, ownerKind: 'Exit', action: 'Replace', secretPayload: JSON.stringify(payload) })
   }
   changes = setSecretChange(changes, { ownerKind: 'Exit', ownerId: retained.id, action: 'Replace',
-    secretPayload: '{"password":"discard-fixture"}' })
+    secretPayload: '{"schemaVersion":1,"password":"discard-fixture"}' })
   changes = setSecretChange(changes, { ownerKind: 'Exit', ownerId: retained.id, action: 'Keep' })
   const wire = replacements.map(({ id, payload }) => ({
     ownerKind: 'Exit', ownerId: id, action: 'Replace', payloadJson: JSON.stringify(payload),
@@ -429,10 +429,12 @@ rules:
   const json = JSON.stringify(draft)
   assert.deepEqual(parseSnapshot(json), draft)
   const publicText = json + JSON.stringify(diff)
-  assert.doesNotMatch(publicText, /secretId|secretPayload|payloadJson|password|private-?key|discard-fixture|preview-only/i)
+  assert.doesNotMatch(publicText, /secretId|secretPayload|payloadJson|password|private-?key|pre-?shared-?key|discard-fixture|preview-only/i)
   for (const change of wire) {
-    const payload = JSON.parse(change.payloadJson) as Record<string, string>
-    for (const value of Object.values(payload)) assert.ok(!publicText.includes(value))
+    const payload = JSON.parse(change.payloadJson) as Record<string, unknown>
+    for (const [key, value] of Object.entries(payload)) {
+      if (key !== 'schemaVersion' && typeof value === 'string') assert.ok(!publicText.includes(value))
+    }
   }
   const validate = 'POST ' + configPath + '/validate'
   browser.route(validate, 'network.config.validate', () =>

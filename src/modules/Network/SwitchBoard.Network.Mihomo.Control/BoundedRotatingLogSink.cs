@@ -22,7 +22,9 @@ public sealed class BoundedRotatingLogSink
     public void Write(ReadOnlySpan<byte> output, bool standardError)
     {
         var sensitive = output.IndexOf("password"u8) >= 0 || output.IndexOf("token"u8) >= 0 || output.IndexOf("secret"u8) >= 0
-            || output.IndexOf("Authorization"u8) >= 0 || output.IndexOf("private-key"u8) >= 0 || output.IndexOf("uuid"u8) >= 0;
+            || output.IndexOf("Authorization"u8) >= 0 || output.IndexOf("private-key"u8) >= 0
+            || output.IndexOf("pre-shared-key"u8) >= 0 || output.IndexOf("preSharedKey"u8) >= 0
+            || output.IndexOf("uuid"u8) >= 0;
         var source = standardError ? "stderr" : "stdout";
         var category = sensitive ? "credentials redacted" : "output withheld";
         var line = Encoding.UTF8.GetBytes($"{_timeProvider.GetUtcNow():O} {source} [{category}]\n");

@@ -253,7 +253,17 @@ public sealed class NetworkConfigurationTests
         var vmess = VMessExitOptions.Create(cipher: "auto", alterId: 0, tls: true, serverName: "vmess.example.com", network: "grpc", grpcServiceName: "tun");
         var vless = VLessExitOptions.Create(flow: "xtls-rprx-vision", serverName: "vless.example.com", clientFingerprint: "chrome", realityPublicKey: "pubKeySample123", realityShortId: "a1b2c3d4");
         var hy2 = Hysteria2ExitOptions.Create(sni: "hy2.example.com", alpn: ["h3"], obfs: "salamander", up: "100 Mbps", down: "200 Mbps");
-        var wg = WireGuardExitOptions.Create(ip: "10.0.0.2", publicKey: "wgPubKeySample==", ipv6: "fd00::2", mtu: 1420, reserved: [1, 2, 3], udp: true);
+        var wg = WireGuardExitOptions.Create(
+            ip: "10.0.0.2",
+            publicKey: "wgPubKeySample==",
+            ipv6: "fd00::2",
+            mtu: 1420,
+            reserved: [1, 2, 3],
+            udp: true,
+            persistentKeepalive: 25,
+            remoteDnsResolve: true,
+            dns: ["1.1.1.1", "https://dns.example.com/dns-query"],
+            allowedIps: [NetworkCidr.Create("0.0.0.0/0").Value, NetworkCidr.Create("::/0").Value]);
         var socks5 = Socks5ExitOptions.Create(username: "alice", tls: true);
         var http = HttpExitOptions.Create(username: "bob", tls: true, sni: "proxy.example.com");
         var tuic = TuicExitOptions.Create(sni: "tuic.example.com", alpn: ["h3"], congestionController: "bbr", udpRelayMode: "native", reduceRtt: true);
@@ -302,6 +312,14 @@ public sealed class NetworkConfigurationTests
         Assert.IsType<InvalidValueError>(WireGuardExitOptions.Create(ip: "10.0.0.2", publicKey: "wgPubKey==", ipv6: "10.0.0.1").Error);
         Assert.IsType<InvalidValueError>(WireGuardExitOptions.Create(ip: "10.0.0.2", publicKey: "wgPubKey==", mtu: 1200).Error);
         Assert.IsType<InvalidValueError>(WireGuardExitOptions.Create(ip: "10.0.0.2", publicKey: "wgPubKey==", reserved: [1, 2]).Error);
+        Assert.IsType<InvalidValueError>(WireGuardExitOptions.Create(ip: "10.0.0.2", publicKey: "wgPubKey==", persistentKeepalive: 0).Error);
+        Assert.IsType<InvalidValueError>(WireGuardExitOptions.Create(ip: "10.0.0.2", publicKey: "wgPubKey==", persistentKeepalive: 65536).Error);
+        Assert.IsType<InvalidValueError>(WireGuardExitOptions.Create(ip: "10.0.0.2", publicKey: "wgPubKey==", dns: ["1.1.1.1#Proxy"]).Error);
+        Assert.IsType<CollectionCapExceededError>(WireGuardExitOptions.Create(ip: "10.0.0.2", publicKey: "wgPubKey==", dns: Enumerable.Repeat("1.1.1.1", 17).ToArray()).Error);
+        Assert.IsType<CollectionCapExceededError>(WireGuardExitOptions.Create(ip: "10.0.0.2", publicKey: "wgPubKey==", allowedIps: Enumerable.Repeat(NetworkCidr.Create("0.0.0.0/0").Value, 65).ToArray()).Error);
+        Assert.IsType<InvalidValueError>(ExitSecretMaterial.Create(ExitProtocol.Trojan, "pass", preSharedKey: "psk==").Error);
+        Assert.IsType<InvalidValueError>(ExitSecretMaterial.Create(ExitProtocol.WireGuard, "bad key").Error);
+        Assert.IsType<InvalidValueError>(ExitSecretMaterial.Create(ExitProtocol.WireGuard, "goodKey==", preSharedKey: "bad psk").Error);
         Assert.IsType<InvalidValueError>(Socks5ExitOptions.Create(username: "bad\x00user").Error);
         Assert.IsType<InvalidValueError>(HttpExitOptions.Create(sni: "bad sni").Error);
         Assert.IsType<InvalidValueError>(TuicExitOptions.Create(congestionController: "bad cc").Error);

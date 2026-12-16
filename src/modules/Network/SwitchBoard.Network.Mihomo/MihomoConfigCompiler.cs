@@ -370,28 +370,27 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
             if (exit.SecretRef is { } secretRef)
             {
                 // SECURITY INVARIANT: INV-SECRETS-ISOLATED
-                // Validate boundary-supplied secret material without ever echoing secret bytes in errors.
-                if (!resolvedSecrets.TryGetValue(secretRef, out var secretValue) || secretValue is null)
+                // Decode and validate the versioned closed credential envelope without echoing secret bytes in errors.
+                if (!resolvedSecrets.TryGetValue(secretRef, out var secretPayload) || secretPayload is null)
                 {
                     return new MissingSecretReferenceError(exit.Name, secretRef);
                 }
 
-                if (secretValue.Length == 0)
+                var decodedSecret = ExitSecretEnvelopeCodec.Decode(exit.Protocol, secretPayload);
+                if (decodedSecret.IsFailure)
                 {
                     return new InvalidValueError(
-                        $"Resolved secret for exit '{exit.Name.Value}' ({secretRef}) must not be empty.",
+                        $"Resolved secret for exit '{exit.Name.Value}' ({secretRef}) is invalid: {decodedSecret.Error.Message}",
                         nameof(resolvedSecrets));
                 }
 
-                if (ContainsDisallowedChars(secretValue))
-                {
-                    return new InvalidValueError(
-                        $"Resolved secret for exit '{exit.Name.Value}' ({secretRef}) contains disallowed control, format, Bidi, private-use, or surrogate characters.",
-                        nameof(resolvedSecrets));
-                }
-
+                var secret = decodedSecret.Value;
                 var secretKey = SecretFieldKeyFor(exit.Protocol);
-                AppendLine(sb, $"    {secretKey}: {EscapeYamlString(secretValue)}");
+                AppendLine(sb, $"    {secretKey}: {EscapeYamlString(secret.Primary)}");
+                if (secret.PreSharedKey is not null)
+                {
+                    AppendLine(sb, $"    pre-shared-key: {EscapeYamlString(secret.PreSharedKey)}");
+                }
             }
 
             RenderExitOptions(sb, exit.Options, exit.Udp);
@@ -541,6 +540,34 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
                     foreach (var reservedByte in wg.Reserved)
                     {
                         AppendLine(sb, $"      - {reservedByte.ToString(CultureInfo.InvariantCulture)}");
+                    }
+                }
+
+                if (wg.PersistentKeepalive is { } keepalive)
+                {
+                    AppendLine(sb, $"    persistent-keepalive: {keepalive.ToString(CultureInfo.InvariantCulture)}");
+                }
+
+                if (wg.RemoteDnsResolve)
+                {
+                    AppendLine(sb, "    remote-dns-resolve: true");
+                }
+
+                if (wg.Dns.Count > 0)
+                {
+                    AppendLine(sb, "    dns:");
+                    foreach (var server in wg.Dns)
+                    {
+                        AppendLine(sb, $"      - {EscapeYamlString(server)}");
+                    }
+                }
+
+                if (wg.AllowedIps.Count > 0)
+                {
+                    AppendLine(sb, "    allowed-ips:");
+                    foreach (var cidr in wg.AllowedIps)
+                    {
+                        AppendLine(sb, $"      - {EscapeYamlString(cidr.Value)}");
                     }
                 }
 

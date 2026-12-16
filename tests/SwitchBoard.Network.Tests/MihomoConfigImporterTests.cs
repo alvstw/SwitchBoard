@@ -76,11 +76,16 @@ public sealed class MihomoConfigImporterTests
             server: 203.0.113.6
             port: 51820
             private-key: syntheticPrivateKey==
+            pre-shared-key: syntheticPreSharedKey==
             public-key: syntheticPeerKey==
             ip: 10.0.0.2
             ipv6: "fd00::2"
             mtu: 1420
             reserved: [0, 127, 255]
+            persistent-keepalive: 25
+            remote-dns-resolve: true
+            dns: [1.1.1.1, "https://dns.example.com/dns-query"]
+            allowed-ips: [0.0.0.0/0, "::/0"]
           - {name: Socks, type: socks5, server: 203.0.113.7, port: 1080, username: alice, password: synthetic-socks-password, tls: true, udp: false}
           - {name: Web, type: http, server: 203.0.113.8, port: 8443, username: bob, password: synthetic-http-password, tls: true, skip-cert-verify: true, sni: web.example.com}
           - name: Tuic
@@ -178,7 +183,18 @@ public sealed class MihomoConfigImporterTests
             exit => CheckExit(exit, "Hysteria", "203.0.113.5", 8443, "synthetic-hysteria-password",
                 Hysteria2ExitOptions.Create("hy.example.com", ["h3"], obfs: "salamander", up: "50 Mbps", down: "100 Mbps").Value),
             exit => CheckExit(exit, "WireGuard", "203.0.113.6", 51820, "syntheticPrivateKey==",
-                WireGuardExitOptions.Create("10.0.0.2", "syntheticPeerKey==", "fd00::2", 1420, [0, 127, 255]).Value),
+                WireGuardExitOptions.Create(
+                    "10.0.0.2",
+                    "syntheticPeerKey==",
+                    "fd00::2",
+                    1420,
+                    [0, 127, 255],
+                    udp: true,
+                    persistentKeepalive: 25,
+                    remoteDnsResolve: true,
+                    dns: ["1.1.1.1", "https://dns.example.com/dns-query"],
+                    allowedIps: [NetworkCidr.Create("0.0.0.0/0").Value, NetworkCidr.Create("::/0").Value]).Value,
+                preSharedKey: "syntheticPreSharedKey=="),
             exit => CheckExit(exit, "Socks", "203.0.113.7", 1080, "synthetic-socks-password",
                 Socks5ExitOptions.Create("alice", tls: true, udp: false).Value, udp: false),
             exit => CheckExit(exit, "Web", "203.0.113.8", 8443, "synthetic-http-password",
@@ -188,7 +204,7 @@ public sealed class MihomoConfigImporterTests
                     udpRelayMode: "native", reduceRtt: true).Value));
 
         void CheckExit(ExitSpec exit, string name, string server, int port, string credential,
-            ExitProtocolOptions options, bool udp = true)
+            ExitProtocolOptions options, bool udp = true, string? preSharedKey = null)
         {
             Assert.Equal(name, exit.Name.Value);
             Assert.Equal(server, exit.Server.Value);
@@ -197,7 +213,10 @@ public sealed class MihomoConfigImporterTests
             Assert.Equal(options.Protocol, exit.Protocol);
             Assert.Equal(options, exit.Options);
             Assert.NotNull(exit.SecretRef);
-            Assert.Equal(credential, imported.ExtractedSecrets[exit.SecretRef.Value]);
+            var decoded = ExitSecretEnvelopeCodec.Decode(exit.Protocol, imported.ExtractedSecrets[exit.SecretRef.Value]);
+            Assert.True(decoded.IsSuccess);
+            Assert.Equal(credential, decoded.Value.Primary);
+            Assert.Equal(preSharedKey, decoded.Value.PreSharedKey);
         }
     }
 
@@ -327,7 +346,8 @@ public sealed class MihomoConfigImporterTests
             synthetic-exit-password: ignored
             """);
         Assert.Equal(2, imported.Warnings.Count);
-        Assert.Equal("synthetic-exit-password", Assert.Single(imported.ExtractedSecrets).Value);
+        var secretPayload = Assert.Single(imported.ExtractedSecrets).Value;
+        Assert.Equal("synthetic-exit-password", ExitSecretEnvelopeCodec.Decode(ExitProtocol.Http, secretPayload).Value.Primary);
     }
 
     [Fact]
@@ -352,8 +372,14 @@ public sealed class MihomoConfigImporterTests
         Assert.All(imported.Configuration.Exits, exit =>
         {
             Assert.NotNull(exit.SecretRef);
-            Assert.Contains(imported.ExtractedSecrets[exit.SecretRef.Value], payload, StringComparison.Ordinal);
+            var decoded = ExitSecretEnvelopeCodec.Decode(exit.Protocol, imported.ExtractedSecrets[exit.SecretRef.Value]).Value;
+            Assert.Contains(decoded.Primary, payload, StringComparison.Ordinal);
+            if (decoded.PreSharedKey is not null)
+            {
+                Assert.Contains(decoded.PreSharedKey, payload, StringComparison.Ordinal);
+            }
         });
+        Assert.DoesNotContain("schemaVersion", payload, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -494,6 +520,82 @@ public sealed class MihomoConfigImporterTests
             """;
         var result = new MihomoConfigImporter().Import(yaml, Clock);
         Assert.IsType<InvalidValueError>(result.Error);
+    }
+
+    [Fact]
+    public void Import_WireGuardPreSharedKeyIsolationAndUnsupportedFieldNameDiagnostics()
+    {
+        // Zero persistent-keepalive normalizes cleanly to null; pre-shared-key never leaks into canonical snapshot.
+        const string wgYaml = """
+            proxies:
+              - name: WG-PSK
+                type: wireguard
+                server: 203.0.113.10
+                port: 51820
+                ip: 10.10.0.2/32
+                private-key: syntheticPrivKey==
+                public-key: syntheticPubKey==
+                pre-shared-key: syntheticPskSecret==
+                persistent-keepalive: 0
+            """;
+        var imported = Import(wgYaml);
+        var snapshot = CanonicalConfigJsonCodec.Serialize(imported.Configuration);
+        Assert.DoesNotContain("syntheticPrivKey==", snapshot, StringComparison.Ordinal);
+        Assert.DoesNotContain("syntheticPskSecret==", snapshot, StringComparison.Ordinal);
+        var wgExit = Assert.Single(imported.Configuration.Exits);
+        var wgOpts = Assert.IsType<WireGuardExitOptions>(wgExit.Options);
+        Assert.Null(wgOpts.PersistentKeepalive);
+
+        // pre-shared-key on non-WireGuard or without private-key is rejected.
+        var nonWgPsk = new MihomoConfigImporter().Import("""
+            proxies:
+              - name: BadTrojan
+                type: trojan
+                server: 203.0.113.10
+                port: 443
+                password: pass
+                pre-shared-key: syntheticPskSecret==
+            """, Clock);
+        Assert.IsType<InvalidValueError>(nonWgPsk.Error);
+
+        var orphanPsk = new MihomoConfigImporter().Import("""
+            proxies:
+              - name: BadWG
+                type: wireguard
+                server: 203.0.113.10
+                port: 51820
+                ip: 10.10.0.2
+                public-key: syntheticPubKey==
+                pre-shared-key: syntheticPskSecret==
+            """, Clock);
+        Assert.IsType<InvalidValueError>(orphanPsk.Error);
+
+        // Unsupported nested field names are surfaced when safe, and omitted if matching a secret value.
+        var namedUnsupported = new MihomoConfigImporter().Import("""
+            proxies:
+              - name: BadField
+                type: wireguard
+                server: 203.0.113.10
+                port: 51820
+                ip: 10.10.0.2
+                private-key: syntheticPrivKey==
+                public-key: syntheticPubKey==
+                unknown-wg-field: true
+            """, Clock);
+        Assert.IsType<InvalidValueError>(namedUnsupported.Error);
+        Assert.Contains("'unknown-wg-field'", namedUnsupported.Error.Message, StringComparison.Ordinal);
+
+        var secretKeyUnsupported = new MihomoConfigImporter().Import("""
+            proxies:
+              - name: RedactedField
+                type: trojan
+                server: 203.0.113.10
+                port: 443
+                password: secret-key-name
+                secret-key-name: true
+            """, Clock);
+        Assert.IsType<InvalidValueError>(secretKeyUnsupported.Error);
+        Assert.DoesNotContain("secret-key-name", secretKeyUnsupported.Error.Message, StringComparison.Ordinal);
     }
 
     private static EngineConfigImportResult Import(string yaml)

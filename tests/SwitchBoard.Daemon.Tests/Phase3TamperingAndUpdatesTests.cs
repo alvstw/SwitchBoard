@@ -546,9 +546,9 @@ public sealed class Phase3TamperingAndUpdatesTests
             ownerKind = "Exit",
             ownerId = exit.GetProperty("id").GetString()!,
             action = "Replace",
-            payloadJson = exit.GetProperty("name").GetString() == "ss-one"
-                ? "{\"password\":\"validated-password\"}"
-                : "{\"uuid\":\"01960000-0000-7000-8000-000000000002\"}",
+            payloadJson = exit.GetProperty("name").GetString() == "First"
+                ? "{\"schemaVersion\":1,\"password\":\"validated-password\"}"
+                : "{\"schemaVersion\":1,\"uuid\":\"01960000-0000-7000-8000-000000000002\"}",
         }).ToArray();
 
         var validated = await app.JsonAsync(Post, "/v1/network/config/validate", admin, new

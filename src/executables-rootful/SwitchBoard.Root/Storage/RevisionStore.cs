@@ -115,8 +115,7 @@ public sealed class RevisionStore(RootLayout layout, RootFilesystem files)
 
             if (resolvedSecrets is null
                 || !resolvedSecrets.TryGetValue(secretRef.Value, out var payload)
-                || string.IsNullOrEmpty(payload)
-                || StrictUtf8.GetByteCount(payload) > 16_384)
+                || ExitSecretEnvelopeCodec.Decode(exit.Protocol, payload).IsFailure)
             {
                 return new ValidationFailedError("Required exit secret is missing or invalid.");
             }

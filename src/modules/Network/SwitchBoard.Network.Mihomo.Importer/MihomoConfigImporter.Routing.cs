@@ -2,6 +2,7 @@ using System.Globalization;
 using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
+using SwitchBoard.Network.Internal.Configuration;
 
 namespace SwitchBoard.Network.Mihomo.Importer;
 
@@ -55,15 +56,41 @@ internal sealed partial class LegacyConfiguration
             _ => "password",
         };
         var credential = exit.Text(key);
-        // ExitSpec has one credential slot. A second or mismatched key cannot survive compilation.
-        if (credential is { Length: 0 } || exit.Remaining.Keys.Any(k => k is "password" or "uuid" or "private-key"))
+        var preSharedKey = options.Protocol == ExitProtocol.WireGuard ? exit.Text("pre-shared-key") : null;
+        if (!string.IsNullOrEmpty(credential))
+        {
+            _sensitiveValues.Add(credential);
+        }
+
+        if (!string.IsNullOrEmpty(preSharedKey))
+        {
+            _sensitiveValues.Add(preSharedKey);
+        }
+
+        // Reject empty secrets, pre-shared-key without private-key, or mismatched credential fields across protocols.
+        if (credential is { Length: 0 }
+            || preSharedKey is { Length: 0 }
+            || (preSharedKey is not null && credential is null)
+            || exit.Remaining.Keys.Any(k => k is "password" or "uuid" or "private-key" or "pre-shared-key"))
         {
             exit.Reject("credentials");
             return null;
         }
 
+        SecretReference? secretRef = null;
+        if (credential is not null)
+        {
+            var material = Checked(ExitSecretMaterial.Create(options.Protocol, credential, preSharedKey), exit, "credentials");
+            if (material is null)
+            {
+                return null;
+            }
+
+            secretRef = Extract(ExitSecretEnvelopeCodec.Encode(material));
+        }
+
         return Checked(ExitSpec.Create(EntityId.NewGuidV7(clock), name, options.Protocol, server, port, udp,
-            excludeFromAutoProbe: false, options, credential is null ? null : Extract(credential)), exit);
+            excludeFromAutoProbe: false, options, secretRef), exit);
     }
 
     // SECURITY INVARIANT: INV-SECRETS-ISOLATED
@@ -123,10 +150,20 @@ internal sealed partial class LegacyConfiguration
                     exit.Bool("skip-cert-verify") ?? false, exit.Text("obfs"), exit.Text("up"), exit.Text("down")), exit);
 
             case "wireguard":
-                return Checked(WireGuardExitOptions.Create(exit.Text("ip"), exit.Text("public-key"), exit.Text("ipv6"),
-                    exit.Int("mtu"), exit.Values<byte>("reserved", static text =>
+                var keepalive = exit.Int("persistent-keepalive");
+                return Checked(WireGuardExitOptions.Create(
+                    exit.Text("ip"),
+                    exit.Text("public-key"),
+                    exit.Text("ipv6"),
+                    exit.Int("mtu"),
+                    exit.Values<byte>("reserved", static text =>
                         byte.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
-                            ? value : new InvalidValueError("Expected a byte.")), udp), exit);
+                            ? value : new InvalidValueError("Expected a byte.")),
+                    udp,
+                    keepalive is 0 ? null : keepalive,
+                    exit.Bool("remote-dns-resolve") ?? false,
+                    exit.Strings("dns"),
+                    exit.Values("allowed-ips", NetworkCidr.Create)), exit);
 
             case "socks5":
                 return Checked(Socks5ExitOptions.Create(exit.Text("username"), exit.Bool("tls") ?? false,

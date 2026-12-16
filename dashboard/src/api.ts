@@ -881,6 +881,10 @@ export interface WireGuardFields {
   mtu: number | null
   reserved: number[]
   udp: boolean
+  persistentKeepalive: number | null
+  remoteDnsResolve: boolean
+  dns: string[]
+  allowedIps: string[]
 }
 
 export interface Socks5Fields {

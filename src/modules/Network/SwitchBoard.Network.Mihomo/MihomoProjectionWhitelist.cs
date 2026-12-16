@@ -226,6 +226,7 @@ public static class MihomoProjectionWhitelist
         ("password", ValueKind.Scalar, SchemaId.Root),
         ("uuid", ValueKind.Scalar, SchemaId.Root),
         ("private-key", ValueKind.Scalar, SchemaId.Root),
+        ("pre-shared-key", ValueKind.Scalar, SchemaId.Root),
         ("cipher", ValueKind.Scalar, SchemaId.Root),
         ("alterId", ValueKind.Scalar, SchemaId.Root),
         ("udp", ValueKind.Scalar, SchemaId.Root),
@@ -250,6 +251,10 @@ public static class MihomoProjectionWhitelist
         ("public-key", ValueKind.Scalar, SchemaId.Root),
         ("mtu", ValueKind.Scalar, SchemaId.Root),
         ("reserved", ValueKind.SequenceOfScalars, SchemaId.Root),
+        ("persistent-keepalive", ValueKind.Scalar, SchemaId.Root),
+        ("remote-dns-resolve", ValueKind.Scalar, SchemaId.Root),
+        ("dns", ValueKind.SequenceOfScalars, SchemaId.Root),
+        ("allowed-ips", ValueKind.SequenceOfScalars, SchemaId.Root),
         ("username", ValueKind.Scalar, SchemaId.Root),
         ("congestion-controller", ValueKind.Scalar, SchemaId.Root),
         ("udp-relay-mode", ValueKind.Scalar, SchemaId.Root),
@@ -277,8 +282,8 @@ public static class MihomoProjectionWhitelist
                 "name", "type", "server", "port", "password", "sni", "alpn", "skip-cert-verify",
                 "obfs", "up", "down"),
             ["wireguard"] = CreateKeySet(
-                "name", "type", "server", "port", "private-key", "ip", "ipv6", "public-key", "mtu",
-                "reserved", "udp"),
+                "name", "type", "server", "port", "private-key", "pre-shared-key", "ip", "ipv6", "public-key", "mtu",
+                "reserved", "persistent-keepalive", "remote-dns-resolve", "dns", "allowed-ips", "udp"),
             ["socks5"] = CreateKeySet(
                 "name", "type", "server", "port", "password", "username", "tls", "skip-cert-verify", "udp"),
             ["http"] = CreateKeySet(

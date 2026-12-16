@@ -3,6 +3,7 @@ using System.Text;
 using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
+using SwitchBoard.Network.Internal.Configuration;
 using SwitchBoard.Network.Mihomo;
 
 namespace SwitchBoard.Network.Tests;
@@ -79,6 +80,8 @@ public sealed class MihomoCompilerAndVerifierTests
     [InlineData("proxies:\n  - name: \"p\"\n    type: tuic\n    server: \"203.0.113.1\"\n    port: 443\n    private-key: \"/etc/passwd\"")]
     [InlineData("proxies:\n  - name: \"p\"\n    type: socks5\n    server: \"203.0.113.1\"\n    port: 1080\n    private-key: \"/etc/passwd\"")]
     [InlineData("proxies:\n  - name: \"p\"\n    type: http\n    server: \"203.0.113.1\"\n    port: 8443\n    private-key: \"/etc/passwd\"")]
+    [InlineData("proxies:\n  - name: \"p\"\n    type: trojan\n    server: \"203.0.113.1\"\n    port: 443\n    pre-shared-key: \"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\"")]
+    [InlineData("proxies:\n  - name: \"p\"\n    type: ss\n    server: \"203.0.113.1\"\n    port: 8388\n    pre-shared-key: \"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\"")]
     [InlineData("proxies:\n  - name: \"p\"\n    type: trojan\n    server: \"203.0.113.1\"\n    port: 443\n    certificate: \"/etc/passwd\"")]
     [InlineData("proxies:\n  - name: \"p\"\n    type: ssh\n    server: \"203.0.113.1\"\n    port: 22")]
     [InlineData("external-controller-routing-mark: 1")]
@@ -164,17 +167,19 @@ public sealed class MihomoCompilerAndVerifierTests
             MihomoProjectionWhitelist.ProxyItemSchema.Keys.Order(StringComparer.Ordinal),
             protocolUnion.Order(StringComparer.Ordinal));
 
-        // private-key is allowed exclusively on wireguard.
+        // private-key and pre-shared-key are allowed exclusively on wireguard.
         foreach (var (protocol, allowedKeys) in MihomoProjectionWhitelist.ProxyAllowedKeysByType)
         {
             IReadOnlySet<string> keySet = allowedKeys;
             if (protocol == "wireguard")
             {
                 Assert.Contains("private-key", keySet);
+                Assert.Contains("pre-shared-key", keySet);
             }
             else
             {
                 Assert.DoesNotContain("private-key", keySet);
+                Assert.DoesNotContain("pre-shared-key", keySet);
             }
         }
     }
@@ -184,8 +189,17 @@ public sealed class MihomoCompilerAndVerifierTests
     {
         var clock = new FixedTimeProvider(BaseUtc);
         var compiler = new MihomoConfigCompiler();
-        var secretRef = SecretReference.New(clock);
-        var secrets = new Dictionary<SecretReference, string> { [secretRef] = "synthetic-parity-secret" };
+        var passwordSecret = SecretReference.New(clock);
+        var uuidSecret = SecretReference.New(clock);
+        var wgSecret = SecretReference.New(clock);
+        var providerSecret = SecretReference.New(clock);
+        var secrets = new Dictionary<SecretReference, string>
+        {
+            [passwordSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.Shadowsocks, "synthetic-parity-secret").Value),
+            [uuidSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.VMess, "synthetic-parity-secret").Value),
+            [wgSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.WireGuard, "synthetic-wg-private-key==", "synthetic-wg-psk==").Value),
+            [providerSecret] = "https://example.com/sub.yaml",
+        };
 
         var basic = BasicEngineSettings.Create(
             ProxyPort.Create(7890).Value,
@@ -239,36 +253,46 @@ public sealed class MihomoCompilerAndVerifierTests
         ExitSpec[] exits =
         [
             BuildExit(clock, "SS", ExitProtocol.Shadowsocks, "203.0.113.1", 8388,
-                ShadowsocksExitOptions.Create("aes-256-gcm", udp: true, plugin: "obfs", pluginMode: "tls", pluginHost: "cdn.example.com").Value, secretRef),
+                ShadowsocksExitOptions.Create("aes-256-gcm", udp: true, plugin: "obfs", pluginMode: "tls", pluginHost: "cdn.example.com").Value, passwordSecret),
             BuildExit(clock, "Trojan-WS", ExitProtocol.Trojan, "203.0.113.2", 443,
-                TrojanExitOptions.Create(sni: "trojan.example.com", alpn: ["h2"], network: "ws", wsPath: "/ws", wsHost: "trojan.example.com").Value, secretRef),
+                TrojanExitOptions.Create(sni: "trojan.example.com", alpn: ["h2"], network: "ws", wsPath: "/ws", wsHost: "trojan.example.com").Value, passwordSecret),
             BuildExit(clock, "Trojan-GRPC", ExitProtocol.Trojan, "203.0.113.12", 443,
-                TrojanExitOptions.Create(sni: "trojan-g.example.com", alpn: ["h2"], network: "grpc", grpcServiceName: "svc").Value, secretRef),
+                TrojanExitOptions.Create(sni: "trojan-g.example.com", alpn: ["h2"], network: "grpc", grpcServiceName: "svc").Value, passwordSecret),
             BuildExit(clock, "VMess-WS", ExitProtocol.VMess, "203.0.113.3", 443,
-                VMessExitOptions.Create(cipher: "auto", alterId: 0, tls: true, serverName: "vmess.example.com", network: "ws", wsPath: "/v", wsHost: "vmess.example.com").Value, secretRef),
+                VMessExitOptions.Create(cipher: "auto", alterId: 0, tls: true, serverName: "vmess.example.com", network: "ws", wsPath: "/v", wsHost: "vmess.example.com").Value, uuidSecret),
             BuildExit(clock, "VMess-GRPC", ExitProtocol.VMess, "203.0.113.13", 443,
-                VMessExitOptions.Create(cipher: "auto", alterId: 0, tls: true, serverName: "vmess-g.example.com", network: "grpc", grpcServiceName: "grpc-svc").Value, secretRef),
+                VMessExitOptions.Create(cipher: "auto", alterId: 0, tls: true, serverName: "vmess-g.example.com", network: "grpc", grpcServiceName: "grpc-svc").Value, uuidSecret),
             BuildExit(clock, "VLess-WS", ExitProtocol.VLess, "203.0.113.4", 443,
-                VLessExitOptions.Create(flow: "xtls-rprx-vision", serverName: "vless.example.com", network: "ws", wsPath: "/vl", wsHost: "vless.example.com", clientFingerprint: "chrome", realityPublicKey: "pubKey123", realityShortId: "deadbeef").Value, secretRef),
+                VLessExitOptions.Create(flow: "xtls-rprx-vision", serverName: "vless.example.com", network: "ws", wsPath: "/vl", wsHost: "vless.example.com", clientFingerprint: "chrome", realityPublicKey: "pubKey123", realityShortId: "deadbeef").Value, uuidSecret),
             BuildExit(clock, "VLess-GRPC", ExitProtocol.VLess, "203.0.113.14", 443,
-                VLessExitOptions.Create(flow: "xtls-rprx-vision", serverName: "vless-g.example.com", network: "grpc", grpcServiceName: "vl-svc", clientFingerprint: "chrome", realityPublicKey: "pubKey123", realityShortId: "deadbeef").Value, secretRef),
+                VLessExitOptions.Create(flow: "xtls-rprx-vision", serverName: "vless-g.example.com", network: "grpc", grpcServiceName: "vl-svc", clientFingerprint: "chrome", realityPublicKey: "pubKey123", realityShortId: "deadbeef").Value, uuidSecret),
             BuildExit(clock, "Hy2", ExitProtocol.Hysteria2, "203.0.113.5", 443,
-                Hysteria2ExitOptions.Create(sni: "hy2.example.com", alpn: ["h3"], obfs: "salamander", up: "50 Mbps", down: "100 Mbps").Value, secretRef),
+                Hysteria2ExitOptions.Create(sni: "hy2.example.com", alpn: ["h3"], obfs: "salamander", up: "50 Mbps", down: "100 Mbps").Value, passwordSecret),
             BuildExit(clock, "WG", ExitProtocol.WireGuard, "203.0.113.6", 51820,
-                WireGuardExitOptions.Create(ip: "10.0.0.2", publicKey: "wgPubKey==", ipv6: "fd00::2", mtu: 1420, reserved: [1, 2, 3], udp: true).Value, secretRef),
+                WireGuardExitOptions.Create(
+                    ip: "10.0.0.2",
+                    publicKey: "wgPubKey==",
+                    ipv6: "fd00::2",
+                    mtu: 1420,
+                    reserved: [1, 2, 3],
+                    udp: true,
+                    persistentKeepalive: 25,
+                    remoteDnsResolve: true,
+                    dns: ["1.1.1.1"],
+                    allowedIps: [NetworkCidr.Create("0.0.0.0/0").Value]).Value, wgSecret),
             BuildExit(clock, "Socks5", ExitProtocol.Socks5, "203.0.113.7", 1080,
-                Socks5ExitOptions.Create(username: "alice", tls: true).Value, secretRef),
+                Socks5ExitOptions.Create(username: "alice", tls: true).Value, passwordSecret),
             BuildExit(clock, "Http", ExitProtocol.Http, "203.0.113.8", 8443,
-                HttpExitOptions.Create(username: "bob", tls: true, sni: "http.example.com").Value, secretRef),
+                HttpExitOptions.Create(username: "bob", tls: true, sni: "http.example.com").Value, passwordSecret),
             BuildExit(clock, "Tuic", ExitProtocol.Tuic, "203.0.113.9", 443,
-                TuicExitOptions.Create(sni: "tuic.example.com", alpn: ["h3"], congestionController: "bbr", udpRelayMode: "native", reduceRtt: true).Value, secretRef),
+                TuicExitOptions.Create(sni: "tuic.example.com", alpn: ["h3"], congestionController: "bbr", udpRelayMode: "native", reduceRtt: true).Value, uuidSecret),
         ];
 
         var proxyProvider = ProxyProviderSpec.Create(
             EntityId.NewGuidV7(clock),
             ProviderName.Create("Sub").Value,
             ProviderSourceKind.Remote,
-            remoteUrlSecretRef: secretRef,
+            remoteUrlSecretRef: providerSecret,
             healthCheckUrl: GuardRoutePolicy.DefaultHealthCheckUrl,
             healthCheckIntervalSeconds: 300).Value;
         var ruleProvider = RuleProviderSpec.Create(
@@ -528,7 +552,10 @@ public sealed class MihomoCompilerAndVerifierTests
         ];
 
         var config = CreateConfig(clock, exits: [exit], proxyGroups: [group], rules: rules);
-        var secrets = new Dictionary<SecretReference, string> { [secretRef] = secretMaterial };
+        var secrets = new Dictionary<SecretReference, string>
+        {
+            [secretRef] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.Trojan, secretMaterial).Value),
+        };
 
         var compiled1 = compiler.Compile(config, secrets);
         var compiled2 = compiler.Compile(config, secrets);
@@ -650,8 +677,15 @@ public sealed class MihomoCompilerAndVerifierTests
     {
         var clock = new FixedTimeProvider(BaseUtc);
         var compiler = new MihomoConfigCompiler(new MihomoConfigVerifier());
-        var secretRef = SecretReference.New(clock);
-        var secrets = new Dictionary<SecretReference, string> { [secretRef] = "synthetic-cred-value" };
+        var passwordSecret = SecretReference.New(clock);
+        var uuidSecret = SecretReference.New(clock);
+        var wgSecret = SecretReference.New(clock);
+        var secrets = new Dictionary<SecretReference, string>
+        {
+            [passwordSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.Shadowsocks, "synthetic-cred-value").Value),
+            [uuidSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.VMess, "synthetic-cred-value").Value),
+            [wgSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.WireGuard, "synthetic-cred-value", "synthetic-wg-psk-value").Value),
+        };
 
         ExitSpec[] exits =
         [
@@ -662,7 +696,7 @@ public sealed class MihomoCompilerAndVerifierTests
                 "203.0.113.1",
                 8388,
                 ShadowsocksExitOptions.Create("aes-256-gcm", udp: true, plugin: "obfs", pluginMode: "tls", pluginHost: "cdn.example.com").Value,
-                secretRef),
+                passwordSecret),
             BuildExit(
                 clock,
                 "Trojan",
@@ -670,7 +704,7 @@ public sealed class MihomoCompilerAndVerifierTests
                 "203.0.113.2",
                 443,
                 TrojanExitOptions.Create(sni: "trojan.example.com", alpn: ["h2"], network: "ws", wsPath: "/ws", wsHost: "trojan.example.com").Value,
-                secretRef),
+                passwordSecret),
             BuildExit(
                 clock,
                 "VMess",
@@ -678,7 +712,7 @@ public sealed class MihomoCompilerAndVerifierTests
                 "203.0.113.3",
                 443,
                 VMessExitOptions.Create(cipher: "auto", alterId: 0, tls: true, serverName: "vmess.example.com", network: "grpc", grpcServiceName: "grpc-svc").Value,
-                secretRef),
+                uuidSecret),
             BuildExit(
                 clock,
                 "VLess",
@@ -686,7 +720,7 @@ public sealed class MihomoCompilerAndVerifierTests
                 "203.0.113.4",
                 443,
                 VLessExitOptions.Create(flow: "xtls-rprx-vision", serverName: "vless.example.com", clientFingerprint: "chrome", realityPublicKey: "pubKey123", realityShortId: "deadbeef").Value,
-                secretRef),
+                uuidSecret),
             BuildExit(
                 clock,
                 "Hy2",
@@ -694,15 +728,25 @@ public sealed class MihomoCompilerAndVerifierTests
                 "203.0.113.5",
                 443,
                 Hysteria2ExitOptions.Create(sni: "hy2.example.com", alpn: ["h3"], obfs: "salamander", up: "50 Mbps", down: "100 Mbps").Value,
-                secretRef),
+                passwordSecret),
             BuildExit(
                 clock,
                 "WG",
                 ExitProtocol.WireGuard,
                 "203.0.113.6",
                 51820,
-                WireGuardExitOptions.Create(ip: "10.0.0.2", publicKey: "wgPubKey==", ipv6: "fd00::2", mtu: 1420, reserved: [1, 2, 3], udp: true).Value,
-                secretRef),
+                WireGuardExitOptions.Create(
+                    ip: "10.0.0.2",
+                    publicKey: "wgPubKey==",
+                    ipv6: "fd00::2",
+                    mtu: 1420,
+                    reserved: [1, 2, 3],
+                    udp: true,
+                    persistentKeepalive: 25,
+                    remoteDnsResolve: true,
+                    dns: ["1.1.1.1"],
+                    allowedIps: [NetworkCidr.Create("0.0.0.0/0").Value, NetworkCidr.Create("::/0").Value]).Value,
+                wgSecret),
             BuildExit(
                 clock,
                 "Socks5",
@@ -710,7 +754,7 @@ public sealed class MihomoCompilerAndVerifierTests
                 "203.0.113.7",
                 1080,
                 Socks5ExitOptions.Create(username: "alice", tls: true).Value,
-                secretRef),
+                passwordSecret),
             BuildExit(
                 clock,
                 "Http",
@@ -718,7 +762,7 @@ public sealed class MihomoCompilerAndVerifierTests
                 "203.0.113.8",
                 8443,
                 HttpExitOptions.Create(username: "bob", tls: true, sni: "http.example.com").Value,
-                secretRef),
+                passwordSecret),
             BuildExit(
                 clock,
                 "Tuic",
@@ -726,7 +770,7 @@ public sealed class MihomoCompilerAndVerifierTests
                 "203.0.113.9",
                 443,
                 TuicExitOptions.Create(sni: "tuic.example.com", alpn: ["h3"], congestionController: "bbr", udpRelayMode: "native", reduceRtt: true).Value,
-                secretRef),
+                uuidSecret),
         ];
 
         var config = CreateConfig(clock, exits: exits);
@@ -741,8 +785,13 @@ public sealed class MihomoCompilerAndVerifierTests
         Assert.Contains("    grpc-opts:", yaml, StringComparison.Ordinal);
         Assert.Contains("    reality-opts:", yaml, StringComparison.Ordinal);
         Assert.Contains("    private-key: \"synthetic-cred-value\"", yaml, StringComparison.Ordinal);
+        Assert.Contains("    pre-shared-key: \"synthetic-wg-psk-value\"", yaml, StringComparison.Ordinal);
         Assert.Contains("    uuid: \"synthetic-cred-value\"", yaml, StringComparison.Ordinal);
         Assert.Contains("    reserved:\n      - 1\n      - 2\n      - 3\n", yaml, StringComparison.Ordinal);
+        Assert.Contains("    persistent-keepalive: 25", yaml, StringComparison.Ordinal);
+        Assert.Contains("    remote-dns-resolve: true", yaml, StringComparison.Ordinal);
+        Assert.Contains("    dns:\n      - \"1.1.1.1\"\n", yaml, StringComparison.Ordinal);
+        Assert.Contains("    allowed-ips:\n      - \"0.0.0.0/0\"\n      - \"::/0\"\n", yaml, StringComparison.Ordinal);
         Assert.True(MihomoConfigVerifier.VerifyYaml(yaml).IsSuccess);
     }
 
@@ -895,15 +944,18 @@ public sealed class MihomoCompilerAndVerifierTests
 
             var secrets = new Dictionary<SecretReference, string>
             {
-                [ssSecret] = "synthetic-ss-password",
-                [trojanSecret] = "synthetic-trojan-password",
-                [vmessSecret] = "00000000-0000-4000-8000-000000000003",
-                [vlessSecret] = "00000000-0000-4000-8000-000000000004",
-                [hy2Secret] = "synthetic-hy2-password",
-                [wgSecret] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-                [socksSecret] = "synthetic-socks-password",
-                [httpSecret] = "synthetic-http-password",
-                [tuicSecret] = "00000000-0000-4000-8000-000000000009",
+                [ssSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.Shadowsocks, "synthetic-ss-password").Value),
+                [trojanSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.Trojan, "synthetic-trojan-password").Value),
+                [vmessSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.VMess, "00000000-0000-4000-8000-000000000003").Value),
+                [vlessSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.VLess, "00000000-0000-4000-8000-000000000004").Value),
+                [hy2Secret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.Hysteria2, "synthetic-hy2-password").Value),
+                [wgSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(
+                    ExitProtocol.WireGuard,
+                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=").Value),
+                [socksSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.Socks5, "synthetic-socks-password").Value),
+                [httpSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.Http, "synthetic-http-password").Value),
+                [tuicSecret] = ExitSecretEnvelopeCodec.Encode(ExitSecretMaterial.Create(ExitProtocol.Tuic, "00000000-0000-4000-8000-000000000009").Value),
             };
 
             ExitSpec[] exits =
@@ -965,7 +1017,11 @@ public sealed class MihomoCompilerAndVerifierTests
                         ipv6: "fd00::2",
                         mtu: 1420,
                         reserved: [1, 2, 3],
-                        udp: true).Value,
+                        udp: true,
+                        persistentKeepalive: 25,
+                        remoteDnsResolve: true,
+                        dns: ["1.1.1.1"],
+                        allowedIps: [NetworkCidr.Create("0.0.0.0/0").Value, NetworkCidr.Create("::/0").Value]).Value,
                     wgSecret),
                 BuildExit(
                     clock,
@@ -1550,6 +1606,46 @@ public sealed class MihomoCompilerAndVerifierTests
               - "MATCH,DIRECT"
             """;
         Assert.IsType<SecurityViolationError>(MihomoConfigVerifier.VerifyYaml(mrsYaml).Error);
+    }
+
+    [Fact]
+    public void ExitSecretEnvelopeCodec_EnforcesSchemaVersionProtocolFieldsAndZeroSecretEcho()
+    {
+        var wgWithPsk = ExitSecretMaterial.Create(ExitProtocol.WireGuard, "privKey==", "pskKey==").Value;
+        Assert.DoesNotContain("privKey==", wgWithPsk.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("pskKey==", wgWithPsk.ToString(), StringComparison.Ordinal);
+
+        var wgJson = ExitSecretEnvelopeCodec.Encode(wgWithPsk);
+        Assert.Equal("{\"schemaVersion\":1,\"privateKey\":\"privKey==\",\"preSharedKey\":\"pskKey==\"}", wgJson);
+        Assert.Equal(wgWithPsk, ExitSecretEnvelopeCodec.Decode(ExitProtocol.WireGuard, wgJson).Value);
+
+        var wgNoPsk = ExitSecretMaterial.Create(ExitProtocol.WireGuard, "privKey==").Value;
+        var wgNoPskJson = ExitSecretEnvelopeCodec.Encode(wgNoPsk);
+        Assert.Equal("{\"schemaVersion\":1,\"privateKey\":\"privKey==\"}", wgNoPskJson);
+        Assert.Equal(wgNoPsk, ExitSecretEnvelopeCodec.Decode(ExitProtocol.WireGuard, wgNoPskJson).Value);
+
+        const string secretSentinel = "do-not-echo-secret-999";
+        (ExitProtocol Protocol, string BadJson)[] invalidCases =
+        [
+            (ExitProtocol.Trojan, secretSentinel),
+            (ExitProtocol.Trojan, $"{{\"password\":\"{secretSentinel}\"}}"),
+            (ExitProtocol.Trojan, $"{{\"schemaVersion\":2,\"password\":\"{secretSentinel}\"}}"),
+            (ExitProtocol.Trojan, $"{{\"schemaVersion\":1,\"privateKey\":\"{secretSentinel}\"}}"),
+            (ExitProtocol.Trojan, $"{{\"schemaVersion\":1,\"password\":\"{secretSentinel}\",\"preSharedKey\":\"psk\"}}"),
+            (ExitProtocol.WireGuard, $"{{\"schemaVersion\":1,\"privateKey\":\"{secretSentinel}\",\"preSharedKey\":null}}"),
+            (ExitProtocol.WireGuard, $"{{\"schemaVersion\":1,\"privateKey\":\"{secretSentinel}\",\"extra\":\"x\"}}"),
+            (ExitProtocol.WireGuard, $"{{\"schemaVersion\":1,\"privateKey\":\"{secretSentinel}\",\"privateKey\":\"dup\"}}"),
+            (ExitProtocol.WireGuard, $"{{\"schemaVersion\":1,\"preSharedKey\":\"{secretSentinel}\"}}"),
+            (ExitProtocol.VLess, $"{{\"schemaVersion\":1,\"password\":\"{secretSentinel}\"}}"),
+        ];
+
+        foreach (var (protocol, badJson) in invalidCases)
+        {
+            var decoded = ExitSecretEnvelopeCodec.Decode(protocol, badJson);
+            Assert.True(decoded.IsFailure, $"Expected rejection for {protocol}: {badJson}");
+            Assert.IsType<InvalidValueError>(decoded.Error);
+            Assert.DoesNotContain(secretSentinel, decoded.Error.Message, StringComparison.Ordinal);
+        }
     }
 
     private static string FindRepositoryRoot()

@@ -23,7 +23,8 @@ export function withProtocol(exit: Omit<ExitFields, 'protocol' | 'options'>, pro
     case protocols.Hysteria2:
       return { ...exit, protocol, options: { ...secure, obfs: null, up: null, down: null } }
     case protocols.WireGuard:
-      return { ...exit, protocol, options: { ip: '', publicKey: '', ipv6: null, mtu: null, reserved: [], udp } }
+      return { ...exit, protocol, options: { ip: '', publicKey: '', ipv6: null, mtu: null, reserved: [], udp,
+        persistentKeepalive: null, remoteDnsResolve: false, dns: [], allowedIps: [] } }
     case protocols.Socks5:
       return { ...exit, protocol, options: { username: null, ...tls, udp } }
     case protocols.Http:
@@ -61,7 +62,7 @@ function validExit(v: unknown): boolean {
   if (!exitShape(v)) return false
   const exit = v as ExitFields
   const fields = Object.entries(withProtocol(exit, exit.protocol).options).map(([key, initial]: [string, unknown]) => {
-    const check = key === 'reserved' ? list(integer) : key === 'mtu' ? optional(integer)
+    const check = key === 'reserved' ? list(integer) : key === 'mtu' || key === 'persistentKeepalive' ? optional(integer)
       : initial === null ? optional(text) : Array.isArray(initial) ? strings
         : typeof initial === 'boolean' ? bool : typeof initial === 'number' ? integer : text
     return [key, check] as const

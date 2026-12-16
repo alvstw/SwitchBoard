@@ -91,7 +91,11 @@ export function validPayload(c: SecretChangeDto) {
   if (!c.secretPayload || new TextEncoder().encode(c.secretPayload).length > 16384) return false
   try {
     const json: unknown = JSON.parse(c.secretPayload)
-    return typeof json === 'object' && json !== null && !Array.isArray(json)
+    if (typeof json !== 'object' || json === null || Array.isArray(json)) return false
+    if (c.ownerKind === 'Exit') {
+      return (json as Record<string, unknown>)['schemaVersion'] === 1
+    }
+    return true
   } catch {
     return false
   }

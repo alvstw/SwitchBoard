@@ -39,6 +39,8 @@ const names: Record<string, string> = {
   skipCertVerify: 'Skip certificate verification', grpcServiceName: 'gRPC service name', alterId: 'Alter ID',
   reduceRtt: 'Reduce RTT', udpRelayMode: 'UDP relay mode', obfs: 'Obfuscation', publicKey: 'Public key',
   server: 'Server host', parsePureIp: 'Parse plain IP', forceDnsMapping: 'Force DNS mapping',
+  persistentKeepalive: 'Persistent keepalive (s)', remoteDnsResolve: 'Remote DNS resolution',
+  dns: 'Tunnel DNS servers', allowedIps: 'Allowed CIDRs',
 }
 function title(key: string) {
   return names[key] ?? key.charAt(0).toUpperCase() + key.slice(1).replace(/[A-Z]/g, c => ' ' + c.toLowerCase())
@@ -86,10 +88,10 @@ function Ordered({ label, rows, change, choices }: {
   </fieldset>
 }
 
-const numeric = new Set(['httpPort', 'socksPort', 'refreshIntervalSeconds', 'healthCheckIntervalSeconds', 'healthCheckTimeoutMs', 'mtu'])
+const numeric = new Set(['httpPort', 'socksPort', 'refreshIntervalSeconds', 'healthCheckIntervalSeconds', 'healthCheckTimeoutMs', 'mtu', 'persistentKeepalive'])
 const bounds: Record<string, [number, number]> = {
   proxyPort: [0, 65535], httpPort: [1, 65535], socksPort: [1, 65535], port: [1, 65535],
-  healthCheckTimeoutMs: [500, 30000], mtu: [1280, 9000],
+  healthCheckTimeoutMs: [500, 30000], mtu: [1280, 9000], persistentKeepalive: [1, 65535],
 }
 
 function Fields<T extends object>({ value, change, enums = {}, omit = [], only }: {
@@ -185,11 +187,12 @@ function Credential({ kind, item, optional, changes, change }: {
       </select>
     </div>
     {kind !== 'Exit' && <p>Remote provider URLs belong in the private credential.</p>}
+    {kind === 'Exit' && action === 'Replace' && <p>Use version 1 JSON: <code>{`{"schemaVersion":1,"password":"..."}`}</code>, <code>{`{"schemaVersion":1,"uuid":"..."}`}</code>, or WireGuard <code>{`{"schemaVersion":1,"privateKey":"...","preSharedKey":"..."}`}</code>.</p>}
     {action === 'Replace' && <label className={field}>New credential JSON · write only
       <input type="password" autoComplete="new-password" spellCheck={false} maxLength={16384}
         value={entry?.secretPayload ?? ''} onChange={ev => { set('Replace', ev.target.value) }} />
     </label>}
-    {entry && !validPayload(entry) && <p className="text-warn">Enter a JSON object of at most 16,384 bytes.</p>}
+    {entry && !validPayload(entry) && <p className="text-warn">{kind === 'Exit' ? 'Enter a version 1 credential JSON object (schemaVersion: 1) of at most 16,384 bytes.' : 'Enter a JSON object of at most 16,384 bytes.'}</p>}
   </div>
 }
 

@@ -1,5 +1,7 @@
 # Third-party licenses for SwitchBoard on macOS
 
+SwitchBoard itself is licensed under the Apache License, Version 2.0 (see `LICENSE` and `NOTICE`, bundled as `documents/LICENSE.md` and `documents/NOTICE.md` inside release archives). This document covers the third-party components shipped alongside SwitchBoard.
+
 ## mihomo v1.19.35
 
 This bundle contains the unmodified executable from the

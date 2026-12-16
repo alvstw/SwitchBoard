@@ -425,8 +425,10 @@ static void StageBundle(Dictionary<string, string> options)
             throw new InvalidDataException("Release notes must not refer to repository instructions.");
         }
 
-        // Bundle top-level README.md plus user guides inside documents/.
+        // Bundle top-level README.md plus user guides and license notices inside documents/.
         CopyCheckedDoc(Path.Combine(repository, "release", "documents", "README.md"), Path.Combine(output, "README.md"));
+        CopyCheckedDoc(Path.Combine(repository, "LICENSE"), Path.Combine(output, "documents/LICENSE.md"));
+        CopyCheckedDoc(Path.Combine(repository, "NOTICE"), Path.Combine(output, "documents/NOTICE.md"));
         string[] shippedDocs =
         [
             "documents/THIRD-PARTY-LICENSES.md",

@@ -7,7 +7,9 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 
 const string Solution = "SwitchBoard.slnx";
-const string Notice = "release/documents/THIRD-PARTY-LICENSES.md";
+const string LicenseFile = "LICENSE";
+const string NoticeFile = "NOTICE";
+const string ThirdPartyNotice = "release/documents/THIRD-PARTY-LICENSES.md";
 
 if (args.Length != 0)
 {
@@ -30,7 +32,7 @@ if (AppContext.GetData("EntryPointFilePath") is not string file ||
     ("Test", () => Dotnet("test", Solution, "--no-build", "--verbosity", "minimal")),
     ("Format", () => Dotnet("format", Solution, "--verify-no-changes", "--no-restore")),
     ("Source hygiene", () => CheckSources(Path.Combine(repository, "src"))),
-    ("Release notice", () => CheckNotice(Path.Combine(repository, Notice))),
+    ("License and notices", () => CheckLicenses(repository)),
     ("Dashboard install", () => Npm("ci", "--no-audit", "--no-fund")),
     ("Dashboard check", () => Npm("run", "check")),
 ];
@@ -146,10 +148,38 @@ static void CheckSources(string directory)
     }
 }
 
-static void CheckNotice(string path)
+static void CheckLicenses(string repository)
 {
-    if (!File.Exists(path) || File.ReadAllText(path).Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase))
+    var licensePath = Path.Combine(repository, LicenseFile);
+    if (!File.Exists(licensePath))
     {
-        throw new InvalidDataException($"{Notice} is missing or names the repository instructions.");
+        throw new InvalidDataException($"{LicenseFile} is missing.");
+    }
+
+    var licenseText = File.ReadAllText(licensePath);
+    if (!licenseText.Contains("Apache License", StringComparison.Ordinal) ||
+        !licenseText.Contains("Version 2.0", StringComparison.Ordinal) ||
+        licenseText.Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase))
+    {
+        throw new InvalidDataException($"{LicenseFile} is not a valid Apache-2.0 license or names repository instructions.");
+    }
+
+    var noticePath = Path.Combine(repository, NoticeFile);
+    if (!File.Exists(noticePath))
+    {
+        throw new InvalidDataException($"{NoticeFile} is missing.");
+    }
+
+    var noticeText = File.ReadAllText(noticePath);
+    if (string.IsNullOrWhiteSpace(noticeText) ||
+        noticeText.Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase))
+    {
+        throw new InvalidDataException($"{NoticeFile} is empty or names repository instructions.");
+    }
+
+    var thirdPartyPath = Path.Combine(repository, ThirdPartyNotice);
+    if (!File.Exists(thirdPartyPath) || File.ReadAllText(thirdPartyPath).Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase))
+    {
+        throw new InvalidDataException($"{ThirdPartyNotice} is missing or names the repository instructions.");
     }
 }

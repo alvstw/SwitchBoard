@@ -564,3 +564,9 @@ secret can be driven directly by any local process; installing SwitchBoard is wh
 - The Machine module beyond posture: a watch for tampering against an approved baseline, whether macOS and its
   malware data are current, and which programs listen. FileVault, the firewall, and the boot policy are not
   read: macOS offers them only through tools of its own, and the daemon starts no program.
+
+## License
+
+SwitchBoard is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution
+notices and [release/documents/THIRD-PARTY-LICENSES.md](release/documents/THIRD-PARTY-LICENSES.md) for bundled
+third-party software licenses, including the unmodified `mihomo` engine (GPL-3.0, run as a separate process).

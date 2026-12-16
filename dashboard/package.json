@@ -1,6 +1,7 @@
 {
   "name": "switchboard-dashboard",
   "private": true,
+  "license": "Apache-2.0",
   "version": "0.1.0",
   "type": "module",
   "description": "SwitchBoard's dashboard: a React app that uses the daemon's API and nothing else.",

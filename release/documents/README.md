@@ -75,3 +75,7 @@ gh release verify-asset v<VERSION> switchboard-<VERSION>-osx-arm64.zip --repo al
 ## Platform support and status
 
 SwitchBoard 1.0 is currently available in alpha (`v1.0.0-alpha.*`) for macOS on Apple silicon (`osx-arm64`) and Intel (`osx-x64`). Other operating systems are not supported.
+
+## License
+
+SwitchBoard is licensed under the [Apache License, Version 2.0](LICENSE) (see also [NOTICE](NOTICE)). Inside a release `.zip`, both files are bundled under `documents/LICENSE.md` and `documents/NOTICE.md`. Bundled third-party components, including the unmodified `mihomo` network engine (GPL-3.0, run as a separate operating system process), are covered in [Third-party licenses](docs/THIRD-PARTY-LICENSES.md).

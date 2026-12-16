@@ -76,6 +76,8 @@ public sealed class ReleaseToolProcessE2ETests(ReleaseToolProcessE2ETests.Tool t
             Assert.Contains(prefix + BundleManifest.SignatureFileName, names);
             Assert.Contains(prefix + "README.md", names);
             Assert.Contains(prefix + "documents/INSTALL.md", names);
+            Assert.Contains(prefix + "documents/LICENSE.md", names);
+            Assert.Contains(prefix + "documents/NOTICE.md", names);
             Assert.Contains(prefix + "bin/switchboard-installer", names);
             Assert.Contains(prefix + Index, names);
         }
@@ -213,6 +215,8 @@ public sealed class ReleaseToolProcessE2ETests(ReleaseToolProcessE2ETests.Tool t
         var binary = Write("engine/mihomo");
         Write("README.md", "# SwitchBoard\n");
         Write("documents/INSTALL.md", "# Install\n");
+        Write("documents/LICENSE.md", "Apache License, Version 2.0\n");
+        Write("documents/NOTICE.md", "SwitchBoard\nCopyright 2026 alvstw\n");
         var artifact = new BundleArtifactRecord(rid,
             Write("bin/switchboard-installer").Sha256Hex, Write("bin/switchboard-root").Sha256Hex,
             Write("bin/switchboard-daemon").Sha256Hex, Write("bin/switchboard").Sha256Hex,

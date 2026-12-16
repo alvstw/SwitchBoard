@@ -221,6 +221,7 @@ public sealed class BoundaryBlindSpotTests
             using var response = await app.SendRawAsync(request);
             Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
             Assert.False(response.Headers.Contains("Server"));
+            Assert.True(response.Headers.ConnectionClose);
         }
 
         // 2. Duplicate JSON property names are rejected with 400 BadRequest.

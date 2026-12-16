@@ -191,6 +191,12 @@ internal sealed class SecurityMiddleware(
             ErrorCode.Unavailable => 503,
             _ => 500,
         };
+        if (http.Response.StatusCode == 413 &&
+            (HttpProtocol.IsHttp11(http.Request.Protocol) || HttpProtocol.IsHttp10(http.Request.Protocol)))
+        {
+            http.Response.Headers.Connection = "close";
+        }
+
         var message = http.Response.StatusCode == 500 ? "Request failed." : error.Message;
         return http.Response.WriteAsJsonAsync(new ErrorResponse(error.Code, message),
             DaemonHttpJsonContext.Default.ErrorResponse, contentType: null, http.RequestAborted);

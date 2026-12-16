@@ -27,13 +27,14 @@ internal static class Program
         }
         using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Stop);
         using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
+        var emitToSystemLog = parsed.Value.SandboxRoot is null;
         try
         {
             await using var daemon = new SwitchBoardDaemonHost(parsed.Value);
             var started = await daemon.StartAsync(stop.Token);
             if (started.IsFailure)
             {
-                Console.Error.WriteLine(started.Error.Message);
+                DaemonDiagnosticLog.ReportStartupFailure(started.Error.Message, emitToSystemLog);
                 return 1;
             }
             if (parsed.Value.SandboxRoot is not null) Console.WriteLine($"HTTPS listening on 127.0.0.1:{daemon.BoundHttpsPort}");
@@ -41,9 +42,9 @@ internal static class Program
             return 0;
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 0; }
-        catch (Exception)
+        catch (Exception ex)
         {
-            Console.Error.WriteLine("Daemon stopped unexpectedly.");
+            DaemonDiagnosticLog.ReportStartupFailure($"Daemon stopped unexpectedly ({ex.GetType().Name}).", emitToSystemLog);
             return 1;
         }
     }

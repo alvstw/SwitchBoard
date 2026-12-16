@@ -408,19 +408,84 @@ public sealed class InstallerOrchestrator
         var start = _clock.GetTimestamp();
         for (var attempt = 1; ; attempt++)
         {
+            var subcheck = "root local.sock";
+            var serviceLabel = LaunchdJobRenderer.RootLabel;
             try
             {
                 _system.CheckRootStatus(_layout.LocalSocketPath);
+                subcheck = $"daemon HTTPS {DashboardHost}:{DashboardPort}";
+                serviceLabel = LaunchdJobRenderer.DaemonLabel;
                 _system.CheckDaemonTlsKey(DashboardHost, DashboardPort, hash);
                 return;
             }
-            catch (Exception ex) when (!_system.IsSandbox && ex is (IOException or SocketException) &&
-                attempt < 120 && _clock.GetElapsedTime(start) < TimeSpan.FromSeconds(30))
+            catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or TimeoutException or AuthenticationException)
             {
+                var status = _system.IsSandbox ? null : _system.InspectServiceJob(serviceLabel);
+                if (status is { HasExitedNonZero: true })
+                {
+                    throw new InstallerFailure(new UnavailableError(FormatExitedServiceFailure(subcheck, ex, status)));
+                }
+
+                var retryable = !_system.IsSandbox &&
+                    ex is (IOException or SocketException or OperationCanceledException) &&
+                    attempt < 120 &&
+                    _clock.GetElapsedTime(start) < TimeSpan.FromSeconds(30);
+                if (!retryable)
+                {
+                    throw FormatHealthFailure(subcheck, ex, status);
+                }
+
                 Task.Delay(TimeSpan.FromMilliseconds(250), _clock).GetAwaiter().GetResult();
             }
         }
     }
+
+    private static string FormatExitedServiceFailure(string subcheck, Exception ex, ServiceJobStatus status)
+    {
+        var exitReason = status.LastExitCode is > 0
+            ? $"exited with code {status.LastExitCode}"
+            : $"terminated by signal {status.LastTerminatingSignal}";
+        var processName = status.Label == LaunchdJobRenderer.DaemonLabel ? "switchboard-daemon" : "switchboard-root";
+        var detail = SafeHealthDetail(ex);
+        var suffix = detail is null ? "" : $"; {detail}";
+        return $"Service {status.Label} {exitReason} during startup (check: {subcheck}{suffix}). Inspect unified logs for {processName}.";
+    }
+
+    private static InstallerFailure FormatHealthFailure(string subcheck, Exception ex, ServiceJobStatus? status)
+    {
+        var parts = new List<string>(2);
+        if (SafeHealthDetail(ex) is { } detail)
+        {
+            parts.Add(detail);
+        }
+
+        if (status is not null)
+        {
+            var state = status.JobState ?? status.State ?? "unknown";
+            var exit = status.LastExitCode is > 0
+                ? $", last exit code={status.LastExitCode}"
+                : !string.IsNullOrEmpty(status.LastTerminatingSignal)
+                    ? $", last signal={status.LastTerminatingSignal}"
+                    : "";
+            parts.Add($"{status.Label} state={state}{exit}");
+        }
+
+        var context = parts.Count == 0 ? "" : $" ({string.Join("; ", parts)})";
+        return ex is OperationCanceledException or TimeoutException
+            ? new InstallerFailure(new TimeoutError($"Health check '{subcheck}' timed out{context}."))
+            : new InstallerFailure(new UnavailableError($"Health check '{subcheck}' failed{context}."));
+    }
+
+    private static string? SafeHealthDetail(Exception ex) => ex switch
+    {
+        SocketException socket => socket.SocketErrorCode.ToString(),
+        IOException or AuthenticationException when !string.IsNullOrWhiteSpace(ex.Message) => ex.Message,
+        OperationCanceledException when !string.IsNullOrWhiteSpace(ex.Message) &&
+            !ex.Message.Equals("The operation was canceled.", StringComparison.Ordinal) => ex.Message,
+        TimeoutException when !string.IsNullOrWhiteSpace(ex.Message) &&
+            !ex.Message.Equals("The operation has timed out.", StringComparison.Ordinal) => ex.Message,
+        _ => null,
+    };
 
     private void RootDirectory(string path, int mode = Modes.PrivateDir) =>
         _system.EnsureDirectory(path, mode, RootUser, WheelGroup);

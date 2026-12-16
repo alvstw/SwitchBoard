@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using SwitchBoard.Installer.Launchd;
 using SwitchBoard.Installer.Layout;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Mihomo;
@@ -285,6 +286,113 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
         }
     }
 
+    public ServiceJobStatus? InspectServiceJob(string label)
+    {
+        if (label is not (LaunchdJobRenderer.RootLabel or LaunchdJobRenderer.DaemonLabel))
+        {
+            throw new IOException("Unexpected launchd service label.");
+        }
+
+        try
+        {
+            var result = Execute(Launchctl, "print", "system/" + label);
+            return result.ExitCode == 0 ? ParseLaunchctlPrint(label, result.Output) : null;
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    internal static ServiceJobStatus? ParseLaunchctlPrint(string label, string output)
+    {
+        string? state = null, jobState = null, signal = null;
+        int? runs = null, lastExitCode = null;
+        var seen = false;
+        foreach (var rawLine in output.AsSpan().EnumerateLines())
+        {
+            // Top-level job properties in `launchctl print` have a single leading tab;
+            // nested endpoint/socket dictionaries use two or more tabs.
+            if (rawLine.Length < 2 || rawLine[0] != '\t' || rawLine[1] == '\t')
+            {
+                continue;
+            }
+
+            var line = rawLine[1..].Trim();
+            var eq = line.IndexOf('=');
+            if (eq <= 0)
+            {
+                continue;
+            }
+
+            var key = line[..eq].Trim();
+            var value = line[(eq + 1)..].Trim();
+            if (key.SequenceEqual("state"))
+            {
+                state = SanitizeLaunchctlToken(value);
+                seen |= state is not null;
+            }
+            else if (key.SequenceEqual("job state"))
+            {
+                jobState = SanitizeLaunchctlToken(value);
+                seen |= jobState is not null;
+            }
+            else if (key.SequenceEqual("runs") &&
+                int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedRuns))
+            {
+                runs = parsedRuns;
+                seen = true;
+            }
+            else if (key.SequenceEqual("last exit code"))
+            {
+                seen = true;
+                if (!value.Equals("(never exited)", StringComparison.OrdinalIgnoreCase))
+                {
+                    var end = 0;
+                    while (end < value.Length && char.IsAsciiDigit(value[end]))
+                    {
+                        end++;
+                    }
+
+                    if (end > 0 && int.TryParse(value[..end], NumberStyles.None, CultureInfo.InvariantCulture, out var code))
+                    {
+                        lastExitCode = code;
+                    }
+                }
+            }
+            else if (key.SequenceEqual("last terminating signal"))
+            {
+                signal = SanitizeLaunchctlToken(value);
+                seen |= signal is not null;
+            }
+        }
+
+        return seen ? new ServiceJobStatus(label, state, jobState, runs, lastExitCode, signal) : null;
+
+        static string? SanitizeLaunchctlToken(ReadOnlySpan<char> value)
+        {
+            var length = Math.Min(value.Length, 32);
+            if (length == 0)
+            {
+                return null;
+            }
+
+            Span<char> buffer = stackalloc char[length];
+            var written = 0;
+            for (var i = 0; i < length; i++)
+            {
+                var ch = value[i];
+                if (char.IsAsciiLetterOrDigit(ch) || ch is ' ' or '_' or '-' or ':')
+                {
+                    buffer[written++] = ch;
+                }
+            }
+
+            var text = buffer[..written].Trim().ToString();
+            return text.Length == 0 ? null : text;
+        }
+    }
+
     // SECURITY INVARIANT: PRES-ROOT-PLACEMENT & INV-ROOT-CLOSED-CONFIG & INV-NO-PRIV-DOWNLOADS
     // Resolve active.yaml strictly to engine/revisions/rev-<N>/config.yaml, verify its pin and schema,
     // stage a private snapshot plus required geodata inside engine/, and validate offline under sandbox-exec.
@@ -469,42 +577,71 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
         var frame = IpcFraming.EncodeRequest(new(IpcSocketPolicy.ProtocolVersion, command, id), kind);
         using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         using var deadline = new CancellationTokenSource(IpcSocketPolicy.DefaultIoDeadline);
-        socket.ConnectAsync(new UnixDomainSocketEndPoint(path), deadline.Token).AsTask().GetAwaiter().GetResult();
-        if (Native.PeerIdentity((int)socket.SafeHandle.DangerousGetHandle(), out var uid, out _) != 0 || uid != 0)
+        try
         {
-            throw new IOException("The local socket peer is not Root.");
-        }
+            socket.ConnectAsync(new UnixDomainSocketEndPoint(path), deadline.Token).AsTask().GetAwaiter().GetResult();
+            if (Native.PeerIdentity((int)socket.SafeHandle.DangerousGetHandle(), out var uid, out _) != 0 || uid != 0)
+            {
+                throw new IOException("The local socket peer is not Root.");
+            }
 
-        using var stream = new NetworkStream(socket);
-        stream.WriteAsync(frame.Value, deadline.Token).AsTask().GetAwaiter().GetResult();
-        var header = new byte[IpcSocketPolicy.FrameHeaderBytes];
-        stream.ReadExactlyAsync(header, deadline.Token).AsTask().GetAwaiter().GetResult();
-        if (!IpcFraming.ReadPayloadLength(header, kind).TryGetValue(out var size))
-        {
-            throw new IOException("Root returned an invalid frame length.");
-        }
+            using var stream = new NetworkStream(socket);
+            stream.WriteAsync(frame.Value, deadline.Token).AsTask().GetAwaiter().GetResult();
+            var header = new byte[IpcSocketPolicy.FrameHeaderBytes];
+            stream.ReadExactlyAsync(header, deadline.Token).AsTask().GetAwaiter().GetResult();
+            if (!IpcFraming.ReadPayloadLength(header, kind).TryGetValue(out var size))
+            {
+                throw new IOException("Root returned an invalid frame length.");
+            }
 
-        var bytes = new byte[size];
-        stream.ReadExactlyAsync(bytes, deadline.Token).AsTask().GetAwaiter().GetResult();
-        if (!IpcFraming.DecodeResponsePayload(bytes, kind).TryGetValue(out var response) ||
-            response.RequestId != id || !response.Ok || response.Error is not null)
+            var bytes = new byte[size];
+            stream.ReadExactlyAsync(bytes, deadline.Token).AsTask().GetAwaiter().GetResult();
+            if (!IpcFraming.DecodeResponsePayload(bytes, kind).TryGetValue(out var response) ||
+                response.RequestId != id || !response.Ok || response.Error is not null)
+            {
+                throw new IOException("Root did not acknowledge the local request.");
+            }
+        }
+        catch (OperationCanceledException ex) when (deadline.IsCancellationRequested)
         {
-            throw new IOException("Root did not acknowledge the local request.");
+            throw new OperationCanceledException($"Timed out waiting for Root response to {command} on local.sock.", ex);
         }
     }
 
     public void CheckDaemonTlsKey(string host, int port, string expectedLeafPublicKeyHash)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         foreach (var address in new[] { IPAddress.Loopback, IPAddress.IPv6Loopback })
         {
-            using var tcp = new TcpClient(address.AddressFamily);
-            tcp.ConnectAsync(address, port, deadline.Token).AsTask().GetAwaiter().GetResult();
-            using var tls = new SslStream(tcp.GetStream(), false, (_, cert, _, _) =>
-                cert is X509Certificate2 leaf &&
-                Convert.ToHexStringLower(SHA256.HashData(leaf.PublicKey.ExportSubjectPublicKeyInfo())) == expectedLeafPublicKeyHash);
-            tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, deadline.Token)
-                .GetAwaiter().GetResult();
+            var endpointLabel = address.AddressFamily == AddressFamily.InterNetworkV6
+                ? $"[{address}]:{port}" : $"{address}:{port}";
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            try
+            {
+                using var tcp = new TcpClient(address.AddressFamily);
+                tcp.ConnectAsync(address, port, deadline.Token).AsTask().GetAwaiter().GetResult();
+                using var tls = new SslStream(tcp.GetStream(), false, (_, cert, _, _) =>
+                    cert is X509Certificate2 leaf &&
+                    Convert.ToHexStringLower(SHA256.HashData(leaf.PublicKey.ExportSubjectPublicKeyInfo())) == expectedLeafPublicKeyHash);
+                tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, deadline.Token)
+                    .GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException ex) when (deadline.IsCancellationRequested)
+            {
+                throw new OperationCanceledException($"Timed out waiting for daemon HTTPS TLS handshake on {endpointLabel}.", ex);
+            }
+            catch (global::System.Security.Authentication.AuthenticationException ex)
+            {
+                throw new global::System.Security.Authentication.AuthenticationException(
+                    $"Daemon HTTPS TLS certificate verification failed on {endpointLabel}.", ex);
+            }
+            catch (SocketException ex)
+            {
+                throw new IOException($"Daemon HTTPS listener on {endpointLabel} failed ({ex.SocketErrorCode}).", ex);
+            }
+            catch (IOException ex)
+            {
+                throw new IOException($"Daemon HTTPS TLS handshake on {endpointLabel} failed.", ex);
+            }
         }
     }
 
@@ -557,12 +694,14 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
         var outputLimit = executable switch
         {
             Dscl => 256 * 1024,
+            Launchctl when arguments is ["print", ..] => 64 * 1024,
             Security when arguments is ["find-certificate", ..] => 4 * 1024 * 1024,
             _ => 0,
         };
+        var allowOutputTruncation = executable == Launchctl && arguments is ["print", ..];
         try
         {
-            var output = Drain(process.StandardOutput.BaseStream, outputLimit, false, deadline.Token);
+            var output = Drain(process.StandardOutput.BaseStream, outputLimit, allowOutputTruncation, deadline.Token);
             var error = Drain(process.StandardError.BaseStream, executable == Security ? 4096 : 0, true, deadline.Token);
             Task.WhenAll(output, error, process.WaitForExitAsync(deadline.Token)).WaitAsync(deadline.Token)
                 .GetAwaiter().GetResult();

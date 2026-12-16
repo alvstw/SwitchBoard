@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Server.Kestrel.Transport.Sockets;
 using SwitchBoard.Composition;
@@ -16,6 +17,8 @@ public sealed class SwitchBoardDaemonHost : IAsyncDisposable
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
     private readonly LaunchdSocketActivator _activation = new();
+    private readonly Func<int[]>? _launchdTestDescriptors;
+    private readonly int? _launchdTestPort;
     private ControlSocketLease? _lease;
     private X509Certificate2? _ownedCertificate;
     private WebApplication? _app;
@@ -24,12 +27,32 @@ public sealed class SwitchBoardDaemonHost : IAsyncDisposable
     private bool _stopped;
 
     public SwitchBoardDaemonHost(DaemonOptions options, SwitchBoardRuntime? runtime = null)
+        : this(options, runtime, null, null)
+    {
+    }
+
+    private SwitchBoardDaemonHost(
+        DaemonOptions options,
+        SwitchBoardRuntime? runtime,
+        Func<int[]>? launchdTestDescriptors,
+        int? launchdTestPort)
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
         _clock = options.Runtime.Clock ?? TimeProvider.System;
+        _launchdTestDescriptors = launchdTestDescriptors;
+        _launchdTestPort = launchdTestPort;
         Runtime = runtime ?? SwitchBoardRuntime.Create(options.Runtime);
     }
+
+    internal static SwitchBoardDaemonHost CreateForLaunchdActivationTest(
+        DaemonOptions options,
+        SwitchBoardRuntime runtime,
+        Func<int[]> descriptorProvider,
+        int expectedPort) =>
+        new(options, runtime, descriptorProvider, expectedPort);
+
+    private bool UseActivatedSockets => _options.UseLaunchdSocketActivation || _launchdTestDescriptors is not null;
 
     public int BoundHttpsPort { get; private set; }
     public string ControlSocketPath => _options.ControlSocketPath;
@@ -42,6 +65,7 @@ public sealed class SwitchBoardDaemonHost : IAsyncDisposable
         {
             if (_stopped) return new ConflictError("The daemon has already stopped.");
             if (_app is not null) return UnitResult.Success();
+            var stage = "validate-options";
             try
             {
                 // SECURITY INVARIANT: PRES-UNPRIV-NO-EXEC
@@ -52,17 +76,37 @@ public sealed class SwitchBoardDaemonHost : IAsyncDisposable
                         _options.OverrideCertificate is not null))
                     return new InvalidValueError("Invalid daemon options.");
 
-                if (_options.UseLaunchdSocketActivation) _activation.Acquire(_options.LaunchdSocketName);
+                if (UseActivatedSockets)
+                {
+                    stage = "launchd-socket-activation";
+                    if (_launchdTestDescriptors is not null)
+                        _activation.AcquireForTesting(_launchdTestDescriptors(), _launchdTestPort!.Value);
+                    else
+                        _activation.Acquire(_options.LaunchdSocketName);
+                }
+
+                stage = "load-tls-certificate";
                 var certificate = _options.OverrideCertificate ?? (_ownedCertificate =
                     X509Certificate2.CreateFromPemFile(_options.LeafCertificatePath, _options.LeafPrivateKeyPath));
                 if (!certificate.HasPrivateKey) return new SecurityViolationError("HTTPS requires a private key.");
 
+                stage = "bind-control-socket";
                 _lease = new ControlSocketLease(_options);
+
+                stage = "initialize-runtime";
                 var initialized = await Runtime.InitializeAsync(cancellationToken);
                 if (initialized.IsFailure) return initialized;
+
+                stage = "build-https-server";
                 _app = BuildApplication(certificate);
+
+                stage = "start-https-server";
                 await _app.StartAsync(cancellationToken);
-                var port = _options.UseLaunchdSocketActivation ? DaemonOptions.ProductionPort : new Uri(_app.Urls.Single()).Port;
+                var port = UseActivatedSockets
+                    ? (_launchdTestPort ?? DaemonOptions.ProductionPort)
+                    : new Uri(_app.Urls.Single()).Port;
+
+                stage = "listen-control-socket";
                 _lease.Listen();
                 var server = new ControlSocketServer(_lease, new ControlDispatcher(Runtime.Bus, _clock),
                     _options.AllowOwnUidOnControlSocket);
@@ -71,9 +115,9 @@ public sealed class SwitchBoardDaemonHost : IAsyncDisposable
                 return UnitResult.Success();
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch (Exception)
+            catch (Exception ex)
             {
-                return new UnavailableError("Could not start the daemon. Check the certificate, socket directory and listeners.");
+                return new UnavailableError(FormatStartupFailure(stage, ex));
             }
             finally
             {
@@ -81,6 +125,19 @@ public sealed class SwitchBoardDaemonHost : IAsyncDisposable
             }
         }
         finally { _lifecycle.Release(); }
+    }
+
+    internal static string FormatStartupFailure(string stage, Exception exception)
+    {
+        // Only emit our own controlled messages from launchd activation / control socket lease;
+        // never surface raw crypto, file, or OS exception text that could carry paths or secrets.
+        var detail = exception switch
+        {
+            IOException io when stage is "launchd-socket-activation" or "bind-control-socket" => io.Message,
+            SocketException socket => $"SocketException: {socket.SocketErrorCode}",
+            _ => exception.GetType().Name,
+        };
+        return $"Could not start the daemon at stage '{stage}' ({detail}).";
     }
 
     private WebApplication BuildApplication(X509Certificate2 certificate)
@@ -96,7 +153,7 @@ public sealed class SwitchBoardDaemonHost : IAsyncDisposable
         builder.WebHost.UseKestrelCore();
         builder.Services.AddRoutingCore();
         builder.Services.AddSingleton<System.Diagnostics.DistributedContextPropagator>(noTrace);
-        if (_options.UseLaunchdSocketActivation)
+        if (UseActivatedSockets)
             builder.Services.Configure<SocketTransportOptions>(transport => transport.CreateBoundListenSocket = _activation.TakeListener);
         builder.WebHost.ConfigureKestrel(server =>
         {
@@ -109,7 +166,7 @@ public sealed class SwitchBoardDaemonHost : IAsyncDisposable
             server.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(5);
             server.Limits.KeepAliveTimeout = TimeSpan.FromSeconds(30);
             server.Limits.Http2.MaxStreamsPerConnection = 32;
-            if (_options.UseLaunchdSocketActivation) _activation.Configure(server, certificate);
+            if (UseActivatedSockets) _activation.Configure(server, certificate);
             else server.Listen(IPAddress.Loopback, _options.HttpsPort, listen => LaunchdSocketActivator.UseTls(listen, certificate));
         });
 

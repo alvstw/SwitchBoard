@@ -24,10 +24,25 @@ public interface ISystem
     void RemoveScopedSystemTrust(string caSha256Hex);
     void LoadServiceJob(string plistPath);
     void UnloadServiceJob(string label, string plistPath);
+    ServiceJobStatus? InspectServiceJob(string label);
     void VerifyEngineConfigOffline(string enginePath, string configPath);
     void RequestRootLocalUnseal(string localSockPath);
     void CheckRootStatus(string localSockPath);
     void CheckDaemonTlsKey(string host, int port, string expectedLeafPublicKeyHash);
+}
+
+public sealed record ServiceJobStatus(
+    string Label,
+    string? State,
+    string? JobState,
+    int? Runs,
+    int? LastExitCode,
+    string? LastTerminatingSignal)
+{
+    public bool HasExitedNonZero =>
+        (LastExitCode is > 0 || !string.IsNullOrEmpty(LastTerminatingSignal)) &&
+        !string.Equals(State, "running", StringComparison.Ordinal) &&
+        !string.Equals(JobState, "running", StringComparison.Ordinal);
 }
 
 internal static class Modes

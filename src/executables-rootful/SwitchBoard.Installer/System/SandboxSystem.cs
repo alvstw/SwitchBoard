@@ -43,6 +43,7 @@ public class SandboxSystem : DarwinFiles, ISystem
     public void RemoveScopedSystemTrust(string caSha256Hex) => Record($"RemoveScopedSystemTrust simulated {caSha256Hex}");
     public virtual void LoadServiceJob(string plistPath) => Record($"LoadServiceJob {CheckedPath(plistPath)}");
     public void UnloadServiceJob(string label, string plistPath) => Record($"UnloadServiceJob {label} {CheckedPath(plistPath)}");
+    public virtual ServiceJobStatus? InspectServiceJob(string label) => null;
     public virtual void VerifyEngineConfigOffline(string enginePath, string configPath) =>
         Record($"VerifyEngineConfigOffline {CheckedPath(enginePath)} -t -f {CheckedPath(configPath)}");
     public void RequestRootLocalUnseal(string localSockPath) =>

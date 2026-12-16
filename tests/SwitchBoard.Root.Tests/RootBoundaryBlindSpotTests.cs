@@ -72,6 +72,7 @@ public sealed class RootBoundaryBlindSpotTests
             #include <sys/proc_info.h>
             #include <sys/socket.h>
             #include <sys/stat.h>
+            #include <sys/syslog.h>
             #include <sys/ucred.h>
             #include <sys/un.h>
             #include <CoreFoundation/CoreFoundation.h>
@@ -119,7 +120,8 @@ public sealed class RootBoundaryBlindSpotTests
             _Static_assert(AF_INET6 == 30, "AF_INET6");
             _Static_assert(SOL_SOCKET == 0xffff, "SOL_SOCKET");
             _Static_assert(SO_TYPE == 0x1008, "SO_TYPE");
-            _Static_assert(SO_ACCEPTCONN == 0x0002, "SO_ACCEPTCONN");
+            _Static_assert(LOG_ERR == 3, "LOG_ERR");
+            _Static_assert(LOG_DAEMON == (3 << 3), "LOG_DAEMON");
 
             // Routing & interface enumeration (PfRouteTable, MacRouteTableReader, MacNetworkAdapter)
             _Static_assert(sizeof(struct rt_msghdr) == 92, "sizeof(rt_msghdr)");
@@ -147,12 +149,14 @@ public sealed class RootBoundaryBlindSpotTests
             _Static_assert(offsetof(struct socket_fdinfo, psi.soi_kind) == 256, "soi_kind");
             _Static_assert(offsetof(struct socket_fdinfo, psi.soi_proto.pri_tcp.tcpsi_ini.insi_lport) == 268, "insi_lport");
             _Static_assert(offsetof(struct socket_fdinfo, psi.soi_proto.pri_tcp.tcpsi_ini.insi_vflag) == 288, "insi_vflag");
+            _Static_assert(offsetof(struct socket_fdinfo, psi.soi_proto.pri_tcp.tcpsi_ini.insi_laddr.ina_6) == 312, "ina_6");
             _Static_assert(offsetof(struct socket_fdinfo, psi.soi_proto.pri_tcp.tcpsi_ini.insi_laddr.ina_46.i46a_addr4) == 324, "i46a_addr4");
             _Static_assert(offsetof(struct socket_fdinfo, psi.soi_proto.pri_tcp.tcpsi_state) == 344, "tcpsi_state");
             _Static_assert(SOCK_STREAM == 1, "SOCK_STREAM");
             _Static_assert(SOCKINFO_TCP == 2, "SOCKINFO_TCP");
             _Static_assert(TSI_S_LISTEN == 1, "TSI_S_LISTEN");
             _Static_assert(INI_IPV4 == 1, "INI_IPV4");
+            _Static_assert(INI_IPV6 == 2, "INI_IPV6");
 
             // CoreFoundation property list reader (PropertyListReader)
             _Static_assert(sizeof(CFIndex) == 8, "sizeof(CFIndex)");

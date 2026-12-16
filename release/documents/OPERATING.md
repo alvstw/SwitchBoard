@@ -13,23 +13,25 @@ Everyday tasks never require `sudo`.
 
 Add `--json` before any `switchboard` subcommand (for example `switchboard --json status`) when scripting or feeding output into automation tools.
 
-## 1. Open the local dashboard
+## 1. Open the local dashboard and check health
 
 The dashboard runs locally at `https://switchboard.localhost:7780`. For security, each browser sign-in uses a single-use 30-second link generated locally rather than a static password.
 
-1. Confirm your desktop account trusts the local certificate (skip if installed with `--trust-system-ca`):
-
-```sh
-switchboard trust-ca
-```
-
-2. Open the dashboard in your default browser:
+1. Open the dashboard in your default browser:
 
 ```sh
 switchboard ui
 ```
 
-To print the one-time login URL without opening a browser window, run `switchboard ui --no-open`.
+On first run, if your account does not yet trust `/Library/Application Support/SwitchBoard/tls/public/ca.pem` (and `--trust-system-ca` was not used during install), `switchboard ui` automatically runs `switchboard trust-ca` (macOS prompts once for Touch ID or your login password) before opening the browser. Use `switchboard ui --no-trust` to skip automatic trust or `switchboard ui --no-open` to print the one-time login URL without opening a browser.
+
+2. Check overall health at any time:
+
+```sh
+switchboard doctor
+```
+
+`switchboard doctor` verifies the root supervisor, daemon, local HTTPS `/health` endpoint over TLS, CA trust, tampering baseline, and update status in one command.
 
 ## 2. Import and manage your Managed Network configuration
 
@@ -43,13 +45,13 @@ switchboard network config import ~/switchboard-legacy-backup/config.yaml
 
 Confirm that the preview reports `valid: true` and review any warnings, stripped keys, or extracted credential counts.
 
-2. Import, validate offline in a zero-network sandbox, and commit Revision 1:
+2. Import, validate offline in a zero-network sandbox, commit Revision 1, and start the engine in one step (add `--summary` if you want a custom description):
 
 ```sh
-switchboard network config import ~/switchboard-legacy-backup/config.yaml \
-	--apply \
-	--summary "Initial import"
+switchboard network config import ~/switchboard-legacy-backup/config.yaml --apply --start
 ```
+
+Omit `--start` if you want to commit the configuration without starting the engine immediately.
 
 3. Verify the active revision summary:
 
@@ -139,21 +141,22 @@ switchboard machine posture scan
 
 ### Tampering baseline approval
 
-SwitchBoard monitors 8 sensitive macOS system sets (including launch items, administrator accounts, and DNS configuration). Approving a baseline requires confirming the exact SHA-256 digest from a fresh scan so an operator explicitly verifies what is being trusted. SwitchBoard saves that approved digest in a root-owned verification checkpoint.
+SwitchBoard monitors 8 sensitive macOS system sets (including launch items, administrator accounts, and DNS configuration). Approving a baseline scans this Mac, shows every watched set and the exact SHA-256 inventory digest, and pins the confirmed digest in a root-owned verification checkpoint.
 
-1. Run a fresh scan and read `observedInventoryDigest`:
+1. Run an interactive scan and approval:
+
+```sh
+switchboard machine tampering approve
+```
+
+Review the watched sets and digest, then enter `y` to pin the baseline. For scripts or `--json` output, scan first and pass `--seen-digest` explicitly:
 
 ```sh
 switchboard --json machine tampering scan
-```
-
-2. Approve and pin the reviewed digest:
-
-```sh
 switchboard machine tampering approve --seen-digest <64-hex-observedInventoryDigest>
 ```
 
-3. Verify that `anchorStatus` reports `Matched`:
+2. Verify that `anchorStatus` reports `Matched`:
 
 ```sh
 switchboard machine tampering show
@@ -190,14 +193,17 @@ switchboard platform audit verify
 
 Confirm `chainValid: true` and `anchorMatched: true`.
 
-### Check for signed updates and configure update policy
+### Check for and download signed updates
 
-Check cached status or contact the signed release channel:
+Check cached status, query the signed release channel, or download and verify the latest release archive without `sudo`:
 
 ```sh
 switchboard platform update status
 switchboard platform update check
+switchboard update download
 ```
+
+`switchboard update download` verifies the signed channel feed and archive SHA-256, saves the archive under `~/.cache/switchboard/updates/` (or `--output DIR`), displays the release summary, and prints the exact `sudo switchboard-installer upgrade <zip>` command to apply it.
 
 Adjust update channel (`Stable`, `Beta`, `Alpha`) or mode (`Disabled`, `NotifyOnly`, `DownloadAndNotify`, `AutoApply`) with `sudo`:
 

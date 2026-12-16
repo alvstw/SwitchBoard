@@ -8,35 +8,55 @@ SwitchBoard is a local macOS management service for teams and individuals who ne
 - **Mac security posture:** Continuously read 18 built-in macOS security protections without requiring administrator privileges, reporting clear status summaries and noting any item that could not be read.
 - **Tampering detection:** Track 8 critical macOS system areas against an operator-approved baseline verified against a root-owned checkpoint so unexpected changes surface quickly.
 - **Role-based access and auditability:** Separate read-only observers (`Observe`), day-to-day operators (`Operate`), and administrators (`Administer`). Every control action is recorded in a tamper-evident audit trail that can be verified on demand.
-- **Safe updates and clean recovery:** Signed release feeds notify you when verified updates are available. Built-in safeguards protect connectivity without editing macOS firewall files, and a dedicated break-glass command restores normal network access immediately even if the web service is unavailable.
+- **Safe updates and clean recovery:** Signed release feeds notify you when verified updates are available, and `switchboard update download` fetches and checks the single release archive without `sudo`. Built-in safeguards protect connectivity without editing macOS firewall files, and `switchboard unseal` restores normal network access immediately even if the web service is unavailable.
 
 ## How SwitchBoard protects your Mac
 
 - **Least privilege by design:** The dashboard, API, database, and outbound update checks run under a dedicated unprivileged service account (`_switchboard`). Only the minimal network supervisor (`switchboard-root`) runs with elevated privileges, and it never downloads files from the internet.
 - **Validated changes before cutover:** Every network configuration is checked against a strict parameter allowlist and validated offline in a zero-network macOS sandbox before taking effect.
 - **Local-only encrypted access:** The dashboard and API listen only on this Mac (`https://switchboard.localhost:7780`), protected by a per-Mac certificate scoped strictly to `switchboard.localhost` and single-use login links.
-- **Self-contained native binaries:** Each release includes native executables for Apple silicon (`osx-arm64`) and Intel (`osx-x64`), the pinned `mihomo` network engine, and the local dashboard.
+- **Self-contained native binaries:** Each release archive (`switchboard-<VERSION>-<RID>.zip`) is complete on its own — containing native executables for Apple silicon (`osx-arm64`) or Intel (`osx-x64`), the pinned `mihomo` network engine, the local dashboard, its signed bundle manifest, and all user guides.
 
-## Getting started
+## Quick start
 
-1. Download the four files for your Mac architecture (`switchboard-<VERSION>-<RID>.zip`, `release-manifest.json`, `release-manifest.sig`, and `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/alvstw/SwitchBoard-releases/releases).
-2. Confirm file integrity before unpacking:
+### Online install (recommended)
+
+Run as your normal macOS user (not with `sudo`; administrator password is requested only for the verified installer):
 
 ```sh
-grep -E "(osx-arm64|release-manifest)" SHA256SUMS.txt | shasum -a 256 -c -
+# Install the latest alpha release (or omit '--channel alpha' for Stable once released):
+curl -fsSL https://alvstw.github.io/SwitchBoard-releases/install.sh | sh -s -- --channel alpha
 ```
 
-3. If this Mac currently runs legacy SwitchBoard 0.3.x, remove it first using [Remove legacy SwitchBoard 0.3.x](docs/LEGACY-UNINSTALL.md).
-4. Install SwitchBoard using [Install SwitchBoard](docs/INSTALL.md).
-5. Open the dashboard with `switchboard ui` and manage daily tasks using [Operate SwitchBoard](docs/OPERATING.md).
+### Offline or manual install
+
+1. Download the single archive for your Mac (`switchboard-<VERSION>-osx-arm64.zip` for Apple silicon or `switchboard-<VERSION>-osx-x64.zip` for Intel) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/alvstw/SwitchBoard-releases/releases).
+2. Verify integrity, unpack, and install:
+
+```sh
+grep osx-arm64 SHA256SUMS.txt | shasum -a 256 -c -
+unzip -q switchboard-<VERSION>-osx-arm64.zip
+sudo ./switchboard-<VERSION>-osx-arm64/bin/switchboard-installer install
+```
+
+3. Open the dashboard (sets up local browser trust automatically on first run) and check health:
+
+```sh
+switchboard ui
+switchboard doctor
+```
+
+If this Mac currently runs legacy SwitchBoard 0.3.x, remove it first using [Remove legacy SwitchBoard 0.3.x](docs/LEGACY-UNINSTALL.md).
 
 ## Documentation
 
+The same guides are also bundled inside every release `.zip` under `documents/`.
+
 | Guide | What it covers |
 | --- | --- |
+| [Install SwitchBoard](docs/INSTALL.md) | One-command online install, single-file offline install, health checks, upgrades, repair, rollback, and uninstall |
+| [Operate SwitchBoard](docs/OPERATING.md) | Open the dashboard, import and start network configurations, monitor Mac security health, approve tampering baselines, manage tokens and updates, and run emergency recovery |
 | [Remove legacy SwitchBoard 0.3.x](docs/LEGACY-UNINSTALL.md) | Back up your existing network configuration, clear legacy 0.3.x services, and confirm your Mac is ready for 1.0 |
-| [Install SwitchBoard](docs/INSTALL.md) | Verify downloads, run an optional no-change rehearsal, install on macOS, enable browser trust, upgrade, repair, roll back, or uninstall |
-| [Operate SwitchBoard](docs/OPERATING.md) | Open the dashboard, import and manage network configurations, monitor Mac security health, manage access and audit logs, and run emergency recovery |
 | [Engine configuration policy (`mihomo v1.19.35`)](docs/ENGINE-POLICY.md) | Reference list of permitted and blocked network engine settings on macOS and the security reason for each rule |
 | [Third-party licenses](docs/THIRD-PARTY-LICENSES.md) | Software notices for bundled dependencies and the pinned network engine |
 
@@ -44,8 +64,8 @@ grep -E "(osx-arm64|release-manifest)" SHA256SUMS.txt | shasum -a 256 -c -
 
 Every release provides two independent authenticity checks:
 
-1. **Built-in release signature:** Release manifests (`release-manifest.sig`) and channel metadata at `https://alvstw.github.io/SwitchBoard-releases/channels/` (`stable`, `beta`, `alpha`) are cryptographically signed (ECDSA P-384) and verified automatically by SwitchBoard against its compiled-in public key.
-2. **GitHub Immutable Release Attestation:** Published releases are permanently frozen by GitHub Immutable Releases and include a GitHub Sigstore release attestation binding the tag and all five asset checksums. Security and IT teams can verify any release with the GitHub CLI:
+1. **Built-in release signature:** Every release archive contains a signed manifest (`manifest.json` + `manifest.sig`), and channel metadata at `https://alvstw.github.io/SwitchBoard-releases/channels/` (`stable`, `beta`, `alpha`) is independently signed (ECDSA P-384). SwitchBoard verifies these automatically against its compiled-in public key.
+2. **GitHub Immutable Release Attestation:** Published releases are permanently frozen by GitHub Immutable Releases and include a GitHub Sigstore release attestation binding the tag and all release checksums. Security and IT teams can verify any release with the GitHub CLI:
 
 ```sh
 gh release verify v<VERSION> --repo alvstw/SwitchBoard-releases

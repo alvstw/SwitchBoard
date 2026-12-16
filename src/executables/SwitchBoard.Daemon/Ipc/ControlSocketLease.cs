@@ -13,8 +13,12 @@ internal sealed partial class ControlSocketLease : IDisposable
     private const int NoFollowAnywhere = 0x20000000, CloseOnExec = 0x01000000, DirectoryOnly = 0x00100000;
     private const int AtSymLinkNoFollow = 0x0020;
     private const int ExclusiveNonblocking = 2 | 4;
+    private const int Unlock = 8;
+    private const int Interrupted = 4;
     private const int SocketMode = 0x1b0; // 0660
     private readonly SafeFileHandle _directory;
+    private bool _locked;
+    private int _disposed;
     internal Socket Listener { get; } = new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
 
     internal ControlSocketLease(DaemonOptions options)
@@ -31,8 +35,10 @@ internal sealed partial class ControlSocketLease : IDisposable
             var uid = ControlPeerAuthenticator.GetEffectiveUid();
             // SECURITY INVARIANT: PRES-ROOT-PLACEMENT
             // Inspect and mutate the control socket exclusively relative to the locked parent directory descriptor.
-            if (_directory.IsInvalid || Lock(_directory, ExclusiveNonblocking) != 0 ||
-                StatusFd(_directory, out var parent) != 0 || parent.Owner != uid ||
+            if (_directory.IsInvalid || !TryLock(_directory, ExclusiveNonblocking))
+                throw new IOException("Unsafe or busy control socket directory.");
+            _locked = true;
+            if (StatusFd(_directory, out var parent) != 0 || parent.Owner != uid ||
                 (parent.Mode & 0xf012) != 0x4000 || !sandbox && ((parent.Mode & 0xfff) != 0x1e8 || !OperatorsGroup(parent.Group)))
                 throw new IOException("Unsafe or busy control socket directory.");
 
@@ -72,10 +78,32 @@ internal sealed partial class ControlSocketLease : IDisposable
         return group != 0 && gid > 0 && Marshal.ReadInt32(group, 2 * IntPtr.Size) == gid;
     }
 
+    private static bool TryLock(SafeFileHandle directory, int operation)
+    {
+        while (Lock(directory, operation) != 0)
+        {
+            if (Marshal.GetLastPInvokeError() == Interrupted) continue;
+            return false;
+        }
+
+        return true;
+    }
+
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         Listener.Dispose(); // Socket owns and unlinks its bound pathname.
-        _directory.Dispose();
+        try
+        {
+            if (_locked && !_directory.IsInvalid)
+            {
+                TryLock(_directory, Unlock);
+            }
+        }
+        finally
+        {
+            _directory.Dispose();
+        }
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 144)]
@@ -116,7 +144,7 @@ internal sealed partial class ControlSocketLease : IDisposable
     [LibraryImport(LibSystem, EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8)]
     private static partial int Open(string path, int flags);
 
-    [LibraryImport(LibSystem, EntryPoint = "flock")]
+    [LibraryImport(LibSystem, EntryPoint = "flock", SetLastError = true)]
     private static partial int Lock(SafeFileHandle directory, int operation);
 
     [LibraryImport(LibSystem, EntryPoint = "getgrnam", StringMarshalling = StringMarshalling.Utf8)]

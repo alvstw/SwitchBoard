@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -201,6 +202,44 @@ public sealed class DashboardBundleStagingTests
         Success(installer.Upgrade(bundle.Options));
         Assert.Equal(Version, bundle.Current.Version);
         bundle.Staging.VerifyInstalled(bundle.Current);
+    }
+
+    [Fact]
+    public async Task LockReleasesImmediatelyAcrossConcurrentChildSpawns()
+    {
+        using var bundle = new Bundle();
+        using (bundle.Files.AcquireLock())
+        {
+            Assert.Throws<IOException>(() => bundle.Files.AcquireLock());
+        }
+
+        using var done = new CancellationTokenSource();
+        var spawner = Task.Run(() =>
+        {
+            for (var i = 0; i < 20; i++)
+            {
+                using var process = Process.Start(new ProcessStartInfo("/usr/bin/true")
+                {
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                })!;
+                process.WaitForExit();
+            }
+
+            done.Cancel();
+        });
+
+        var cycles = 0;
+        while (!done.IsCancellationRequested || cycles < 10)
+        {
+            using (bundle.Files.AcquireLock())
+            {
+                cycles++;
+            }
+        }
+
+        await spawner;
+        Assert.True(cycles >= 10);
     }
 
     private static void Reject(IReadOnlyList<ReleaseAssetRecord> assets) =>

@@ -136,15 +136,50 @@ public abstract class DarwinFiles
             throw new UnauthorizedAccessException("Run with sudo or use --sandbox-root.");
         }
 
+        const int lockExclusiveNonBlocking = 2 | 4;
+        const int interrupted = 4;
         var path = IsSandbox ? Path.GetDirectoryName(CheckedPath(RootPrefix + "/lock"))! : "/Library";
         var directory = DirectoryHandle(path, true, true)!;
-        if (Native.Lock(Number(directory), 2 | 4) != 0)
+        while (Native.Lock(Number(directory), lockExclusiveNonBlocking) != 0)
         {
+            if (Marshal.GetLastPInvokeError() == interrupted)
+            {
+                continue;
+            }
+
             directory.Dispose();
             throw new IOException("Another installation is in progress or the lock is unavailable.");
         }
 
-        return directory;
+        return new LockLease(directory);
+    }
+
+    private sealed class LockLease(SafeFileHandle handle) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                // Explicit LOCK_UN clears the BSD flock on the open file description immediately,
+                // even if a concurrent fork() momentarily inherited the O_CLOEXEC descriptor before exec().
+                const int lockUnlock = 8;
+                const int interrupted = 4;
+                while (Native.Lock(Number(handle), lockUnlock) != 0 && Marshal.GetLastPInvokeError() == interrupted)
+                {
+                }
+            }
+            finally
+            {
+                handle.Dispose();
+            }
+        }
     }
 
     private void SetPermissions(SafeFileHandle file, int mode, string owner, string group)

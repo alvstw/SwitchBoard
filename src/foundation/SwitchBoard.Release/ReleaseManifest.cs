@@ -10,11 +10,8 @@ namespace SwitchBoard.Release;
 
 public sealed record ReleaseAssetRecord(string RelativePath, long SizeBytes, string Sha256Hex);
 
-public sealed record ReleaseArtifactRecord(
+public sealed record BundleArtifactRecord(
     string RuntimeIdentifier,
-    string ZipFileName,
-    long ZipSizeBytes,
-    string ZipSha256Hex,
     string InstallerBinarySha256Hex,
     string RootBinarySha256Hex,
     string DaemonBinarySha256Hex,
@@ -23,7 +20,6 @@ public sealed record ReleaseArtifactRecord(
     string EngineArchiveSha256Hex,
     string EngineBinarySha256Hex,
     long EngineBinarySizeBytes,
-    string? DownloadUrl = null,
     IReadOnlyList<ReleaseAssetRecord>? DashboardAssets = null)
 {
     // Keep signed entries immutable and preserve artifact equality when a retained release is read back.
@@ -52,16 +48,33 @@ public sealed record ReleaseArtifactRecord(
     }
 }
 
-public sealed record ReleaseManifestDocument(
+public sealed record ChannelArtifactRecord(
+    string ZipFileName,
+    long ZipSizeBytes,
+    string ZipSha256Hex,
+    string DownloadUrl,
+    BundleArtifactRecord Bundle);
+
+public sealed record BundleManifestDocument(
     int SchemaVersion,
     string Version,
     ReleaseChannel Channel,
     string OldestUpgradable,
     DateTimeOffset PublishedAtUtc,
-    IReadOnlyList<ReleaseArtifactRecord> Artifacts,
+    BundleArtifactRecord Artifact,
     string? ReleaseNotesSummary = null,
-    long? ManifestSequence = null,
-    DateTimeOffset? ExpiresAtUtc = null);
+    long? ManifestSequence = null);
+
+public sealed record ChannelManifestDocument(
+    int SchemaVersion,
+    string Version,
+    ReleaseChannel Channel,
+    string OldestUpgradable,
+    DateTimeOffset PublishedAtUtc,
+    long ManifestSequence,
+    DateTimeOffset ExpiresAtUtc,
+    IReadOnlyList<ChannelArtifactRecord> Artifacts,
+    string? ReleaseNotesSummary = null);
 
 public sealed record ReleaseSignatureDocument(int SchemaVersion, string Algorithm, string KeyId, string SignatureBase64);
 
@@ -75,8 +88,10 @@ public sealed record ReleaseSignatureDocument(int SchemaVersion, string Algorith
     RespectNullableAnnotations = true,
     Converters = new[] { typeof(ReleaseUtcConverter) })]
 [JsonSerializable(typeof(ReleaseAssetRecord))]
-[JsonSerializable(typeof(ReleaseArtifactRecord))]
-[JsonSerializable(typeof(ReleaseManifestDocument))]
+[JsonSerializable(typeof(BundleArtifactRecord))]
+[JsonSerializable(typeof(ChannelArtifactRecord))]
+[JsonSerializable(typeof(BundleManifestDocument))]
+[JsonSerializable(typeof(ChannelManifestDocument))]
 [JsonSerializable(typeof(ReleaseSignatureDocument))]
 [JsonSerializable(typeof(UpdatePolicyDocument))]
 public sealed partial class ReleaseJsonContext : JsonSerializerContext;
@@ -151,114 +166,81 @@ internal static class ReleaseJson
     }
 }
 
-/// <summary>Structural validation only. Use ReleaseSignatureVerifier to authenticate a published manifest.</summary>
-public sealed class ReleaseManifest
+/// <summary>
+/// Structural validation for the signed inner bundle manifest packaged inside every release archive.
+/// Use ReleaseSignatureVerifier.VerifyBundleManifest to authenticate exact bytes.
+/// </summary>
+public sealed class BundleManifest
 {
+    public const int CurrentSchemaVersion = 2;
+    public const string FileName = "manifest.json";
+    public const string SignatureFileName = "manifest.sig";
     internal const int MaxBytes = 256 * 1024;
     public const int MaxAssetBytes = 8 * 1024 * 1024;
     // SECURITY INVARIANT: INV-SIGNED-RELEASES. Cap signed release archive downloads at 256 MiB (ADR-016).
     public const long MaxArchiveDownloadBytes = 256L * 1024 * 1024;
 
-    private ReleaseManifest(ReleaseManifestDocument document, ReleaseVersion version, ReleaseVersion oldestUpgradable)
+    private BundleManifest(BundleManifestDocument document, ReleaseVersion version, ReleaseVersion oldestUpgradable)
     {
-        Document = document with { Artifacts = Array.AsReadOnly(document.Artifacts.ToArray()) };
+        Document = document;
         Version = version;
         OldestUpgradable = oldestUpgradable;
     }
 
-    public ReleaseManifestDocument Document { get; }
+    public BundleManifestDocument Document { get; }
     public int SchemaVersion => Document.SchemaVersion;
     public ReleaseVersion Version { get; }
     public ReleaseChannel Channel => Document.Channel;
     public ReleaseVersion OldestUpgradable { get; }
     public DateTimeOffset PublishedAtUtc => Document.PublishedAtUtc;
-    public IReadOnlyList<ReleaseArtifactRecord> Artifacts => Document.Artifacts;
+    public BundleArtifactRecord Artifact => Document.Artifact;
     public string? ReleaseNotesSummary => Document.ReleaseNotesSummary;
     public long? ManifestSequence => Document.ManifestSequence;
-    public DateTimeOffset? ExpiresAtUtc => Document.ExpiresAtUtc;
 
-    public static Result<ReleaseManifest> Create(ReadOnlySpan<byte> manifestUtf8Bytes) => ParseAndValidate(manifestUtf8Bytes);
+    public static Result<BundleManifest> Create(ReadOnlySpan<byte> manifestUtf8Bytes) => ParseAndValidate(manifestUtf8Bytes);
 
-    public static Result<ReleaseManifest> ParseAndValidate(ReadOnlySpan<byte> manifestUtf8Bytes)
+    public static Result<BundleManifest> ParseAndValidate(ReadOnlySpan<byte> manifestUtf8Bytes)
     {
         if (manifestUtf8Bytes.Length is 0 or > MaxBytes)
         {
-            return new InvalidValueError("The release manifest must contain 1 to 262144 bytes.");
+            return new InvalidValueError("The bundle manifest must contain 1 to 262144 bytes.");
         }
 
-        if (!ReleaseJson.TryRead(manifestUtf8Bytes, ReleaseJsonContext.Default.ReleaseManifestDocument, out var document) ||
-            document.SchemaVersion != 1)
+        if (!ReleaseJson.TryRead(manifestUtf8Bytes, ReleaseJsonContext.Default.BundleManifestDocument, out var document) ||
+            document.SchemaVersion != CurrentSchemaVersion)
         {
-            return new InvalidValueError("Expected a valid schema version 1 release manifest.");
+            return new InvalidValueError("Expected a valid schema version 2 bundle manifest.");
         }
 
-        if (!ReleaseVersion.Parse(document.Version).TryGetValue(out var version) || !version.IsPublishable ||
-            document.Channel != version.NaturalChannel)
+        if (!ValidateCommonReleaseMetadata(document.Version, document.Channel, document.OldestUpgradable,
+                out var version, out var oldest).TryGetError(out var metadataError))
         {
-            return new InvalidValueError("The release version must be publishable and match its channel.");
-        }
-
-        if (!ReleaseVersion.Parse(document.OldestUpgradable).TryGetValue(out var oldest) ||
-            !oldest.IsPublishable || oldest > version)
-        {
-            return new InvalidValueError("The oldest upgradable release must be a published version no later than the target.");
-        }
-
-        if (document.ManifestSequence is <= 0)
-        {
-            return new InvalidValueError("The manifest sequence must be positive when specified.");
-        }
-
-        if (document.ExpiresAtUtc is { } expiresAtUtc && expiresAtUtc <= document.PublishedAtUtc)
-        {
-            return new InvalidValueError("The manifest expiration must be later than its publication timestamp.");
-        }
-
-        if (document.Artifacts is not { Count: 1 or 2 })
-        {
-            return new InvalidValueError("The manifest must list one or two release artifacts.");
-        }
-
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var artifact in document.Artifacts)
-        {
-            if (artifact is null || artifact.RuntimeIdentifier is not ("osx-arm64" or "osx-x64") ||
-                !seen.Add(artifact.RuntimeIdentifier))
+            if (document.ManifestSequence is <= 0)
             {
-                return new InvalidValueError("Each artifact must name a distinct supported runtime.");
+                return new InvalidValueError("The manifest sequence must be positive when specified.");
             }
 
-            if (artifact.ZipFileName != $"switchboard-{version}-{artifact.RuntimeIdentifier}.zip" ||
-                artifact.ZipSizeBytes is <= 0 or > MaxArchiveDownloadBytes || artifact.EngineBinarySizeBytes <= 0 ||
-                !ReleaseFields.IsVersionLabel(artifact.EngineVersion))
+            if (ValidateBundleArtifact(document.Artifact).TryGetError(out var artifactError))
             {
-                return new InvalidValueError("The artifact file name, byte sizes or engine version are invalid.");
+                return artifactError;
             }
 
-            // SECURITY INVARIANT: INV-ENGINE-PINNED. The archive and extracted binary have independent pins.
-            if (!ReleaseFields.IsSha256(artifact.ZipSha256Hex) ||
-                !ReleaseFields.IsSha256(artifact.InstallerBinarySha256Hex) ||
-                !ReleaseFields.IsSha256(artifact.RootBinarySha256Hex) ||
-                !ReleaseFields.IsSha256(artifact.DaemonBinarySha256Hex) ||
-                !ReleaseFields.IsSha256(artifact.CliBinarySha256Hex) ||
-                !ReleaseFields.IsSha256(artifact.EngineArchiveSha256Hex) ||
-                !ReleaseFields.IsSha256(artifact.EngineBinarySha256Hex))
-            {
-                return new InvalidValueError("Every artifact digest must contain 64 lowercase hexadecimal digits.");
-            }
-
-            if (artifact.DashboardAssets is { } assets && !IsValidDashboardBundle(assets))
-            {
-                return new InvalidValueError("Expected 1 to 256 distinct, bounded dashboard assets with SHA-256 digests, including dashboard/index.html.");
-            }
-
-            if (artifact.DownloadUrl is not null && !IsAllowedGitHubReleaseDownloadUrl(artifact.DownloadUrl, version, artifact.ZipFileName))
-            {
-                return new InvalidValueError("The artifact download URL must be a clean HTTPS GitHub release download URL matching the version and zip file name.");
-            }
+            return new BundleManifest(document, version, oldest);
         }
 
-        return new ReleaseManifest(document, version, oldest);
+        return metadataError;
+    }
+
+    // SECURITY INVARIANT: INV-SIGNED-RELEASES. Prevent downgrade to an older manifest sequence.
+    public UnitResult ValidateSequence(long? lastObservedSequence)
+    {
+        if (lastObservedSequence is { } previousSequence &&
+            (ManifestSequence is null || ManifestSequence.Value < previousSequence))
+        {
+            return new SecurityViolationError("The release manifest sequence moved backwards.");
+        }
+
+        return UnitResult.Success();
     }
 
     // SECURITY INVARIANT: INV-SIGNED-RELEASES. Only named, bounded static files may enter a dashboard bundle.
@@ -269,7 +251,7 @@ public sealed class ReleaseManifest
             return false;
         }
 
-        var paths = new HashSet<string>(StringComparer.Ordinal);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var asset in assets)
         {
             if (asset is null || asset.SizeBytes is < 1 or > MaxAssetBytes || !ReleaseFields.IsSha256(asset.Sha256Hex) ||
@@ -287,23 +269,171 @@ public sealed class ReleaseManifest
         return paths.Contains("dashboard/index.html");
     }
 
+    internal static UnitResult ValidateCommonReleaseMetadata(
+        string versionText,
+        ReleaseChannel channel,
+        string oldestText,
+        out ReleaseVersion version,
+        out ReleaseVersion oldest)
+    {
+        oldest = default!;
+        if (!ReleaseVersion.Parse(versionText).TryGetValue(out version!) || !version.IsPublishable ||
+            channel != version.NaturalChannel)
+        {
+            return new InvalidValueError("The release version must be publishable and match its channel.");
+        }
+
+        if (!ReleaseVersion.Parse(oldestText).TryGetValue(out oldest!) || !oldest.IsPublishable || oldest > version)
+        {
+            return new InvalidValueError("The oldest upgradable release must be a published version no later than the target.");
+        }
+
+        return UnitResult.Success();
+    }
+
+    internal static UnitResult ValidateBundleArtifact(BundleArtifactRecord? artifact)
+    {
+        if (artifact is null || artifact.RuntimeIdentifier is not ("osx-arm64" or "osx-x64"))
+        {
+            return new InvalidValueError("Each artifact must name a supported runtime.");
+        }
+
+        if (artifact.EngineBinarySizeBytes <= 0 || !ReleaseFields.IsVersionLabel(artifact.EngineVersion))
+        {
+            return new InvalidValueError("The artifact engine size or version is invalid.");
+        }
+
+        // SECURITY INVARIANT: INV-ENGINE-PINNED. The archive and extracted binary have independent pins.
+        if (!ReleaseFields.IsSha256(artifact.InstallerBinarySha256Hex) ||
+            !ReleaseFields.IsSha256(artifact.RootBinarySha256Hex) ||
+            !ReleaseFields.IsSha256(artifact.DaemonBinarySha256Hex) ||
+            !ReleaseFields.IsSha256(artifact.CliBinarySha256Hex) ||
+            !ReleaseFields.IsSha256(artifact.EngineArchiveSha256Hex) ||
+            !ReleaseFields.IsSha256(artifact.EngineBinarySha256Hex))
+        {
+            return new InvalidValueError("Every artifact digest must contain 64 lowercase hexadecimal digits.");
+        }
+
+        if (artifact.DashboardAssets is { } assets && !IsValidDashboardBundle(assets))
+        {
+            return new InvalidValueError("Expected 1 to 256 distinct, bounded dashboard assets with SHA-256 digests, including dashboard/index.html.");
+        }
+
+        return UnitResult.Success();
+    }
+}
+
+/// <summary>
+/// Structural validation for the signed external channel manifest served over HTTPS.
+/// Carries mandatory sequence, expiration, and outer archive download pins for each runtime.
+/// Use ReleaseSignatureVerifier.VerifyChannelManifest to authenticate exact bytes.
+/// </summary>
+public sealed class ChannelManifest
+{
+    public const int CurrentSchemaVersion = 2;
+
+    private ChannelManifest(ChannelManifestDocument document, ReleaseVersion version, ReleaseVersion oldestUpgradable)
+    {
+        Document = document with { Artifacts = Array.AsReadOnly(document.Artifacts.ToArray()) };
+        Version = version;
+        OldestUpgradable = oldestUpgradable;
+    }
+
+    public ChannelManifestDocument Document { get; }
+    public int SchemaVersion => Document.SchemaVersion;
+    public ReleaseVersion Version { get; }
+    public ReleaseChannel Channel => Document.Channel;
+    public ReleaseVersion OldestUpgradable { get; }
+    public DateTimeOffset PublishedAtUtc => Document.PublishedAtUtc;
+    public long ManifestSequence => Document.ManifestSequence;
+    public DateTimeOffset ExpiresAtUtc => Document.ExpiresAtUtc;
+    public IReadOnlyList<ChannelArtifactRecord> Artifacts => Document.Artifacts;
+    public string? ReleaseNotesSummary => Document.ReleaseNotesSummary;
+
+    public static Result<ChannelManifest> Create(ReadOnlySpan<byte> manifestUtf8Bytes) => ParseAndValidate(manifestUtf8Bytes);
+
+    public static Result<ChannelManifest> ParseAndValidate(ReadOnlySpan<byte> manifestUtf8Bytes)
+    {
+        if (manifestUtf8Bytes.Length is 0 or > BundleManifest.MaxBytes)
+        {
+            return new InvalidValueError("The channel manifest must contain 1 to 262144 bytes.");
+        }
+
+        if (!ReleaseJson.TryRead(manifestUtf8Bytes, ReleaseJsonContext.Default.ChannelManifestDocument, out var document) ||
+            document.SchemaVersion != CurrentSchemaVersion)
+        {
+            return new InvalidValueError("Expected a valid schema version 2 channel manifest.");
+        }
+
+        if (BundleManifest.ValidateCommonReleaseMetadata(document.Version, document.Channel, document.OldestUpgradable,
+                out var version, out var oldest).TryGetError(out var metadataError))
+        {
+            return metadataError;
+        }
+
+        if (document.ManifestSequence <= 0)
+        {
+            return new InvalidValueError("The channel manifest sequence must be positive.");
+        }
+
+        if (document.ExpiresAtUtc <= document.PublishedAtUtc)
+        {
+            return new InvalidValueError("The channel manifest expiration must be later than its publication timestamp.");
+        }
+
+        if (document.Artifacts is not { Count: 1 or 2 })
+        {
+            return new InvalidValueError("The channel manifest must list one or two release artifacts.");
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var artifact in document.Artifacts)
+        {
+            if (artifact is null)
+            {
+                return new InvalidValueError("Each channel artifact must be non-null.");
+            }
+
+            if (BundleManifest.ValidateBundleArtifact(artifact.Bundle).TryGetError(out var bundleError))
+            {
+                return bundleError;
+            }
+
+            if (!seen.Add(artifact.Bundle.RuntimeIdentifier))
+            {
+                return new InvalidValueError("Each artifact must name a distinct supported runtime.");
+            }
+
+            if (artifact.ZipFileName != $"switchboard-{version}-{artifact.Bundle.RuntimeIdentifier}.zip" ||
+                artifact.ZipSizeBytes is <= 0 or > BundleManifest.MaxArchiveDownloadBytes ||
+                !ReleaseFields.IsSha256(artifact.ZipSha256Hex))
+            {
+                return new InvalidValueError("The channel artifact zip file name, size, or SHA-256 digest is invalid.");
+            }
+
+            if (!IsAllowedGitHubReleaseDownloadUrl(artifact.DownloadUrl, version, artifact.ZipFileName))
+            {
+                return new InvalidValueError("The artifact download URL must be a clean HTTPS GitHub release download URL matching the version and zip file name.");
+            }
+        }
+
+        return new ChannelManifest(document, version, oldest);
+    }
+
     // SECURITY INVARIANT: INV-SIGNED-RELEASES. Reject expired channel manifests, sequence rollbacks, and unapproved download origins.
-    public UnitResult ValidateChannelFreshness(
+    public UnitResult ValidateFreshness(
         DateTimeOffset nowUtc,
         long? lastObservedSequence = null,
         string? requiredDownloadUrlPrefix = null)
     {
-        if (ExpiresAtUtc is { } expiresAtUtc && nowUtc >= expiresAtUtc)
+        if (nowUtc >= ExpiresAtUtc)
         {
             return new SecurityViolationError("The signed channel manifest has expired.");
         }
 
-        if (lastObservedSequence is { } previousSequence)
+        if (lastObservedSequence is { } previousSequence && ManifestSequence < previousSequence)
         {
-            if (ManifestSequence is null || ManifestSequence.Value < previousSequence)
-            {
-                return new SecurityViolationError("The channel manifest sequence moved backwards.");
-            }
+            return new SecurityViolationError("The channel manifest sequence moved backwards.");
         }
 
         if (requiredDownloadUrlPrefix is not null)
@@ -316,8 +446,7 @@ public sealed class ReleaseManifest
             foreach (var artifact in Artifacts)
             {
                 var expectedUrl = $"{requiredDownloadUrlPrefix}v{Version}/{artifact.ZipFileName}";
-                if (artifact.DownloadUrl is null ||
-                    !string.Equals(artifact.DownloadUrl, expectedUrl, StringComparison.Ordinal))
+                if (!string.Equals(artifact.DownloadUrl, expectedUrl, StringComparison.Ordinal))
                 {
                     return new SecurityViolationError("The manifest artifact download URL does not match the pinned release origin.");
                 }
@@ -330,7 +459,8 @@ public sealed class ReleaseManifest
     private static bool IsAllowedGitHubReleaseDownloadUrl(string rawUrl, ReleaseVersion version, string expectedZipFileName)
     {
         // Reject unnormalized segments, percent-encoding, backslashes, or control chars before Uri normalization.
-        if (rawUrl.Contains("..", StringComparison.Ordinal) ||
+        if (string.IsNullOrEmpty(rawUrl) ||
+            rawUrl.Contains("..", StringComparison.Ordinal) ||
             rawUrl.Contains('%') ||
             rawUrl.Contains('\\') ||
             rawUrl.Any(char.IsControl))
@@ -369,9 +499,9 @@ public sealed class ReleaseManifest
         segment is not ("." or "..") &&
         segment.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
-    public bool TryGetArtifact(string rid, [NotNullWhen(true)] out ReleaseArtifactRecord? artifact)
+    public bool TryGetArtifact(string rid, [NotNullWhen(true)] out ChannelArtifactRecord? artifact)
     {
-        artifact = Artifacts.FirstOrDefault(item => item.RuntimeIdentifier == rid);
+        artifact = Artifacts.FirstOrDefault(item => item.Bundle.RuntimeIdentifier == rid);
         return artifact is not null;
     }
 }

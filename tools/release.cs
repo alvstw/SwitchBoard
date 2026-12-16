@@ -2,7 +2,7 @@
 #:project ../src/foundation/SwitchBoard.Release/SwitchBoard.Release.csproj
 #:project ../src/modules/Network/SwitchBoard.Network.Mihomo/SwitchBoard.Network.Mihomo.csproj
 
-// Offline release preparation. Use the installer's v1 parser, signing primitives and trust checks.
+// Offline release preparation. Uses SwitchBoard.Release schema v2 (inner BundleManifest + outer ChannelManifest).
 using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -21,26 +21,23 @@ const int SignatureLimit = 4096;
 const string Usage = """
     Usage: dotnet run --file tools/release.cs -- COMMAND [OPTIONS]
 
-      merge-manifests --arm64-manifest FILE --x64-manifest FILE --out-manifest FILE
-      sign-manifest --manifest FILE --private-key-pem FILE --key-id ID --out-sig FILE
-      verify-manifest --manifest FILE --signature FILE (--compiled-trust | --public-key-pem FILE)
-                      [--required-download-prefix URL]
-      generate-channel --manifest FILE --download-url-base URL --sequence N --ttl-hours H
-                       --private-key-pem FILE --key-id ID --out-dir DIR
-      package-bundle --version VERSION --channel Stable|Beta|Alpha --oldest-upgradable VERSION
-                     --rid osx-arm64|osx-x64 --engine-binary PATH --engine-archive-sha256 HEX
-                     --out-dir DIR [--notes TEXT] [--private-key-pem FILE --key-id ID]
+      stage-bundle --version VERSION --channel Stable|Beta|Alpha --oldest-upgradable VERSION
+                   --rid osx-arm64|osx-x64 --engine-binary PATH --engine-archive-sha256 HEX
+                   --out-dir DIR [--notes TEXT]
+      seal-release --arm64-dir DIR --x64-dir DIR --download-url-base URL --sequence N
+                   --ttl-hours H --private-key-pem FILE --key-id ID --out-dir DIR
+      sign-bundle  --bundle-dir DIR --private-key-pem FILE --key-id ID --out-zip FILE [--sequence N]
+      verify-bundle --path ZIP_OR_DIR (--compiled-trust | --public-key-pem FILE)
+      verify-channel --manifest FILE --signature FILE (--compiled-trust | --public-key-pem FILE)
+                     [--required-download-prefix URL]
       generate-dev-keypair --out-dir DIR
 
     Local files only. Use fresh output paths. No uploads, tags or version file changes.
-    generate-channel verifies the adjacent .sig with the supplied signing key and ID.
-    Use https://github.com/alvstw/SwitchBoard-releases/releases/download as the base.
-    TTL starts at publication. Use --compiled-trust to check the installer’s signing pins.
-    package-bundle publishes one RID per directory, offline. Restore for that RID first.
-    Supply the SHA-256 of the original .gz and its extracted executable. If the named
-    upstream archive is beside the executable its bytes are checked as well.
-    generate-dev-keypair creates private.pem (0600) and public.pem (SPKI) for disposable
-    rehearsals and tests only. Never use these keys for a release.
+    stage-bundle builds Native AOT binaries, dashboard, docs, and unsigned manifest.json for one RID.
+    seal-release verifies both staged RIDs, signs in-bundle manifest.json/manifest.sig, packs both
+    self-contained release .zip archives, signs channels/<channel>.{json,sig}, and writes SHA256SUMS.txt.
+    Use https://github.com/alvstw/SwitchBoard-releases/releases/download as the download URL base.
+    generate-dev-keypair creates private.pem (0600) and public.pem (SPKI) for disposable rehearsals only.
     """;
 
 if (args is ["--help"] or ["-h"])
@@ -84,47 +81,26 @@ try
             Check(["out-dir"]);
             GenerateKeys(options["out-dir"]);
             break;
-        case "merge-manifests":
-            Check(["arm64-manifest", "x64-manifest", "out-manifest"]);
-            MergeManifests(options["arm64-manifest"], options["x64-manifest"], options["out-manifest"]);
-            break;
-        case "sign-manifest":
-            Check(["manifest", "private-key-pem", "key-id", "out-sig"]);
-            using (var key = OpenPrivateKey(options["private-key-pem"]))
-            {
-                var bytes = Read(options["manifest"], ManifestLimit);
-                var signature = Sign(bytes, options["key-id"], key);
-                WriteNew(options["out-sig"], signature);
-            }
-            break;
-        case "verify-manifest":
-            Check(["manifest", "signature"], ["compiled-trust", "public-key-pem", "required-download-prefix"]);
-            if (options.ContainsKey("compiled-trust") == options.ContainsKey("public-key-pem"))
-            {
-                throw new ArgumentException("Specify exactly one of --compiled-trust or --public-key-pem.");
-            }
-
-            var sidecar = Read(options["signature"], SignatureLimit);
-            var ring = options.TryGetValue("public-key-pem", out var pem)
-                ? ReadPublicKeyRing(sidecar, pem)
-                : Require(PinnedReleaseTrust.CreateCompiledTrustRing());
-            var verified = Verify(Read(options["manifest"], ManifestLimit), sidecar, ring,
-                options.GetValueOrDefault("required-download-prefix"));
-            Console.WriteLine($"Verified {verified.Version} ({verified.Channel}), {verified.Artifacts.Count} artifact(s).");
-            break;
-        case "generate-channel":
-            Check(["manifest", "download-url-base", "sequence", "ttl-hours", "private-key-pem", "key-id", "out-dir"]);
-            GenerateChannel(options);
-            break;
-        case "package-bundle":
+        case "stage-bundle":
             Check(["version", "channel", "oldest-upgradable", "rid", "engine-binary", "engine-archive-sha256", "out-dir"],
-                ["notes", "private-key-pem", "key-id"]);
-            if (options.ContainsKey("private-key-pem") != options.ContainsKey("key-id"))
-            {
-                throw new ArgumentException("Supply --private-key-pem and --key-id together.");
-            }
-
-            Package(options);
+                ["notes"]);
+            StageBundle(options);
+            break;
+        case "seal-release":
+            Check(["arm64-dir", "x64-dir", "download-url-base", "sequence", "ttl-hours", "private-key-pem", "key-id", "out-dir"]);
+            SealRelease(options);
+            break;
+        case "sign-bundle":
+            Check(["bundle-dir", "private-key-pem", "key-id", "out-zip"], ["sequence"]);
+            SignSingleBundle(options);
+            break;
+        case "verify-bundle":
+            Check(["path"], ["compiled-trust", "public-key-pem"]);
+            VerifyBundleCommand(options);
+            break;
+        case "verify-channel":
+            Check(["manifest", "signature"], ["compiled-trust", "public-key-pem", "required-download-prefix"]);
+            VerifyChannelCommand(options);
             break;
         default:
             throw new ArgumentException("Unknown command. Run with --help.");
@@ -163,6 +139,14 @@ catch (Exception error) when (error is IOException or InvalidDataException or Un
 static T Require<T>(Result<T> result) =>
     result.IsSuccess ? result.Value : throw new InvalidDataException(result.Error.Message);
 
+static void RequireUnit(UnitResult result)
+{
+    if (result.IsFailure)
+    {
+        throw new InvalidDataException(result.Error.Message);
+    }
+}
+
 static byte[] Read(string path, int limit)
 {
     using var stream = File.OpenRead(path);
@@ -183,7 +167,6 @@ static byte[] Read(string path, int limit)
 
 static void WriteNew(string path, ReadOnlySpan<byte> bytes, bool secret = false)
 {
-    // Create the private key with owner-only access from its very first byte. Never follow an existing link.
     var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
     const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     if (secret)
@@ -265,129 +248,114 @@ static ECDsa OpenPrivateKey(string path)
     }
 }
 
-static ReleaseTrustRing ReadPublicKeyRing(byte[] signature, string path)
+static ReleaseTrustRing ResolveTrustRing(Dictionary<string, string> options, byte[] signature)
 {
-    // Only an explicit rehearsal key can take its identifier from the sidecar.
-    var document = JsonSerializer.Deserialize(signature, ReleaseJsonContext.Default.ReleaseSignatureDocument)
-        ?? throw new InvalidDataException("Missing signature document.");
-    return Require(PinnedReleaseTrust.CreatePinnedTrustRing(document.KeyId, Encoding.UTF8.GetString(Read(path, PemLimit))));
+    if (options.ContainsKey("compiled-trust") == options.ContainsKey("public-key-pem"))
+    {
+        throw new ArgumentException("Specify exactly one of --compiled-trust or --public-key-pem.");
+    }
+
+    if (options.TryGetValue("public-key-pem", out var pem))
+    {
+        var document = JsonSerializer.Deserialize(signature, ReleaseJsonContext.Default.ReleaseSignatureDocument)
+            ?? throw new InvalidDataException("Missing signature document.");
+        return Require(PinnedReleaseTrust.CreatePinnedTrustRing(document.KeyId, Encoding.UTF8.GetString(Read(pem, PemLimit))));
+    }
+
+    return Require(PinnedReleaseTrust.CreateCompiledTrustRing());
 }
 
 static ReleaseTrustRing SigningRing(string id, ECDsa key) =>
     Require(ReleaseSigningPublicKey.CreateFromSpkiDer(id, key.ExportSubjectPublicKeyInfo())
         .Bind(publicKey => ReleaseTrustRing.Create(publicKey)));
 
-// SECURITY INVARIANT: INV-SIGNED-RELEASES. Verify the same bounded snapshot that supplies the parsed fields.
-static ReleaseManifest Verify(byte[] bytes, byte[] signature, ReleaseTrustRing ring, string? prefix = null)
-{
-    var manifest = Require(ReleaseSignatureVerifier.VerifyManifest(bytes, signature, ring));
-    var freshness = manifest.ValidateChannelFreshness(TimeProvider.System.GetUtcNow(), requiredDownloadUrlPrefix: prefix);
-    if (freshness.IsFailure)
-    {
-        throw new InvalidDataException(freshness.Error.Message);
-    }
+static byte[] SignBytes(byte[] bytes, string id, ECDsa key) =>
+    Require(ReleaseSignatureVerifier.SignManifestForTooling(bytes, id, key));
 
-    return manifest;
+static byte[] SerializeBundle(BundleManifestDocument manifest) =>
+    JsonSerializer.SerializeToUtf8Bytes(manifest, ReleaseJsonContext.Default.BundleManifestDocument);
+
+static byte[] SerializeChannel(ChannelManifestDocument manifest) =>
+    JsonSerializer.SerializeToUtf8Bytes(manifest, ReleaseJsonContext.Default.ChannelManifestDocument);
+
+static void VerifyChannelCommand(Dictionary<string, string> options)
+{
+    var manifestBytes = Read(options["manifest"], ManifestLimit);
+    var sigBytes = Read(options["signature"], SignatureLimit);
+    var ring = ResolveTrustRing(options, sigBytes);
+    var verified = Require(ReleaseSignatureVerifier.VerifyChannelManifest(manifestBytes, sigBytes, ring));
+    RequireUnit(verified.ValidateFreshness(TimeProvider.System.GetUtcNow(),
+        requiredDownloadUrlPrefix: options.GetValueOrDefault("required-download-prefix")));
+    Console.WriteLine($"Verified channel {verified.Version} ({verified.Channel}, seq {verified.ManifestSequence}), {verified.Artifacts.Count} artifact(s).");
 }
 
-static byte[] Sign(byte[] bytes, string id, ECDsa key)
+static void VerifyBundleCommand(Dictionary<string, string> options)
 {
-    // ECDSA-P384-SHA384, 96-byte IEEE P1363. Never reserialize caller-supplied bytes.
-    var signature = Require(ReleaseSignatureVerifier.SignManifestForTooling(bytes, id, key));
-    Verify(bytes, signature, SigningRing(id, key));
-    return signature;
-}
-
-static byte[] Serialize(ReleaseManifestDocument manifest) =>
-    JsonSerializer.SerializeToUtf8Bytes(manifest, ReleaseJsonContext.Default.ReleaseManifestDocument);
-
-static void MergeManifests(string arm64Path, string x64Path, string output)
-{
-    var arm = ReadBundle(arm64Path, "osx-arm64");
-    var intel = ReadBundle(x64Path, "osx-x64");
-    if (arm.Version != intel.Version || arm.Channel != intel.Channel ||
-        arm.OldestUpgradable != intel.OldestUpgradable || arm.ReleaseNotesSummary != intel.ReleaseNotesSummary)
+    var path = Path.GetFullPath(options["path"]);
+    if (File.Exists(path))
     {
-        throw new InvalidDataException("Release versions, channels, oldest upgradable versions and notes must match.");
-    }
-
-    // SECURITY INVARIANT: INV-SIGNED-RELEASES. Both bundles must carry the same validated dashboard.
-    if (arm.Artifacts[0].DashboardAssets is not { } assets ||
-        intel.Artifacts[0].DashboardAssets is not { } other || !assets.SequenceEqual(other))
-    {
-        throw new InvalidDataException("Both bundles must include identical dashboard asset manifests.");
-    }
-
-    var bytes = Serialize(new ReleaseManifestDocument(1, arm.Version, arm.Channel, arm.OldestUpgradable,
-        TimeProvider.System.GetUtcNow(), [arm.Artifacts[0], intel.Artifacts[0]], arm.ReleaseNotesSummary));
-    Require(ReleaseManifest.ParseAndValidate(bytes));
-    var temporary = $"{output}.{Guid.NewGuid():N}.tmp";
-    try
-    {
-        WriteNew(temporary, bytes);
-        File.Move(temporary, output);
-    }
-    finally
-    {
-        File.Delete(temporary);
-    }
-
-    Console.WriteLine($"Merged {arm.Version} ({arm.Channel}) for osx-arm64 and osx-x64.");
-
-    static ReleaseManifestDocument ReadBundle(string path, string rid)
-    {
-        // ParseAndValidate requires schema 1 and validates each supplied dashboard entry.
-        var document = Require(ReleaseManifest.ParseAndValidate(Read(path, ManifestLimit))).Document;
-        if (document.Artifacts is not [var artifact] || artifact.RuntimeIdentifier != rid ||
-            document.ManifestSequence is not null || document.ExpiresAtUtc is not null || artifact.DownloadUrl is not null)
+        using var zip = ZipFile.OpenRead(path);
+        var entries = NormalizeZipEntries(zip);
+        var manifestBytes = ReadZipEntry(entries, BundleManifest.FileName, ManifestLimit);
+        var sigBytes = ReadZipEntry(entries, BundleManifest.SignatureFileName, SignatureLimit);
+        var ring = ResolveTrustRing(options, sigBytes);
+        var verified = Require(ReleaseSignatureVerifier.VerifyBundleManifest(manifestBytes, sigBytes, ring));
+        foreach (var (rel, expectedHash, expectedSize) in ExpectedPayloadFiles(verified.Artifact))
         {
-            throw new InvalidDataException($"Expected a single {rid} bundle manifest without channel metadata.");
+            var data = ReadZipEntry(entries, rel, 256 * 1024 * 1024);
+            if (expectedSize.HasValue && data.Length != expectedSize.Value)
+            {
+                throw new InvalidDataException($"Size mismatch for {rel}.");
+            }
+
+            if (Convert.ToHexStringLower(SHA256.HashData(data)) != expectedHash)
+            {
+                throw new InvalidDataException($"Digest mismatch for {rel}.");
+            }
         }
 
-        return document;
-    }
-}
-
-static void GenerateChannel(Dictionary<string, string> options)
-{
-    var path = options["manifest"];
-    var id = options["key-id"];
-    using var key = OpenPrivateKey(options["private-key-pem"]);
-    var source = Verify(Read(path, ManifestLimit), Read(Path.ChangeExtension(path, ".sig"), SignatureLimit), SigningRing(id, key));
-    if (!long.TryParse(options["sequence"], NumberStyles.None, CultureInfo.InvariantCulture, out var sequence) ||
-        sequence <= 0 || !int.TryParse(options["ttl-hours"], NumberStyles.None, CultureInfo.InvariantCulture, out var hours) ||
-        hours <= 0)
-    {
-        throw new ArgumentException("Sequence and TTL hours must be positive integers.");
+        Console.WriteLine($"Verified bundle archive {verified.Version} ({verified.Channel}, {verified.Artifact.RuntimeIdentifier}).");
+        return;
     }
 
-    var prefix = options["download-url-base"].TrimEnd('/') + "/";
-    if (!Uri.TryCreate(prefix, UriKind.Absolute, out var origin) || origin.AbsoluteUri != prefix ||
-        origin.Segments is not ["/", var owner, var repository, "releases/", "download/"] ||
-        owner.Length <= 1 || repository.Length <= 1 || prefix.Contains('%'))
+    if (!Directory.Exists(path))
     {
-        throw new ArgumentException("Expected https://github.com/OWNER/REPO/releases/download.");
+        throw new IOException($"Bundle path not found: {path}");
     }
 
-    var channel = source.Document with
+    var dirManifest = Read(Path.Combine(path, BundleManifest.FileName), ManifestLimit);
+    var dirSig = Read(Path.Combine(path, BundleManifest.SignatureFileName), SignatureLimit);
+    var dirRing = ResolveTrustRing(options, dirSig);
+    var bundle = Require(ReleaseSignatureVerifier.VerifyBundleManifest(dirManifest, dirSig, dirRing));
+    foreach (var (rel, expectedHash, expectedSize) in ExpectedPayloadFiles(bundle.Artifact))
     {
-        ManifestSequence = sequence,
-        ExpiresAtUtc = source.PublishedAtUtc.AddHours(hours),
-        Artifacts = source.Artifacts.Select(item => item with
+        var digest = Digest(Path.Combine(path, rel));
+        if ((expectedSize.HasValue && digest.Size != expectedSize.Value) || digest.Hash != expectedHash)
         {
-            DownloadUrl = $"{prefix}v{source.Version}/{item.ZipFileName}",
-        }).ToArray(),
-    };
-    var bytes = Serialize(channel);
-    var signature = Sign(bytes, id, key);
-    var directory = Directory.CreateDirectory(Path.Combine(options["out-dir"], "channels"));
-    var name = Path.Combine(directory.FullName, source.Channel.ToString().ToLowerInvariant());
-    WriteNew(name + ".json", bytes);
-    WriteNew(name + ".sig", signature);
-    Console.WriteLine($"Signed {name}.json, sequence {sequence}.");
+            throw new InvalidDataException($"Digest or size mismatch for {rel}.");
+        }
+    }
+
+    Console.WriteLine($"Verified bundle directory {bundle.Version} ({bundle.Channel}, {bundle.Artifact.RuntimeIdentifier}).");
 }
 
-static void Package(Dictionary<string, string> options)
+static IEnumerable<(string RelativePath, string Sha256Hex, long? SizeBytes)> ExpectedPayloadFiles(BundleArtifactRecord artifact)
+{
+    yield return ("bin/switchboard-installer", artifact.InstallerBinarySha256Hex, null);
+    yield return ("bin/switchboard-root", artifact.RootBinarySha256Hex, null);
+    yield return ("bin/switchboard-daemon", artifact.DaemonBinarySha256Hex, null);
+    yield return ("bin/switchboard", artifact.CliBinarySha256Hex, null);
+    yield return ("engine/mihomo", artifact.EngineBinarySha256Hex, artifact.EngineBinarySizeBytes);
+    if (artifact.DashboardAssets is { } assets)
+    {
+        foreach (var asset in assets)
+        {
+            yield return (asset.RelativePath, asset.Sha256Hex, asset.SizeBytes);
+        }
+    }
+}
+
+static void StageBundle(Dictionary<string, string> options)
 {
     var version = Require(ReleaseVersion.Parse(options["version"]));
     var oldest = Require(ReleaseVersion.Parse(options["oldest-upgradable"]));
@@ -411,24 +379,21 @@ static void Package(Dictionary<string, string> options)
         throw new IOException("Cannot locate SwitchBoard.slnx above the tools directory.");
     }
 
-    var output = Directory.CreateDirectory(options["out-dir"]);
-    var zipName = $"switchboard-{version}-{rid}.zip";
-    var manifestPath = Path.Combine(output.FullName, "release-manifest.json");
-    var signaturePath = Path.ChangeExtension(manifestPath, ".sig");
-    var zipPath = Path.Combine(output.FullName, zipName);
-    if (File.Exists(manifestPath) || File.Exists(signaturePath) || File.Exists(zipPath))
+    var output = Path.GetFullPath(options["out-dir"]);
+    if (Directory.Exists(output) && Directory.EnumerateFileSystemEntries(output).Any())
     {
-        throw new IOException("Release output already exists. Use a fresh directory for each RID.");
+        throw new IOException("Stage output directory already exists and is non-empty.");
     }
 
-    var scratch = output.CreateSubdirectory($".package-{Guid.NewGuid():N}");
+    Directory.CreateDirectory(output);
+    var scratch = Directory.CreateTempSubdirectory("sb-stage-");
     try
     {
-        var stage = scratch.CreateSubdirectory("stage").FullName;
-        Directory.CreateDirectory(Path.Combine(stage, "bin"));
-        Directory.CreateDirectory(Path.Combine(stage, "engine"));
-        Directory.CreateDirectory(Path.Combine(stage, "documents"));
-        Directory.CreateDirectory(Path.Combine(stage, "dashboard"));
+        Directory.CreateDirectory(Path.Combine(output, "bin"));
+        Directory.CreateDirectory(Path.Combine(output, "engine"));
+        Directory.CreateDirectory(Path.Combine(output, "documents"));
+        Directory.CreateDirectory(Path.Combine(output, "dashboard"));
+
         const string engineName = "engine/mihomo";
         var binary = Path.GetFullPath(options["engine-binary"]);
         var archive = Path.Combine(Path.GetDirectoryName(binary)!, engine.ArchiveFileName);
@@ -437,8 +402,7 @@ static void Package(Dictionary<string, string> options)
             throw new InvalidDataException("Upstream engine archive bytes do not match the catalogue.");
         }
 
-        // SECURITY INVARIANT: INV-ENGINE-PINNED. These independent executable pins were measured after
-        // authenticating and decompressing the two catalogue archives for mihomo v1.19.35.
+        // SECURITY INVARIANT: INV-ENGINE-PINNED. Independent executable pins for mihomo v1.19.35.
         var expected = rid == "osx-arm64"
             ? (56_733_090L, "059cdc6ea7b10b4fdbf61be6541160a833a095f53ba1618aec3363a8c37c0f05")
             : (60_832_800L, "83649fde02efe951e6256e67b657ee69784984480fe9c98710fc599a2ece1c7d");
@@ -447,7 +411,7 @@ static void Package(Dictionary<string, string> options)
             throw new InvalidDataException("Unexpected engine version or executable size.");
         }
 
-        var stagedEngine = Path.Combine(stage, engineName);
+        var stagedEngine = Path.Combine(output, engineName);
         File.Copy(binary, stagedEngine);
         var engineDigest = Digest(stagedEngine);
         if (engineDigest != expected)
@@ -455,6 +419,14 @@ static void Package(Dictionary<string, string> options)
             throw new InvalidDataException("Engine executable SHA-256 does not match the pinned release.");
         }
 
+        var summary = options.GetValueOrDefault("notes") ?? $"SwitchBoard {version}";
+        if (summary.Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("Release notes must not refer to repository instructions.");
+        }
+
+        // Bundle top-level README.md plus user guides inside documents/.
+        CopyCheckedDoc(Path.Combine(repository, "release", "documents", "README.md"), Path.Combine(output, "README.md"));
         string[] shippedDocs =
         [
             "documents/THIRD-PARTY-LICENSES.md",
@@ -463,26 +435,12 @@ static void Package(Dictionary<string, string> options)
             "documents/LEGACY-UNINSTALL.md",
             "documents/ENGINE-POLICY.md",
         ];
-        var summary = options.GetValueOrDefault("notes");
-        if (summary?.Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase) == true)
-        {
-            throw new InvalidDataException("Release documents must not refer to repository instructions.");
-        }
-
         foreach (var doc in shippedDocs)
         {
-            var docPath = Path.Combine(repository, "release", doc);
-            var text = File.ReadAllText(docPath);
-            if (text.Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException("Release documents must not refer to repository instructions.");
-            }
-
-            File.Copy(docPath, Path.Combine(stage, doc));
+            CopyCheckedDoc(Path.Combine(repository, "release", doc), Path.Combine(output, doc));
         }
 
-        const string notes = "documents/RELEASE-NOTES.md";
-        File.WriteAllText(Path.Combine(stage, notes), $"# SwitchBoard {version}\n\n{summary}\n");
+        File.WriteAllText(Path.Combine(output, "documents/RELEASE-NOTES.md"), $"# SwitchBoard {version}\n\n{summary}\n");
 
         const string installer = "bin/switchboard-installer";
         const string root = "bin/switchboard-root";
@@ -492,49 +450,38 @@ static void Package(Dictionary<string, string> options)
         Publish("executables-rootful", "Root", root);
         Publish("executables", "Cli", cli);
         Publish("executables", "Daemon", daemon);
-        var dashboardNames = BuildAndStageDashboard(repository, stage);
+        var dashboardNames = BuildAndStageDashboard(repository, output);
 
-        string[] names = [cli, daemon, installer, root, notes, .. shippedDocs, engineName, .. dashboardNames];
-        var files = names.ToDictionary(name => name, name => Digest(Path.Combine(stage, name)));
-        if (files[engineName] != engineDigest)
-        {
-            throw new InvalidDataException("The staged engine changed during publication.");
-        }
-
-        var temporaryZip = Path.Combine(scratch.FullName, zipName);
-        CreateZip(temporaryZip, stage, names);
-        var zip = Digest(temporaryZip);
-        VerifyZip(temporaryZip, files);
         var dashboardAssets = dashboardNames
-            .Select(name => new ReleaseAssetRecord(name, files[name].Size, files[name].Hash))
+            .Select(name =>
+            {
+                var d = Digest(Path.Combine(output, name));
+                return new ReleaseAssetRecord(name, d.Size, d.Hash);
+            })
             .ToArray();
-        var artifact = new ReleaseArtifactRecord(rid, zipName, zip.Size, zip.Hash,
-            files[installer].Hash, files[root].Hash, files[daemon].Hash, files[cli].Hash,
-            engine.Version, engine.ArchiveSha256Hex, engineDigest.Hash, engineDigest.Size,
+
+        var artifact = new BundleArtifactRecord(
+            rid,
+            Digest(Path.Combine(output, installer)).Hash,
+            Digest(Path.Combine(output, root)).Hash,
+            Digest(Path.Combine(output, daemon)).Hash,
+            Digest(Path.Combine(output, cli)).Hash,
+            engine.Version,
+            engine.ArchiveSha256Hex,
+            engineDigest.Hash,
+            engineDigest.Size,
             DashboardAssets: dashboardAssets);
-        var bytes = Serialize(new ReleaseManifestDocument(1, version.ToString(), version.NaturalChannel,
-            oldest.ToString(), TimeProvider.System.GetUtcNow(), [artifact], summary));
-        Require(ReleaseManifest.ParseAndValidate(bytes));
-        byte[]? signature = null;
-        if (options.TryGetValue("private-key-pem", out var pem))
-        {
-            using var key = OpenPrivateKey(pem);
-            signature = Sign(bytes, options["key-id"], key);
-        }
-
-        File.Move(temporaryZip, zipPath);
-        if (Digest(zipPath) != zip)
-        {
-            throw new IOException("The output zip changed after verification.");
-        }
-
-        if (signature is not null)
-        {
-            WriteNew(signaturePath, signature);
-        }
-
-        WriteNew(manifestPath, bytes);
-        Console.WriteLine($"Verified {zipName} ({zip.Size} bytes), SHA-256 {zip.Hash}.");
+        var bytes = SerializeBundle(new BundleManifestDocument(
+            BundleManifest.CurrentSchemaVersion,
+            version.ToString(),
+            version.NaturalChannel,
+            oldest.ToString(),
+            TimeProvider.System.GetUtcNow(),
+            artifact,
+            summary));
+        Require(BundleManifest.ParseAndValidate(bytes));
+        WriteNew(Path.Combine(output, BundleManifest.FileName), bytes);
+        Console.WriteLine($"Staged {version} ({rid}) in {output}.");
 
         void Publish(string group, string program, string relativePath)
         {
@@ -542,10 +489,8 @@ static void Package(Dictionary<string, string> options)
             var destination = Path.Combine(scratch.FullName, program);
             var start = new ProcessStartInfo("dotnet") { WorkingDirectory = repository, UseShellExecute = false };
             string[] common = ["publish", $"src/{group}/{project}/{project}.csproj", "--no-restore",
-                "-c", "Release", "-r", rid, "--output", destination, $"-p:Version={version}"];
-            // All four SwitchBoard executables publish as standalone Native AOT Mach-O binaries.
-            string[] mode = ["-p:PublishAot=true"];
-            foreach (var argument in common.Concat(mode))
+                "-c", "Release", "-r", rid, "--output", destination, $"-p:Version={version}", "-p:PublishAot=true"];
+            foreach (var argument in common)
             {
                 start.ArgumentList.Add(argument);
             }
@@ -554,26 +499,422 @@ static void Package(Dictionary<string, string> options)
             process.WaitForExit();
             if (process.ExitCode != 0)
             {
-                throw new IOException($"Publishing {project} for {rid} failed with exit {process.ExitCode}. Check the offline RID restore.");
+                throw new IOException($"Publishing {project} for {rid} failed with exit {process.ExitCode}.");
             }
 
             var published = Path.Combine(destination, Path.GetFileName(relativePath));
-            using var stream = File.OpenRead(published);
-            Span<byte> header = stackalloc byte[32];
-            stream.ReadExactly(header);
-            if (stream.Length > 256 * 1024 * 1024 || BinaryPrimitives.ReadUInt32LittleEndian(header) != 0xFEEDFACF ||
-                BinaryPrimitives.ReadUInt32LittleEndian(header[4..]) != (rid == "osx-arm64" ? 0x0100000Cu : 0x01000007u) ||
-                BinaryPrimitives.ReadUInt32LittleEndian(header[12..]) != 2)
-            {
-                throw new InvalidDataException($"Expected a {rid} Mach-O executable up to 256 MiB for {project}.");
-            }
-
-            File.Copy(published, Path.Combine(stage, relativePath));
+            VerifyMachO(published, rid, project);
+            File.Copy(published, Path.Combine(output, relativePath));
         }
     }
     finally
     {
         scratch.Delete(recursive: true);
+    }
+}
+
+static void SignSingleBundle(Dictionary<string, string> options)
+{
+    var dir = Path.GetFullPath(options["bundle-dir"]);
+    var outZip = Path.GetFullPath(options["out-zip"]);
+    if (File.Exists(outZip))
+    {
+        throw new IOException($"Output archive already exists: {outZip}");
+    }
+
+    long? sequence = null;
+    if (options.TryGetValue("sequence", out var seqText))
+    {
+        if (!long.TryParse(seqText, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedSeq) || parsedSeq <= 0)
+        {
+            throw new ArgumentException("Sequence must be a positive integer.");
+        }
+
+        sequence = parsedSeq;
+    }
+
+    var id = options["key-id"];
+    using var key = OpenPrivateKey(options["private-key-pem"]);
+    var ring = SigningRing(id, key);
+    var staged = Require(BundleManifest.ParseAndValidate(Read(Path.Combine(dir, BundleManifest.FileName), ManifestLimit)));
+    var finalizedDoc = staged.Document with
+    {
+        PublishedAtUtc = TimeProvider.System.GetUtcNow(),
+        ManifestSequence = sequence ?? staged.ManifestSequence,
+    };
+    var (zipSize, zipHash) = SealAndPackBundle(dir, finalizedDoc, id, key, ring, outZip);
+    Console.WriteLine($"Signed and packed {Path.GetFileName(outZip)} ({zipSize} bytes), SHA-256 {zipHash}.");
+}
+
+static void SealRelease(Dictionary<string, string> options)
+{
+    var armDir = Path.GetFullPath(options["arm64-dir"]);
+    var x64Dir = Path.GetFullPath(options["x64-dir"]);
+    var outDir = Path.GetFullPath(options["out-dir"]);
+    if (!long.TryParse(options["sequence"], NumberStyles.None, CultureInfo.InvariantCulture, out var sequence) ||
+        sequence <= 0 || !int.TryParse(options["ttl-hours"], NumberStyles.None, CultureInfo.InvariantCulture, out var hours) ||
+        hours <= 0)
+    {
+        throw new ArgumentException("Sequence and TTL hours must be positive integers.");
+    }
+
+    var prefix = options["download-url-base"].TrimEnd('/') + "/";
+    if (!Uri.TryCreate(prefix, UriKind.Absolute, out var origin) || origin.AbsoluteUri != prefix ||
+        origin.Segments is not ["/", var owner, var repository, "releases/", "download/"] ||
+        owner.Length <= 1 || repository.Length <= 1 || prefix.Contains('%'))
+    {
+        throw new ArgumentException("Expected https://github.com/OWNER/REPO/releases/download.");
+    }
+
+    var arm = Require(BundleManifest.ParseAndValidate(Read(Path.Combine(armDir, BundleManifest.FileName), ManifestLimit)));
+    var x64 = Require(BundleManifest.ParseAndValidate(Read(Path.Combine(x64Dir, BundleManifest.FileName), ManifestLimit)));
+    if (arm.Artifact.RuntimeIdentifier != "osx-arm64" || x64.Artifact.RuntimeIdentifier != "osx-x64")
+    {
+        throw new InvalidDataException("Expected osx-arm64 and osx-x64 staged bundles.");
+    }
+
+    if (arm.Version != x64.Version || arm.Channel != x64.Channel ||
+        arm.OldestUpgradable != x64.OldestUpgradable || arm.ReleaseNotesSummary != x64.ReleaseNotesSummary)
+    {
+        throw new InvalidDataException("Release versions, channels, oldest upgradable versions, and notes must match across architectures.");
+    }
+
+    if (arm.Artifact.DashboardAssets is not { } armDash || x64.Artifact.DashboardAssets is not { } x64Dash ||
+        !armDash.SequenceEqual(x64Dash))
+    {
+        throw new InvalidDataException("Both bundles must carry identical dashboard asset manifests.");
+    }
+
+    var id = options["key-id"];
+    using var key = OpenPrivateKey(options["private-key-pem"]);
+    var ring = SigningRing(id, key);
+    var publishedAt = TimeProvider.System.GetUtcNow();
+    Directory.CreateDirectory(outDir);
+
+    var armZipName = $"switchboard-{arm.Version}-osx-arm64.zip";
+    var x64ZipName = $"switchboard-{x64.Version}-osx-x64.zip";
+    var armZipPath = Path.Combine(outDir, armZipName);
+    var x64ZipPath = Path.Combine(outDir, x64ZipName);
+    var armFinal = arm.Document with { PublishedAtUtc = publishedAt, ManifestSequence = sequence };
+    var x64Final = x64.Document with { PublishedAtUtc = publishedAt, ManifestSequence = sequence };
+
+    var armZip = SealAndPackBundle(armDir, armFinal, id, key, ring, armZipPath);
+    var x64Zip = SealAndPackBundle(x64Dir, x64Final, id, key, ring, x64ZipPath);
+
+    var channelDoc = new ChannelManifestDocument(
+        ChannelManifest.CurrentSchemaVersion,
+        arm.Version.ToString(),
+        arm.Channel,
+        arm.OldestUpgradable.ToString(),
+        publishedAt,
+        sequence,
+        publishedAt.AddHours(hours),
+        [
+            new ChannelArtifactRecord(armZipName, armZip.Size, armZip.Hash, $"{prefix}v{arm.Version}/{armZipName}", armFinal.Artifact),
+            new ChannelArtifactRecord(x64ZipName, x64Zip.Size, x64Zip.Hash, $"{prefix}v{x64.Version}/{x64ZipName}", x64Final.Artifact),
+        ],
+        arm.ReleaseNotesSummary);
+
+    var channelBytes = SerializeChannel(channelDoc);
+    var channelSig = SignBytes(channelBytes, id, key);
+    var verifiedChannel = Require(ReleaseSignatureVerifier.VerifyChannelManifest(channelBytes, channelSig, ring));
+    RequireUnit(verifiedChannel.ValidateFreshness(publishedAt, requiredDownloadUrlPrefix: prefix));
+
+    var channelsDir = Directory.CreateDirectory(Path.Combine(outDir, "channels"));
+    var channelBase = Path.Combine(channelsDir.FullName, arm.Channel.ToString().ToLowerInvariant());
+    WriteNew(channelBase + ".json", channelBytes);
+    WriteNew(channelBase + ".sig", channelSig);
+
+    var checksums = $"{armZip.Hash}  {armZipName}\n{x64Zip.Hash}  {x64ZipName}\n";
+    WriteNew(Path.Combine(outDir, "SHA256SUMS.txt"), Encoding.UTF8.GetBytes(checksums));
+    Console.WriteLine($"Sealed {arm.Version} ({arm.Channel}, seq {sequence}): {armZipName} + {x64ZipName}.");
+}
+
+static (long Size, string Hash) SealAndPackBundle(
+    string stagedDir,
+    BundleManifestDocument document,
+    string keyId,
+    ECDsa privateKey,
+    ReleaseTrustRing ring,
+    string outZipPath)
+{
+    var manifestBytes = SerializeBundle(document);
+    var signatureBytes = SignBytes(manifestBytes, keyId, privateKey);
+    var verified = Require(ReleaseSignatureVerifier.VerifyBundleManifest(manifestBytes, signatureBytes, ring));
+
+    // Re-verify every binary, engine, and dashboard asset on disk before packing.
+    var payloadFiles = new Dictionary<string, (long Size, string Hash)>(StringComparer.Ordinal);
+    foreach (var (rel, expectedHash, expectedSize) in ExpectedPayloadFiles(verified.Artifact))
+    {
+        var full = Path.Combine(stagedDir, rel);
+        var d = Digest(full);
+        if ((expectedSize.HasValue && d.Size != expectedSize.Value) || d.Hash != expectedHash)
+        {
+            throw new InvalidDataException($"Staged file mismatch before sealing: {rel}.");
+        }
+
+        if (rel.StartsWith("bin/", StringComparison.Ordinal) || rel == "engine/mihomo")
+        {
+            VerifyMachO(full, verified.Artifact.RuntimeIdentifier, rel);
+        }
+
+        payloadFiles[rel] = d;
+    }
+
+    // Collect shipped read-only docs (README.md + documents/*.md) and check hygiene.
+    var docFiles = new List<string>();
+    var readme = Path.Combine(stagedDir, "README.md");
+    if (File.Exists(readme))
+    {
+        CheckDocHygiene(readme);
+        docFiles.Add("README.md");
+    }
+
+    var docsDir = Path.Combine(stagedDir, "documents");
+    if (Directory.Exists(docsDir))
+    {
+        foreach (var path in Directory.EnumerateFiles(docsDir, "*.md").OrderBy(static p => p, StringComparer.Ordinal))
+        {
+            CheckDocHygiene(path);
+            docFiles.Add("documents/" + Path.GetFileName(path));
+        }
+    }
+
+    var rootPrefix = $"switchboard-{verified.Version}-{verified.Artifact.RuntimeIdentifier}/";
+    var expectedEntries = new Dictionary<string, (long Size, string Hash)>(StringComparer.Ordinal)
+    {
+        [BundleManifest.FileName] = (manifestBytes.Length, Convert.ToHexStringLower(SHA256.HashData(manifestBytes))),
+        [BundleManifest.SignatureFileName] = (signatureBytes.Length, Convert.ToHexStringLower(SHA256.HashData(signatureBytes))),
+    };
+    foreach (var (rel, d) in payloadFiles)
+    {
+        expectedEntries[rel] = d;
+    }
+
+    foreach (var doc in docFiles)
+    {
+        expectedEntries[doc] = Digest(Path.Combine(stagedDir, doc));
+    }
+
+    Directory.CreateDirectory(Path.GetDirectoryName(outZipPath)!);
+    var tempZip = $"{outZipPath}.{Guid.NewGuid():N}.tmp";
+    try
+    {
+        using (var zip = ZipFile.Open(tempZip, ZipArchiveMode.Create))
+        {
+            foreach (var name in expectedEntries.Keys.OrderBy(static k => k, StringComparer.Ordinal))
+            {
+                var entry = zip.CreateEntry(rootPrefix + name, CompressionLevel.Optimal);
+                entry.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+                var executable = name.StartsWith("bin/", StringComparison.Ordinal) || name == "engine/mihomo";
+                entry.ExternalAttributes = (executable ? 0x81ED : 0x81A4) << 16;
+                using var dest = entry.Open();
+                if (name == BundleManifest.FileName)
+                {
+                    dest.Write(manifestBytes);
+                }
+                else if (name == BundleManifest.SignatureFileName)
+                {
+                    dest.Write(signatureBytes);
+                }
+                else
+                {
+                    using var src = File.OpenRead(Path.Combine(stagedDir, name));
+                    src.CopyTo(dest);
+                }
+            }
+        }
+
+        // Verify every entry in the resulting zip matches exact bytes and digests.
+        using (var verifyZip = ZipFile.OpenRead(tempZip))
+        {
+            var normalized = NormalizeZipEntries(verifyZip);
+            if (normalized.Count != expectedEntries.Count)
+            {
+                throw new InvalidDataException("Unexpected ZIP entry count.");
+            }
+
+            foreach (var (rel, expected) in expectedEntries)
+            {
+                var data = ReadZipEntry(normalized, rel, 256 * 1024 * 1024);
+                if (data.Length != expected.Size || Convert.ToHexStringLower(SHA256.HashData(data)) != expected.Hash)
+                {
+                    throw new InvalidDataException($"ZIP entry verification failed for {rel}.");
+                }
+            }
+        }
+
+        var zipDigest = Digest(tempZip);
+        File.Move(tempZip, outZipPath);
+        if (Digest(outZipPath) != zipDigest)
+        {
+            throw new IOException("The output zip changed after verification.");
+        }
+
+        return zipDigest;
+    }
+    finally
+    {
+        if (File.Exists(tempZip))
+        {
+            File.Delete(tempZip);
+        }
+    }
+}
+
+static Dictionary<string, ZipArchiveEntry> NormalizeZipEntries(ZipArchive zip)
+{
+    if (zip.Entries.Count is 0 or > 512)
+    {
+        throw new InvalidDataException("Release archive entry count is invalid.");
+    }
+
+    var files = new List<ZipArchiveEntry>(zip.Entries.Count);
+    foreach (var entry in zip.Entries)
+    {
+        var name = entry.FullName;
+        if (string.IsNullOrEmpty(name) || name.StartsWith('/') || name.Contains('\\') ||
+            name.Contains("..", StringComparison.Ordinal) || name.Any(char.IsControl))
+        {
+            throw new InvalidDataException($"Unsafe ZIP entry path: {name}");
+        }
+
+        var unixMode = (entry.ExternalAttributes >> 16) & 0xF000;
+        if (unixMode == 0xA000)
+        {
+            throw new InvalidDataException($"Release archive must not contain symbolic links: {name}");
+        }
+
+        if (name.EndsWith('/'))
+        {
+            continue;
+        }
+
+        files.Add(entry);
+    }
+
+    if (files.Count == 0)
+    {
+        throw new InvalidDataException("Empty release archive.");
+    }
+
+    string? prefix = null;
+    var slash = files[0].FullName.IndexOf('/');
+    if (slash > 0)
+    {
+        var candidate = files[0].FullName[..(slash + 1)];
+        if (candidate.StartsWith("switchboard-", StringComparison.Ordinal) &&
+            candidate[..^1].All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') &&
+            files.All(e => e.FullName.StartsWith(candidate, StringComparison.Ordinal)))
+        {
+            prefix = candidate;
+        }
+    }
+
+    var seenIgnoreCase = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var map = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
+    foreach (var entry in files)
+    {
+        var rel = prefix is null ? entry.FullName : entry.FullName[prefix.Length..];
+        if (!IsAllowedBundleEntry(rel))
+        {
+            throw new InvalidDataException($"Unexpected ZIP entry: {rel}");
+        }
+
+        if (!seenIgnoreCase.Add(rel) || !map.TryAdd(rel, entry))
+        {
+            throw new InvalidDataException($"Duplicate ZIP entry: {rel}");
+        }
+    }
+
+    return map;
+}
+
+static bool IsAllowedBundleEntry(string relativePath)
+{
+    if (string.IsNullOrEmpty(relativePath) ||
+        relativePath.StartsWith('/') ||
+        relativePath.Contains("..", StringComparison.Ordinal) ||
+        relativePath.Contains("//", StringComparison.Ordinal) ||
+        relativePath.Contains("/.", StringComparison.Ordinal) ||
+        relativePath.Contains('\\') ||
+        relativePath.Any(char.IsControl))
+    {
+        return false;
+    }
+
+    if (relativePath is BundleManifest.FileName or BundleManifest.SignatureFileName or "README.md" or
+        "bin/switchboard" or "bin/switchboard-daemon" or "bin/switchboard-installer" or
+        "bin/switchboard-root" or "engine/mihomo")
+    {
+        return true;
+    }
+
+    if (relativePath.StartsWith("documents/", StringComparison.Ordinal))
+    {
+        var name = relativePath["documents/".Length..];
+        return name.Length > 3 && !name.Contains('/') && name.EndsWith(".md", StringComparison.Ordinal) &&
+            name.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
+    }
+
+    if (relativePath.StartsWith("dashboard/", StringComparison.Ordinal))
+    {
+        return relativePath.All(static c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.') &&
+            Path.GetExtension(relativePath) is ".html" or ".js" or ".mjs" or ".css" or ".svg" or ".png" or
+                ".ico" or ".woff2" or ".json" or ".txt";
+    }
+
+    return false;
+}
+
+static byte[] ReadZipEntry(Dictionary<string, ZipArchiveEntry> entries, string name, int maxBytes)
+{
+    if (!entries.TryGetValue(name, out var entry))
+    {
+        throw new InvalidDataException($"Missing ZIP entry: {name}");
+    }
+
+    if (entry.Length < 0 || entry.Length > maxBytes)
+    {
+        throw new InvalidDataException($"ZIP entry exceeds size limit: {name}");
+    }
+
+    using var stream = entry.Open();
+    var bytes = new byte[entry.Length];
+    stream.ReadExactly(bytes);
+    if (stream.ReadByte() != -1)
+    {
+        throw new InvalidDataException($"ZIP entry exceeded declared size: {name}");
+    }
+
+    return bytes;
+}
+
+static void CopyCheckedDoc(string source, string destination)
+{
+    CheckDocHygiene(source);
+    File.Copy(source, destination);
+}
+
+static void CheckDocHygiene(string path)
+{
+    var text = File.ReadAllText(path);
+    if (text.Contains("AGENTS.md", StringComparison.OrdinalIgnoreCase))
+    {
+        throw new InvalidDataException($"Release document must not refer to repository instructions: {path}");
+    }
+}
+
+static void VerifyMachO(string path, string rid, string label)
+{
+    using var stream = File.OpenRead(path);
+    Span<byte> header = stackalloc byte[32];
+    stream.ReadExactly(header);
+    if (stream.Length > 256 * 1024 * 1024 || BinaryPrimitives.ReadUInt32LittleEndian(header) != 0xFEEDFACF ||
+        BinaryPrimitives.ReadUInt32LittleEndian(header[4..]) != (rid == "osx-arm64" ? 0x0100000Cu : 0x01000007u) ||
+        BinaryPrimitives.ReadUInt32LittleEndian(header[12..]) != 2)
+    {
+        throw new InvalidDataException($"Expected a {rid} Mach-O executable up to 256 MiB for {label}.");
     }
 }
 
@@ -652,40 +993,4 @@ static (long Size, string Hash) Digest(string path)
 {
     using var file = File.OpenRead(path);
     return (file.Length, Convert.ToHexStringLower(SHA256.HashData(file)));
-}
-
-static void CreateZip(string path, string stage, string[] names)
-{
-    using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
-    foreach (var name in names)
-    {
-        var entry = zip.CreateEntry(name, CompressionLevel.Optimal);
-        entry.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        // Regular file, mode 0644 for documents and dashboard assets, and 0755 for executables.
-        var readOnlyFile = name.StartsWith("documents/", StringComparison.Ordinal) ||
-            name.StartsWith("dashboard/", StringComparison.Ordinal);
-        entry.ExternalAttributes = (readOnlyFile ? 0x81A4 : 0x81ED) << 16;
-        using var source = File.OpenRead(Path.Combine(stage, name));
-        using var destination = entry.Open();
-        source.CopyTo(destination);
-    }
-}
-
-static void VerifyZip(string path, Dictionary<string, (long Size, string Hash)> expected)
-{
-    using var zip = ZipFile.OpenRead(path);
-    if (zip.Entries.Count != expected.Count)
-    {
-        throw new InvalidDataException("Unexpected ZIP entry count.");
-    }
-
-    foreach (var (name, digest) in expected)
-    {
-        var entry = zip.GetEntry(name) ?? throw new InvalidDataException($"Missing ZIP entry {name}.");
-        using var stream = entry.Open();
-        if (entry.Length != digest.Size || Convert.ToHexStringLower(SHA256.HashData(stream)) != digest.Hash)
-        {
-            throw new InvalidDataException($"ZIP entry does not match the staged file: {name}.");
-        }
-    }
 }

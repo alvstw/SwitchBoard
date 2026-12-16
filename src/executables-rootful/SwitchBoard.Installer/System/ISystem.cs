@@ -10,6 +10,8 @@ public interface ISystem
     void PlaceFileAtomically(string path, ReadOnlySpan<byte> content, int mode, string owner, string group);
     byte[] ReadFileBounded(string path, int maxBytes);
     byte[] ReadExternalInputBounded(string path, int maxBytes);
+    bool IsExternalRegularFile(string path);
+    string? GetConsoleUser();
     bool Exists(string path);
     bool HasPermissions(string path, int mode, string owner, string group);
     string? ReadLink(string path);

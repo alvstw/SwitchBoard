@@ -24,6 +24,7 @@ internal struct FileStatus
     [FieldOffset(96)]
     public long Size;
 
+    public readonly bool IsCharacterDevice => (Mode & KindMask) == 0x2000;
     public readonly bool IsRegularFile => (Mode & KindMask) == 0x8000;
     public readonly bool IsSymbolicLink => (Mode & KindMask) == 0xA000;
 }
@@ -184,6 +185,21 @@ internal static partial class Native
 
     [LibraryImport(SystemLibrary, EntryPoint = "dup", SetLastError = true)]
     internal static partial int Duplicate(int fd);
+
+    [LibraryImport(SystemLibrary, EntryPoint = "getpwuid")]
+    private static partial nint PasswdByUid(uint uid);
+
+    internal static string? TryGetUserName(uint uid)
+    {
+        var entry = PasswdByUid(uid);
+        if (entry == 0)
+        {
+            return null;
+        }
+
+        var namePtr = Marshal.ReadIntPtr(entry, 0);
+        return namePtr == 0 ? null : Marshal.PtrToStringUTF8(namePtr);
+    }
 
     // Darwin arm64 puts the variadic mode on the stack, x64 passes it in the fourth register.
     [LibraryImport(SystemLibrary, EntryPoint = "openat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]

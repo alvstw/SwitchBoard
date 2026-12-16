@@ -108,16 +108,10 @@ internal sealed class SignedReleaseFeedClient : IUpdateFeedPort, IDisposable
             return verified.Error is InvalidValueError invalid ? new ValidationFailedError(invalid.Message) : verified.Error;
         }
 
-        // SECURITY INVARIANT: INV-SIGNED-RELEASES. Channel fields are mandatory even on first discovery.
-        // Only a signature over the original bytes AND a fresh channel document can set either flag.
-        if (manifest.ManifestSequence is not { } sequence || manifest.ExpiresAtUtc is null ||
-            manifest.Artifacts.Any(static artifact => artifact.DownloadUrl is null))
-        {
-            return new SecurityViolationError("A signed channel requires a sequence, expiry and every artifact download URL.");
-        }
-
+        // SECURITY INVARIANT: INV-SIGNED-RELEASES. ChannelManifest enforces mandatory sequence, expiry, and
+        // artifact download URLs at parse time. Verify freshness and pinned origin before advancing _highestSequence.
         var now = _clock.GetUtcNow();
-        if (manifest.ValidateChannelFreshness(now, _highestSequence, _requiredDownloadUrlPrefix).TryGetError(out var failure))
+        if (manifest.ValidateFreshness(now, _highestSequence, _requiredDownloadUrlPrefix).TryGetError(out var failure))
         {
             return failure;
         }
@@ -129,7 +123,7 @@ internal sealed class SignedReleaseFeedClient : IUpdateFeedPort, IDisposable
             return new SecurityViolationError("The signed channel manifest is not eligible for the configured update channel.");
         }
 
-        _highestSequence = sequence;
+        _highestSequence = manifest.ManifestSequence;
         var eligible = state.Installed is { } installed &&
             ReleaseChannelPolicy.ValidateUpgradeEligibility(installed, manifest.Version,
                 manifest.OldestUpgradable, policy.Channel).IsSuccess;
@@ -140,7 +134,7 @@ internal sealed class SignedReleaseFeedClient : IUpdateFeedPort, IDisposable
             SignatureVerified = true,
             UpdateEligible = eligible,
             ReleaseNotesSummary = PlainText(manifest.ReleaseNotesSummary),
-            ManifestSequence = sequence,
+            ManifestSequence = manifest.ManifestSequence,
             ExpiresAtUtc = manifest.ExpiresAtUtc,
             LastCheckedAtUtc = now,
         };

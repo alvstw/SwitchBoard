@@ -114,10 +114,25 @@ public static class ReleaseSignatureVerifier
     private const DSASignatureFormat SignatureFormat = DSASignatureFormat.IeeeP1363FixedFieldConcatenation;
 
     // SECURITY INVARIANT: INV-SIGNED-RELEASES. Only a pinned key may authenticate the exact bytes parsed below.
-    public static Result<ReleaseManifest> VerifyManifest(ReadOnlySpan<byte> manifestUtf8Bytes,
+    public static Result<BundleManifest> VerifyBundleManifest(ReadOnlySpan<byte> manifestUtf8Bytes,
         ReadOnlySpan<byte> signatureUtf8Bytes, ReleaseTrustRing trustRing)
     {
-        if (manifestUtf8Bytes.Length is 0 or > ReleaseManifest.MaxBytes ||
+        var verified = VerifySignedSnapshot(manifestUtf8Bytes, signatureUtf8Bytes, trustRing);
+        return verified.IsFailure ? verified.Error : BundleManifest.ParseAndValidate(verified.Value);
+    }
+
+    // SECURITY INVARIANT: INV-SIGNED-RELEASES. Only a pinned key may authenticate the exact bytes parsed below.
+    public static Result<ChannelManifest> VerifyChannelManifest(ReadOnlySpan<byte> manifestUtf8Bytes,
+        ReadOnlySpan<byte> signatureUtf8Bytes, ReleaseTrustRing trustRing)
+    {
+        var verified = VerifySignedSnapshot(manifestUtf8Bytes, signatureUtf8Bytes, trustRing);
+        return verified.IsFailure ? verified.Error : ChannelManifest.ParseAndValidate(verified.Value);
+    }
+
+    private static Result<byte[]> VerifySignedSnapshot(ReadOnlySpan<byte> manifestUtf8Bytes,
+        ReadOnlySpan<byte> signatureUtf8Bytes, ReleaseTrustRing trustRing)
+    {
+        if (manifestUtf8Bytes.Length is 0 or > BundleManifest.MaxBytes ||
             signatureUtf8Bytes.Length is 0 or > MaxSignatureDocumentBytes)
         {
             return new SecurityViolationError("The manifest or detached signature is empty or exceeds its size limit.");
@@ -157,12 +172,12 @@ public static class ReleaseSignatureVerifier
             return new SecurityViolationError("The release signature could not be verified.");
         }
 
-        return ReleaseManifest.ParseAndValidate(manifest);
+        return manifest;
     }
 
     public static Result<byte[]> SignManifestForTooling(ReadOnlySpan<byte> manifestUtf8Bytes, string keyId, ECDsa privateKey)
     {
-        if (manifestUtf8Bytes.Length is 0 or > ReleaseManifest.MaxBytes || !ReleaseSigningPublicKey.IsValidKeyId(keyId))
+        if (manifestUtf8Bytes.Length is 0 or > BundleManifest.MaxBytes || !ReleaseSigningPublicKey.IsValidKeyId(keyId))
         {
             return new InvalidValueError("The release manifest size or signing key identifier is invalid.");
         }

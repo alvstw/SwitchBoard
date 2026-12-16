@@ -67,6 +67,7 @@ public sealed class RootBoundaryBlindSpotTests
             #include <net/if.h>
             #include <net/route.h>
             #include <netinet/in.h>
+            #include <pwd.h>
             #include <sys/file.h>
             #include <sys/param.h>
             #include <sys/proc_info.h>
@@ -112,6 +113,7 @@ public sealed class RootBoundaryBlindSpotTests
             _Static_assert(offsetof(struct xucred, cr_uid) == 4, "cr_uid");
             _Static_assert(XUCRED_VERSION == 0, "XUCRED_VERSION");
             _Static_assert(offsetof(struct group, gr_gid) == 2 * sizeof(void *), "gr_gid");
+            _Static_assert(offsetof(struct passwd, pw_name) == 0, "pw_name");
 
             // sockaddr_in / sockaddr_in6 / launchd listener checks
             _Static_assert(sizeof(struct sockaddr_in) == 16, "sizeof(sockaddr_in)");

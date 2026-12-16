@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -13,7 +14,7 @@ using SwitchBoard.Release;
 
 namespace SwitchBoard.Installer.Tests;
 
-// SECURITY INVARIANT: INV-SIGNED-RELEASES. Exercise the command parser and detached files across a process boundary.
+// SECURITY INVARIANT: INV-SIGNED-RELEASES. Exercise tools/release.cs v2 bundle & channel sealing across a process boundary.
 public sealed class ReleaseToolProcessE2ETests(ReleaseToolProcessE2ETests.Tool tool) : IClassFixture<ReleaseToolProcessE2ETests.Tool>
 {
     private const string DownloadBase = "https://github.com/alvstw/SwitchBoard-releases/releases/download";
@@ -41,97 +42,129 @@ public sealed class ReleaseToolProcessE2ETests(ReleaseToolProcessE2ETests.Tool t
     }
 
     [Fact]
-    public async Task MergeRequiresTheSameReleaseAndDashboardOnBothArchitectures()
+    public async Task SealReleaseRequiresMatchingVersionsAndDashboardAcrossBothArchitectures()
     {
-        var arm = Bundle("arm", "1.0.0", "osx-arm64");
-        var intel = Bundle("intel", "1.0.0", "osx-x64");
-        var output = _area + "/release-manifest.json";
-        await tool.RunAsync(Merge(intel, output));
-        var merged = Read(output);
-        Assert.Equal("1.0.0", merged.Version.ToString());
-        Assert.Equal([Assert.Single(Read(arm).Artifacts), Assert.Single(Read(intel).Artifacts)], merged.Artifacts);
+        await GenerateKeysAsync();
+        var arm = StageBundleDir("arm", "1.0.0", "osx-arm64");
+        var intel = StageBundleDir("intel", "1.0.0", "osx-x64");
+        var outDir = _area + "/release";
+        await tool.RunAsync(SealArgs(arm, intel, DownloadBase, outDir));
 
-        var refused = _area + "/refused.json";
-        await tool.RefuseAsync("Release versions", Merge(Bundle("newer", "1.1.0", "osx-x64"), refused));
-        Assert.False(File.Exists(refused));
-        await tool.RefuseAsync("identical dashboard", Merge(Bundle("different", "1.0.0", "osx-x64", "other"), refused));
-        Assert.False(File.Exists(refused));
+        var armZip = outDir + "/switchboard-1.0.0-osx-arm64.zip";
+        var x64Zip = outDir + "/switchboard-1.0.0-osx-x64.zip";
+        var channelJson = outDir + "/channels/stable.json";
+        var channelSig = outDir + "/channels/stable.sig";
+        var checksums = outDir + "/SHA256SUMS.txt";
 
-        string[] Merge(string x64, string destination) =>
-            ["merge-manifests", "--arm64-manifest", arm, "--x64-manifest", x64, "--out-manifest", destination];
+        Assert.True(File.Exists(armZip));
+        Assert.True(File.Exists(x64Zip));
+        Assert.True(File.Exists(channelJson));
+        Assert.True(File.Exists(channelSig));
+        Assert.True(File.Exists(checksums));
+
+        await tool.RunAsync("verify-bundle", "--path", armZip, "--public-key-pem", PublicKey);
+        await tool.RunAsync("verify-bundle", "--path", x64Zip, "--public-key-pem", PublicKey);
+        await tool.RunAsync("verify-channel", "--manifest", channelJson, "--signature", channelSig,
+            "--public-key-pem", PublicKey, "--required-download-prefix", DownloadBase + "/");
+
+        // Confirm bundled README.md and documents/*.md plus signed manifest.json/manifest.sig live inside the .zip.
+        using (var archive = ZipFile.OpenRead(armZip))
+        {
+            var names = archive.Entries.Select(e => e.FullName).ToHashSet(StringComparer.Ordinal);
+            const string prefix = "switchboard-1.0.0-osx-arm64/";
+            Assert.Contains(prefix + BundleManifest.FileName, names);
+            Assert.Contains(prefix + BundleManifest.SignatureFileName, names);
+            Assert.Contains(prefix + "README.md", names);
+            Assert.Contains(prefix + "documents/INSTALL.md", names);
+            Assert.Contains(prefix + "bin/switchboard-installer", names);
+            Assert.Contains(prefix + Index, names);
+        }
+
+        var channel = ReadChannel(channelJson);
+        Assert.Equal(7, channel.ManifestSequence);
+        Assert.Equal(channel.PublishedAtUtc.AddHours(24), channel.ExpiresAtUtc);
+        Assert.Equal(2, channel.Artifacts.Count);
+        foreach (var artifact in channel.Artifacts)
+        {
+            var zipPath = Path.Combine(outDir, artifact.ZipFileName);
+            Assert.Equal(new FileInfo(zipPath).Length, artifact.ZipSizeBytes);
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(zipPath))), artifact.ZipSha256Hex);
+            Assert.Equal($"{DownloadBase}/v1.0.0/{artifact.ZipFileName}", artifact.DownloadUrl);
+        }
+
+        var sums = File.ReadAllText(checksums);
+        Assert.Contains("switchboard-1.0.0-osx-arm64.zip", sums);
+        Assert.Contains("switchboard-1.0.0-osx-x64.zip", sums);
+
+        // Version mismatch or dashboard mismatch between arm64 and x64 must be refused.
+        await tool.RefuseAsync("Release versions", SealArgs(arm, StageBundleDir("newer", "1.1.0", "osx-x64"), DownloadBase, _area + "/bad-ver"));
+        await tool.RefuseAsync("identical dashboard", SealArgs(arm, StageBundleDir("diff", "1.0.0", "osx-x64", "other"), DownloadBase, _area + "/bad-dash"));
+        await tool.RefuseAsync("https://github.com/OWNER/REPO/releases/download", SealArgs(arm, intel, "https://example.test/releases/download", _area + "/bad-url"));
+        await tool.RefuseAsync("pinned release origin", "verify-channel", "--manifest", channelJson, "--signature", channelSig,
+            "--public-key-pem", PublicKey, "--required-download-prefix", "https://github.com/other/repo/releases/download/");
     }
 
     [Fact]
-    public async Task DetachedSignatureRejectsOneChangedByteInOtherwiseValidJson()
+    public async Task DetachedSignatureRejectsTamperingAndCompiledTrustRejectsDevKeys()
     {
         await GenerateKeysAsync();
-        var path = await SignAsync("1.0.0");
-        await tool.RunAsync(Verify(path));
-        var bytes = File.ReadAllBytes(path);
+        var rid = CurrentRid();
+        var dir = StageBundleDir("single", "1.0.0", rid);
+        var zipPath = _area + "/single.zip";
+        await tool.RunAsync("sign-bundle", "--bundle-dir", dir, "--private-key-pem", PrivateKey, "--key-id", KeyId, "--out-zip", zipPath, "--sequence", "5");
+        await tool.RunAsync("verify-bundle", "--path", zipPath, "--public-key-pem", PublicKey);
+
+        var unpacked = _area + "/single-unpacked";
+        ZipFile.ExtractToDirectory(zipPath, unpacked);
+        var bundleRoot = Path.Combine(unpacked, $"switchboard-1.0.0-{rid}");
+        await tool.RunAsync("verify-bundle", "--path", bundleRoot, "--public-key-pem", PublicKey);
+
+        // Compiled production trust must refuse a dev-key signature even with the production key ID.
+        await tool.RefuseAsync("signature does not match", "verify-bundle", "--path", zipPath, "--compiled-trust");
+
+        // Flipping one byte in otherwise valid manifest JSON invalidates the signature.
+        var manifestPath = Path.Combine(bundleRoot, BundleManifest.FileName);
+        var bytes = File.ReadAllBytes(manifestPath);
         var offset = bytes.AsSpan().IndexOf("fixture"u8);
         Assert.True(offset >= 0);
         bytes[offset] = (byte)'F';
-        File.WriteAllBytes(path, bytes);
-        Assert.Equal("Fixture", Read(path).Document.ReleaseNotesSummary);
-        await tool.RefuseAsync("signature does not match", Verify(path));
+        File.WriteAllBytes(manifestPath, bytes);
+        Assert.Equal("Fixture", BundleManifest.ParseAndValidate(bytes).Value.ReleaseNotesSummary);
+        await tool.RefuseAsync("signature does not match", "verify-bundle", "--path", bundleRoot, "--public-key-pem", PublicKey);
     }
 
     [Fact]
-    public async Task CompiledTrustRejectsADevKeyEvenWithTheProductionKeyId()
+    public async Task InstallerSelectsSealedZipArchivesDirectlyAcrossUpgradeAndRollback()
     {
         await GenerateKeysAsync();
-        var path = await SignAsync("1.0.0");
-        await tool.RunAsync(Verify(path));
-        await tool.RefuseAsync("signature does not match", "verify-manifest", "--manifest", path,
-            "--signature", Path.ChangeExtension(path, ".sig"), "--compiled-trust");
-    }
+        var rid = CurrentRid();
+        var v1Dir = StageBundleDir("v1", "1.0.0", rid);
+        var v2Dir = StageBundleDir("v2", "1.1.0", rid);
+        var v1Zip = _area + "/switchboard-1.0.0-" + rid + ".zip";
+        var v2Zip = _area + "/switchboard-1.1.0-" + rid + ".zip";
+        await tool.RunAsync("sign-bundle", "--bundle-dir", v1Dir, "--private-key-pem", PrivateKey, "--key-id", KeyId, "--out-zip", v1Zip, "--sequence", "10");
+        await tool.RunAsync("sign-bundle", "--bundle-dir", v2Dir, "--private-key-pem", PrivateKey, "--key-id", KeyId, "--out-zip", v2Zip, "--sequence", "11");
 
-    [Fact]
-    public async Task StableChannelBindsTheSignedDownloadToItsGitHubRepository()
-    {
-        await GenerateKeysAsync();
-        var path = await SignAsync("1.0.0");
-        await tool.RunAsync(Channel(DownloadBase, _area));
-        var channel = _area + "/channels/stable.json";
-        await tool.RunAsync([.. Verify(channel), "--required-download-prefix", DownloadBase + "/"]);
-        var manifest = Read(channel);
-        Assert.Equal(7, manifest.ManifestSequence);
-        Assert.Equal(manifest.PublishedAtUtc.AddHours(24), manifest.ExpiresAtUtc);
-        var artifact = Assert.Single(manifest.Artifacts);
-        Assert.Equal($"{DownloadBase}/v1.0.0/{artifact.ZipFileName}", artifact.DownloadUrl);
-        await tool.RefuseAsync("pinned release origin", [.. Verify(channel), "--required-download-prefix",
-            "https://github.com/other/repo/releases/download/"]);
-        await tool.RefuseAsync("HTTPS GitHub release download URL",
-            Channel("https://example.test/other/repo/releases/download", _area + "/invalid"));
-        Assert.False(Directory.Exists(_area + "/invalid/channels"));
-
-        string[] Channel(string url, string destination) =>
-            ["generate-channel", "--manifest", path, "--download-url-base", url, "--sequence", "7", "--ttl-hours", "24",
-                "--private-key-pem", PrivateKey, "--key-id", KeyId, "--out-dir", destination];
-    }
-
-    [Fact]
-    public async Task InstallerSelectsSignedBundlesAndPreservesTheHeadlessCaAcrossUpgradeAndRollback()
-    {
-        await GenerateKeysAsync();
-        var first = await SignAsync("1.0.0");
-        var next = await SignAsync("1.1.0");
-        var files = new SandboxSystem(_area);
-        var layout = new InstallerLayout(_area);
+        var sandbox = _area + "/sandbox";
+        var files = new SandboxSystem(sandbox);
+        var layout = new InstallerLayout(sandbox);
         var store = new InstallerStateStore(files, layout);
         var ring = PinnedReleaseTrust.CreatePinnedTrustRing(KeyId, File.ReadAllText(PublicKey)).Value;
         var installer = new InstallerOrchestrator(files, TimeProvider.System, ring);
 
-        Success(installer.Install(new(SourceDirectory: Path.GetDirectoryName(first), TrustSystemCa: false)));
+        Success(installer.Install(new(SourcePath: v1Zip, TrustSystemCa: false)));
         var pem = File.ReadAllText(layout.PublicCaPemPath);
         using var ca = X509Certificate2.CreateFromPem(pem);
         Assert.Equal(ca.ExportCertificatePem(), pem);
         Assert.Equal(File.ReadAllText(layout.CaPemPath), pem);
-        CheckSelected(first);
-        Success(installer.Upgrade(new(SourceDirectory: Path.GetDirectoryName(next))));
-        CheckSelected(next);
+        CheckSelected(v1Dir, 10);
+
+        Success(installer.Upgrade(new(SourcePath: v2Zip)));
+        CheckSelected(v2Dir, 11);
+
         Success(installer.Rollback(new()));
-        CheckSelected(first);
+        CheckSelected(v1Dir, 11);
+
         Success(installer.Uninstall(new()));
         Assert.False(Directory.Exists(layout.BaseDir));
         Assert.Null(files.ReadLink(layout.BinSymlinkPath));
@@ -140,12 +173,14 @@ public sealed class ReleaseToolProcessE2ETests(ReleaseToolProcessE2ETests.Tool t
         Assert.False(File.Exists(layout.DaemonPlistPath));
         Assert.DoesNotContain(files.Operations, operation => operation.Contains("ScopedSystemTrust", StringComparison.Ordinal));
 
-        void CheckSelected(string manifest)
+        void CheckSelected(string expectedDir, long expectedMaxSeq)
         {
-            var expected = Read(manifest);
-            var current = store.ReadReleaseState()!.Current;
+            var expected = BundleManifest.ParseAndValidate(File.ReadAllBytes(Path.Combine(expectedDir, BundleManifest.FileName))).Value;
+            var state = store.ReadReleaseState()!;
+            var current = state.Current;
             Assert.Equal(expected.Version.ToString(), current.Version);
-            Assert.Equal(Assert.Single(expected.Artifacts), current.Artifact);
+            Assert.Equal(expected.Artifact, current.Artifact);
+            Assert.Equal(expectedMaxSeq, state.LastManifestSequence);
             Assert.Equal(layout.ReleaseDir(expected.Version), files.ReadLink(layout.CurrentLinkPath));
             foreach (var asset in current.Artifact.DashboardAssets!)
             {
@@ -153,6 +188,7 @@ public sealed class ReleaseToolProcessE2ETests(ReleaseToolProcessE2ETests.Tool t
                 Assert.Equal(asset.SizeBytes, bytes.LongLength);
                 Assert.Equal(asset.Sha256Hex, Convert.ToHexStringLower(SHA256.HashData(bytes)));
             }
+
             Assert.Equal(pem, File.ReadAllText(layout.PublicCaPemPath));
             Assert.False(store.ReadCaTrustRecord()!.InstalledToSystemTrust);
         }
@@ -162,40 +198,50 @@ public sealed class ReleaseToolProcessE2ETests(ReleaseToolProcessE2ETests.Tool t
 
     private Task GenerateKeysAsync() => tool.RunAsync("generate-dev-keypair", "--out-dir", Keys);
 
-    private async Task<string> SignAsync(string version)
-    {
-        var rid = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "osx-arm64" : "osx-x64";
-        var path = Bundle(version, version, rid);
-        await tool.RunAsync("sign-manifest", "--manifest", path, "--private-key-pem", PrivateKey,
-            "--key-id", KeyId, "--out-sig", Path.ChangeExtension(path, ".sig"));
-        return path;
-    }
+    private string[] SealArgs(string armDir, string x64Dir, string downloadUrlBase, string outDir) =>
+        ["seal-release", "--arm64-dir", armDir, "--x64-dir", x64Dir, "--download-url-base", downloadUrlBase,
+            "--sequence", "7", "--ttl-hours", "24", "--private-key-pem", PrivateKey, "--key-id", KeyId, "--out-dir", outDir];
 
-    private string[] Verify(string path) =>
-        ["verify-manifest", "--manifest", path, "--signature", Path.ChangeExtension(path, ".sig"),
-            "--public-key-pem", PublicKey];
+    private static string CurrentRid() => RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "osx-arm64" : "osx-x64";
 
-    private static ReleaseManifest Read(string path) => ReleaseManifest.ParseAndValidate(File.ReadAllBytes(path)).Value;
+    private static ChannelManifest ReadChannel(string path) => ChannelManifest.ParseAndValidate(File.ReadAllBytes(path)).Value;
 
-    private string Bundle(string name, string version, string rid, string dashboard = "app")
+    private string StageBundleDir(string name, string version, string rid, string dashboard = "app")
     {
         var directory = _area + "/" + name;
         var engine = MihomoReleaseCatalog.All.Single(item => item.RuntimeIdentifier == rid);
         var binary = Write("engine/mihomo");
-        var artifact = new ReleaseArtifactRecord(rid, $"switchboard-{version}-{rid}.zip", 1, new string('a', 64),
+        Write("README.md", "# SwitchBoard\n");
+        Write("documents/INSTALL.md", "# Install\n");
+        var artifact = new BundleArtifactRecord(rid,
             Write("bin/switchboard-installer").Sha256Hex, Write("bin/switchboard-root").Sha256Hex,
             Write("bin/switchboard-daemon").Sha256Hex, Write("bin/switchboard").Sha256Hex,
             engine.Version, engine.ArchiveSha256Hex, binary.Sha256Hex, binary.SizeBytes,
             DashboardAssets: [Write(Index, "<script src='/assets/app.js'></script>"), Write(Script, $"export default '{dashboard}-{version}'")]);
-        var document = new ReleaseManifestDocument(1, version, ReleaseChannel.Stable, "1.0.0",
-            DateTimeOffset.UtcNow, [artifact], "fixture");
-        var path = directory + "/release-manifest.json";
-        File.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(document, ReleaseJsonContext.Default.ReleaseManifestDocument));
-        return path;
+        var document = new BundleManifestDocument(2, version, ReleaseChannel.Stable, "1.0.0",
+            DateTimeOffset.UtcNow, artifact, "fixture");
+        File.WriteAllBytes(Path.Combine(directory, BundleManifest.FileName),
+            JsonSerializer.SerializeToUtf8Bytes(document, ReleaseJsonContext.Default.BundleManifestDocument));
+        return directory;
 
         ReleaseAssetRecord Write(string relative, string? content = null)
         {
-            var bytes = Encoding.UTF8.GetBytes(content ?? $"{relative} {version} {rid}");
+            byte[] bytes;
+            if (content is null && (relative.StartsWith("bin/", StringComparison.Ordinal) || relative == "engine/mihomo"))
+            {
+                bytes = new byte[64];
+                global::System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0, 4), 0xFEEDFACFu);
+                global::System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4, 4),
+                    rid == "osx-arm64" ? 0x0100000Cu : 0x01000007u);
+                global::System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(12, 4), 2u);
+                var label = Encoding.UTF8.GetBytes($"{relative} {version} {rid}");
+                label.AsSpan(0, Math.Min(label.Length, 32)).CopyTo(bytes.AsSpan(32));
+            }
+            else
+            {
+                bytes = Encoding.UTF8.GetBytes(content ?? $"{relative} {version} {rid}");
+            }
+
             var file = directory + "/" + relative;
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             File.WriteAllBytes(file, bytes);

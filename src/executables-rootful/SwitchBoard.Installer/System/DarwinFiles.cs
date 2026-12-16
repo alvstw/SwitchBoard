@@ -266,6 +266,31 @@ public abstract class DarwinFiles
         return ReadBounded(file, maxBytes);
     }
 
+    public bool IsExternalRegularFile(string path)
+    {
+        var full = CheckedExternalPath(path);
+        using var parent = DirectoryHandle(Path.GetDirectoryName(full)!, create: false, writable: false);
+        if (parent is null)
+        {
+            return false;
+        }
+
+        var fd = Native.OpenAt(Number(parent), Path.GetFileName(full), Read);
+        if (fd < 0)
+        {
+            var err = Marshal.GetLastPInvokeError();
+            if (err is Missing or NotDirectory)
+            {
+                return false;
+            }
+
+            throw Failure();
+        }
+
+        using var file = Handle(fd);
+        return Status(file).IsRegularFile;
+    }
+
     private static byte[] ReadBounded(SafeFileHandle file, int maxBytes)
     {
         var status = Status(file);

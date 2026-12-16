@@ -388,24 +388,31 @@ public sealed class InstallerSandboxRehearsalTests
         Assert.True(Directory.Exists(s.Release("1.0.0")));
     });
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void SignedReleaseExpiringNowIsRefusedBeforeStaging(bool upgrade) => Rehearse(s =>
+    [Fact]
+    public void SignedZipArchiveInstallsAndUpgradesDirectlyWithoutUnpackingAndRejectsUnsafeZipEntries() => Rehearse(s =>
     {
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP384);
         var installer = s.WithTrust(key);
-        if (upgrade)
-        {
-            Success(installer.Install(s.SignedSource(key, "1.0.0", 7)));
-        }
+        var v1Zip = s.SignedZip(key, "1.0.0", 7, wrappedInRootFolder: true, includeDashboard: true, includeDocs: true);
+        var v2Zip = s.SignedZip(key, "1.1.0", 8, wrappedInRootFolder: false, includeDashboard: true, includeDocs: false);
 
-        var before = s.Store.ReadReleaseState();
-        var expired = s.SignedSource(key, "1.1.0", 8, Clock.GetUtcNow());
-        var result = upgrade ? installer.Upgrade(expired) : installer.Install(expired);
-        Assert.IsType<SecurityViolationError>(result.Error);
-        Assert.Equal(before, s.Store.ReadReleaseState());
-        Assert.False(Directory.Exists(s.Release("1.1.0")));
+        Success(installer.Install(new(SourcePath: v1Zip)));
+        s.AssertSelection("1.0.0", EngineBinarySource.Bundled);
+        Assert.Equal(7L, s.State.LastManifestSequence);
+        Assert.True(File.Exists(s.Release("1.0.0") + "/dashboard/index.html"));
+        Assert.False(File.Exists(s.Release("1.0.0") + "/README.md"));
+
+        Success(installer.Upgrade(new(SourcePath: v2Zip)));
+        s.AssertSelection("1.1.0", EngineBinarySource.Bundled);
+        Assert.Equal(8L, s.State.LastManifestSequence);
+
+        // Unsafe zip entries (zip-slip, symlink, unexpected file, case-insensitive duplicate) must all fail closed.
+        foreach (var poison in new[] { "traversal", "symlink", "unexpected", "duplicate" })
+        {
+            var badZip = s.PoisonedZip(v2Zip, poison);
+            Assert.IsType<SecurityViolationError>(installer.Upgrade(new(SourcePath: badZip)).Error);
+            s.AssertSelection("1.1.0", EngineBinarySource.Bundled);
+        }
     });
 
     [Theory]
@@ -610,7 +617,7 @@ public sealed class InstallerSandboxRehearsalTests
     [Fact]
     public void CliParsesAndPersistsOperatorsPolicyAndOnlyCorrectlyPinnedEngineChanges() => Rehearse(s =>
     {
-        Assert.Empty(s.Cli(0, "install", "--release-version", "1.0.0"));
+        Assert.Equal("Installed SwitchBoard 1.0.0 (Stable, DownloadAndNotify).", s.Cli(0, "install", "--release-version", "1.0.0"));
         Assert.False(s.Trust.InstalledToSystemTrust);
         Assert.Empty(s.Cli(0, "ops", "list"));
         s.Cli(0, "ops", "add", "test.user");
@@ -650,21 +657,25 @@ public sealed class InstallerSandboxRehearsalTests
         s.Cli(2, "install", "--trust-system-ca", "--trust-system-ca");
         s.Cli(1, "install", "--operator", "operator1", "--operator", "../bad");
         Assert.Empty(s.Cli(0, "ops", "list"));
-        Assert.Empty(s.Cli(0, "install", "--operator", "operator1", "--operator", "root", "--trust-system-ca",
-            "--operator", "operator2", "--operator", "operator1"));
+        Assert.Equal("Installed SwitchBoard 1.0.0 (Stable, DownloadAndNotify).",
+            s.Cli(0, "install", "--operator", "operator1", "--operator", "root", "--trust-system-ca",
+                "--operator", "operator2", "--operator", "operator1"));
         Assert.Equal("operator1\noperator2", s.Cli(0, "ops", "list"));
         Assert.False(s.Trust.InstalledToSystemTrust);
     });
 
     [Fact]
-    public void OnlyLiveInstallsWithoutExplicitOperatorsUseANonRootSudoUser()
+    public void OnlyLiveInstallsWithoutExplicitOperatorsUseSudoAndConsoleDesktopUsers()
     {
-        Assert.Equal("admin", Assert.Single(Program.InstallOperators([], false, "admin")));
-        Assert.Equal("work", Assert.Single(Program.InstallOperators(["work"], false, "admin")));
-        Assert.Empty(Program.InstallOperators([], true, "admin"));
-        Assert.Empty(Program.InstallOperators([], false, "root"));
-        Assert.Empty(Program.InstallOperators([], false, " "));
-        Assert.Empty(Program.InstallOperators([], false, null));
+        Assert.Equal(["admin"], Program.InstallOperators([], false, "admin"));
+        Assert.Equal(["admin", "desktop"], Program.InstallOperators([], false, "admin", "desktop"));
+        Assert.Equal(["admin"], Program.InstallOperators([], false, "admin", "admin"));
+        Assert.Equal(["desktop"], Program.InstallOperators([], false, "root", "desktop"));
+        Assert.Equal(["work"], Program.InstallOperators(["work"], false, "admin", "desktop"));
+        Assert.Empty(Program.InstallOperators([], true, "admin", "desktop"));
+        Assert.Empty(Program.InstallOperators([], false, "root", "root"));
+        Assert.Empty(Program.InstallOperators([], false, " ", null));
+        Assert.Empty(Program.InstallOperators([], false, null, null));
     }
 
     [Fact]
@@ -733,7 +744,7 @@ public sealed class InstallerSandboxRehearsalTests
         var options = s.SignedSource(key, "1.1.0", null);
         Assert.IsType<SecurityViolationError>(s.Installer.Upgrade(options).Error);
         var authenticated = s.WithTrust(key);
-        var root = options.SourceDirectory + "/bin/switchboard-root";
+        var root = options.SourcePath + "/bin/switchboard-root";
         var original = File.ReadAllBytes(root);
         File.AppendAllText(root, "altered");
         Assert.IsType<SecurityViolationError>(authenticated.Upgrade(options).Error);
@@ -867,7 +878,7 @@ public sealed class InstallerSandboxRehearsalTests
         internal InstallerOrchestrator WithTrust(ECDsa key) =>
             new(Files, Clock, PinnedReleaseTrust.CreatePinnedTrustRing("active", key.ExportSubjectPublicKeyInfoPem()).Value);
 
-        internal InstallerOptions SignedSource(ECDsa key, string version, long? sequence, DateTimeOffset? expiry = null,
+        internal InstallerOptions SignedSource(ECDsa key, string version, long? sequence,
             bool machO = false, string? sourceDir = null, string? oldestUpgradable = null, bool includeDashboard = false)
         {
             var source = sourceDir ?? Layout.RootPrefix + "/source";
@@ -888,16 +899,16 @@ public sealed class InstallerSandboxRehearsalTests
             }
 
             var parsedVersion = ReleaseVersion.Parse(version).Value;
-            var artifact = new ReleaseArtifactRecord(rid, $"switchboard-{version}-{rid}.zip", 1, new string('a', 64),
+            var artifact = new BundleArtifactRecord(rid,
                 Write("bin/switchboard-installer"), Write("bin/switchboard-root"), Write("bin/switchboard-daemon"),
                 Write("bin/switchboard"), engine.Version, engine.ArchiveSha256Hex, enginePin,
                 new FileInfo(source + "/engine/mihomo").Length, DashboardAssets: dashboardAssets);
-            var doc = new ReleaseManifestDocument(1, version, parsedVersion.NaturalChannel, oldestUpgradable ?? "1.0.0",
-                Clock.GetUtcNow().AddHours(-1), [artifact], ManifestSequence: sequence, ExpiresAtUtc: expiry);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(doc, ReleaseJsonContext.Default.ReleaseManifestDocument);
-            File.WriteAllBytes(source + "/release-manifest.json", bytes);
-            File.WriteAllBytes(source + "/release-manifest.sig", ReleaseSignatureVerifier.SignManifestForTooling(bytes, "active", key).Value);
-            return new(SourceDirectory: source);
+            var doc = new BundleManifestDocument(2, version, parsedVersion.NaturalChannel, oldestUpgradable ?? "1.0.0",
+                Clock.GetUtcNow().AddHours(-1), artifact, ManifestSequence: sequence);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(doc, ReleaseJsonContext.Default.BundleManifestDocument);
+            File.WriteAllBytes(source + "/" + BundleManifest.FileName, bytes);
+            File.WriteAllBytes(source + "/" + BundleManifest.SignatureFileName, ReleaseSignatureVerifier.SignManifestForTooling(bytes, "active", key).Value);
+            return new(SourcePath: source);
 
             string Write(string name)
             {
@@ -919,6 +930,63 @@ public sealed class InstallerSandboxRehearsalTests
 
                 return Hash(path);
             }
+        }
+
+        internal string SignedZip(ECDsa key, string version, long? sequence, bool wrappedInRootFolder,
+            bool includeDashboard, bool includeDocs)
+        {
+            var stage = Layout.RootPrefix + $"/zip-stage-{version}-{Guid.NewGuid():N}";
+            SignedSource(key, version, sequence, sourceDir: stage, includeDashboard: includeDashboard);
+            if (includeDocs)
+            {
+                File.WriteAllText(stage + "/README.md", "# SwitchBoard\n");
+                Directory.CreateDirectory(stage + "/documents");
+                File.WriteAllText(stage + "/documents/INSTALL.md", "# Install\n");
+            }
+
+            var rid = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "osx-arm64" : "osx-x64";
+            var prefix = wrappedInRootFolder ? $"switchboard-{version}-{rid}/" : "";
+            var zipPath = Layout.RootPrefix + $"/switchboard-{version}-{rid}-{Guid.NewGuid():N}.zip";
+            using var stream = File.Create(zipPath);
+            using var archive = new global::System.IO.Compression.ZipArchive(stream, global::System.IO.Compression.ZipArchiveMode.Create);
+            foreach (var file in Directory.EnumerateFiles(stage, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+            {
+                var rel = Path.GetRelativePath(stage, file).Replace(Path.DirectorySeparatorChar, '/');
+                var entry = archive.CreateEntry(prefix + rel);
+                using var dest = entry.Open();
+                dest.Write(File.ReadAllBytes(file));
+            }
+
+            return zipPath;
+        }
+
+        internal string PoisonedZip(string baseZip, string kind)
+        {
+            var copyPath = Layout.RootPrefix + $"/poison-{kind}-{Guid.NewGuid():N}.zip";
+            File.Copy(baseZip, copyPath);
+            using var stream = File.Open(copyPath, FileMode.Open, FileAccess.ReadWrite);
+            using var archive = new global::System.IO.Compression.ZipArchive(stream, global::System.IO.Compression.ZipArchiveMode.Update);
+            switch (kind)
+            {
+                case "traversal":
+                    using (var s = archive.CreateEntry("../evil.sh").Open()) s.Write("boom"u8);
+                    break;
+                case "symlink":
+                    var link = archive.CreateEntry("documents/LINK.md");
+                    link.ExternalAttributes = (0xA000 | 0x1FF) << 16;
+                    using (var s = link.Open()) s.Write("/etc/passwd"u8);
+                    break;
+                case "unexpected":
+                    using (var s = archive.CreateEntry("bin/evil").Open()) s.Write("boom"u8);
+                    break;
+                case "duplicate":
+                    using (var s = archive.CreateEntry("MANIFEST.JSON").Open()) s.Write("{}"u8);
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(kind));
+            }
+
+            return copyPath;
         }
 
         internal void AssertSelection(string version, EngineBinarySource source)

@@ -9,18 +9,12 @@ public sealed class LaunchdJobRendererTests
     private static readonly InstallerLayout Layout = new("/private/tmp/SwitchBoard & fixtures");
 
     [Fact]
-    public void DaemonOwnsExactlyTwoLoopbackHttpsListeners()
+    public void DaemonRunsWithoutLaunchdSocketActivationAndBindsLoopbackDirectly()
     {
         var job = Job(LaunchdJobRenderer.RenderDaemonPlist(Layout), "com.switchboard.daemon", "_switchboard",
             Layout.CurrentLinkPath + "/bin/switchboard-daemon");
         Assert.Equal("true", job["KeepAlive"].Name.LocalName);
-        var sockets = Dictionary(job["Sockets"]);
-        var listener = Assert.Single(sockets);
-        Assert.Equal("https", listener.Key);
-        Assert.Equal("array", listener.Value.Name.LocalName);
-        Assert.Collection(listener.Value.Elements(),
-            first => CheckSocket(first, "127.0.0.1", "IPv4"),
-            second => CheckSocket(second, "::1", "IPv6"));
+        Assert.DoesNotContain("Sockets", job.Keys);
     }
 
     [Fact]
@@ -45,17 +39,6 @@ public sealed class LaunchdJobRendererTests
         Assert.Throws<ArgumentException>(() => LaunchdJobRenderer.RenderDetachedUpdaterPlist(Layout, "relative", staged));
         Assert.Throws<ArgumentException>(() => LaunchdJobRenderer.RenderDetachedUpdaterPlist(Layout, installer, staged + "/../other"));
         Assert.Throws<ArgumentException>(() => LaunchdJobRenderer.RenderDetachedUpdaterPlist(Layout, installer, Layout.RootPrefix + "-other/stage"));
-    }
-
-    private static void CheckSocket(XElement element, string address, string family)
-    {
-        var socket = Dictionary(element);
-        Assert.Equal(address, socket["SockNodeName"].Value);
-        Assert.Equal("7780", socket["SockServiceName"].Value);
-        Assert.Equal(family, socket["SockFamily"].Value);
-        Assert.Equal("stream", socket["SockType"].Value);
-        Assert.Equal("TCP", socket["SockProtocol"].Value);
-        Assert.Equal("true", socket["SockPassive"].Name.LocalName);
     }
 
     private static Dictionary<string, XElement> Job(string xml, string label, string user, params string[] arguments)

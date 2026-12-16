@@ -283,7 +283,7 @@ public sealed class Phase3TamperingAndUpdatesTests
         feed.Publish();
         var json = Encoding.UTF8.GetString(feed.Http.Manifest);
         feed.Http.Manifest = Encoding.UTF8.GetBytes(json.Replace("Release notes", "Different notes", StringComparison.Ordinal));
-        Assert.True(ReleaseManifest.ParseAndValidate(feed.Http.Manifest).IsSuccess);
+        Assert.True(ChannelManifest.ParseAndValidate(feed.Http.Manifest).IsSuccess);
         await AssertRefusedAsync(feed);
     }
 
@@ -429,11 +429,11 @@ public sealed class Phase3TamperingAndUpdatesTests
             var now = Clock.GetUtcNow();
             var sha = new string('a', 64);
             var zip = $"switchboard-{version}-osx-arm64.zip";
-            var artifact = new ReleaseArtifactRecord("osx-arm64", zip, 1234, sha, sha, sha, sha, sha,
-                "1.2.3", sha, sha, 512, $"{prefix}v{version}/{zip}");
-            var document = new ReleaseManifestDocument(1, version, ReleaseChannel.Stable, "0.9.0",
-                now.AddDays(-1), [artifact], "Release notes", sequence, expires ?? now.AddDays(1));
-            Http.Manifest = JsonSerializer.SerializeToUtf8Bytes(document, ReleaseJsonContext.Default.ReleaseManifestDocument);
+            var bundle = new BundleArtifactRecord("osx-arm64", sha, sha, sha, sha, "1.2.3", sha, sha, 512);
+            var artifact = new ChannelArtifactRecord(zip, 1234, sha, $"{prefix}v{version}/{zip}", bundle);
+            var document = new ChannelManifestDocument(2, version, ReleaseChannel.Stable, "0.9.0",
+                now.AddDays(-1), sequence, expires ?? now.AddDays(1), [artifact], "Release notes");
+            Http.Manifest = JsonSerializer.SerializeToUtf8Bytes(document, ReleaseJsonContext.Default.ChannelManifestDocument);
             Http.Signature = _key.SignData(Http.Manifest, HashAlgorithmName.SHA384,
                 DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         }

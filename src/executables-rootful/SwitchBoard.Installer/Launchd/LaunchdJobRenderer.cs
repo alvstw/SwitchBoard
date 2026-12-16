@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Xml.Linq;
 using SwitchBoard.Installer.Layout;
 
@@ -13,10 +12,10 @@ public static class LaunchdJobRenderer
     public static string RenderRootDaemonPlist(InstallerLayout layout) =>
         Render(RootLabel, InstallerLayout.RootUser, [layout.CurrentLinkPath + "/bin/switchboard-root"]);
 
+    // ADR-020: SwitchBoard.Daemon binds 127.0.0.1:7780 and [::1]:7780 directly in Kestrel rather than using
+    // launchd socket activation on unprivileged port 7780, keeping production and sandbox bind paths identical.
     public static string RenderDaemonPlist(InstallerLayout layout) =>
-        Render(DaemonLabel, InstallerLayout.ServiceUser, [layout.CurrentLinkPath + "/bin/switchboard-daemon"],
-            Key("Sockets"), new XElement("dict", Key("https"), new XElement("array",
-                Listener("127.0.0.1", "IPv4"), Listener("::1", "IPv6"))));
+        Render(DaemonLabel, InstallerLayout.ServiceUser, [layout.CurrentLinkPath + "/bin/switchboard-daemon"]);
 
     public static string RenderDetachedUpdaterPlist(InstallerLayout layout, string verifiedInstallerPath,
         string stagedRootScratchDir)
@@ -34,12 +33,6 @@ public static class LaunchdJobRenderer
             [verifiedInstallerPath, "upgrade", "--non-interactive", "--source", stagedRootScratchDir],
             Key("AbandonProcessGroup"), new XElement("true"));
     }
-
-    private static XElement Listener(string address, string family) => new("dict",
-        Key("SockNodeName"), Text(address),
-        Key("SockServiceName"), Text(InstallerLayout.DashboardPort.ToString(CultureInfo.InvariantCulture)),
-        Key("SockFamily"), Text(family), Key("SockType"), Text("stream"),
-        Key("SockProtocol"), Text("TCP"), Key("SockPassive"), new XElement("true"));
 
     private static XElement Key(string name) => new("key", name);
     private static XElement Text(string text) => new("string", text);

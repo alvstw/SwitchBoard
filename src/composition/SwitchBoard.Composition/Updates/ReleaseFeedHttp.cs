@@ -16,7 +16,7 @@ internal sealed class ReleaseFeedHttp(HttpMessageHandler? handler, TimeProvider 
     private const int MaxSignatureBytes = 4_096;
     private readonly HttpClient _client = new(handler ?? CreateHandler()) { Timeout = Timeout.InfiniteTimeSpan };
 
-    internal async ValueTask<Result<ReleaseManifest>> FetchAsync(string feedBaseUrl, ReleaseChannel channel,
+    internal async ValueTask<Result<ChannelManifest>> FetchAsync(string feedBaseUrl, ReleaseChannel channel,
         ReleaseTrustRing trustRing, CancellationToken cancellationToken)
     {
         var path = $"{feedBaseUrl}/channels/{channel.ToString().ToLowerInvariant()}";
@@ -37,7 +37,7 @@ internal sealed class ReleaseFeedHttp(HttpMessageHandler? handler, TimeProvider 
             }
 
             deadline.Token.ThrowIfCancellationRequested();
-            return ReleaseSignatureVerifier.VerifyManifest(manifest.Value.Span, signature.Value.Span, trustRing);
+            return ReleaseSignatureVerifier.VerifyChannelManifest(manifest.Value.Span, signature.Value.Span, trustRing);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {

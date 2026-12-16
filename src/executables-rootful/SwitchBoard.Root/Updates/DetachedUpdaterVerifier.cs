@@ -7,10 +7,10 @@ using SwitchBoard.Root.Storage;
 
 namespace SwitchBoard.Root.Updates;
 
-public sealed record VerifiedUpdateHandoff(ReleaseVersion TargetVersion, ReleaseArtifactRecord Artifact, long? ManifestSequence);
+public sealed record VerifiedUpdateHandoff(ReleaseVersion TargetVersion, ChannelArtifactRecord Artifact, long ManifestSequence);
 internal sealed record EngineBinaryDocument(int SchemaVersion, EngineBinarySource Source, string PinnedSha256Hex,
     string VersionLabel, string BundledVersionAtSet, DateTimeOffset SetAtUtc);
-internal sealed record ReleaseSlot(string Version, ReleaseArtifactRecord Artifact, EngineBinaryDocument Engine);
+internal sealed record ReleaseSlot(string Version, BundleArtifactRecord Artifact, EngineBinaryDocument Engine);
 internal sealed record ReleaseState(int SchemaVersion, ReleaseSlot Current, ReleaseSlot? Previous,
     DateTimeOffset InstalledAtUtc, long? LastManifestSequence = null);
 
@@ -54,21 +54,15 @@ public sealed class DetachedUpdaterVerifier(RootLayout layout, RootFilesystem fi
             return trust.Error;
         }
 
-        var verified = ReleaseSignatureVerifier.VerifyManifest(manifestBytes, signatureBytes, trust.Value);
+        var verified = ReleaseSignatureVerifier.VerifyChannelManifest(manifestBytes, signatureBytes, trust.Value);
         if (!verified.TryGetValue(out var manifest))
         {
             return verified.Error;
         }
 
         // SECURITY INVARIANT: INV-SIGNED-RELEASES
-        // Detached update handoff requires mandatory channel freshness fields and pinned download origins.
-        if (manifest.ManifestSequence is null || manifest.ExpiresAtUtc is null ||
-            manifest.Artifacts.Any(static artifact => artifact.DownloadUrl is null))
-        {
-            return new SecurityViolationError("Detached update verification requires a sequence, expiry, and pinned artifact download URLs.");
-        }
-
-        if (manifest.ValidateChannelFreshness(clock.GetUtcNow(), lastObservedSequence, _requiredDownloadUrlPrefix).TryGetError(out var freshness))
+        // Detached update handoff enforces mandatory channel freshness and pinned download origins.
+        if (manifest.ValidateFreshness(clock.GetUtcNow(), lastObservedSequence, _requiredDownloadUrlPrefix).TryGetError(out var freshness))
         {
             return freshness;
         }

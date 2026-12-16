@@ -24,8 +24,7 @@ public sealed record DaemonOptions
         get => field ?? Path.Combine(BaseDir, SandboxRoot is null ? "current/dashboard" : "dashboard");
         init => field = value is null ? null : PhysicalPath(value);
     }
-    public string LaunchdSocketName { get; init; } = "https";
-    public bool UseLaunchdSocketActivation => SandboxRoot is null;
+    public bool BindDualLoopback { get; init; }
     public bool AllowOwnUidOnControlSocket => SandboxRoot is not null;
     public SwitchBoardRuntimeOptions Runtime
     {

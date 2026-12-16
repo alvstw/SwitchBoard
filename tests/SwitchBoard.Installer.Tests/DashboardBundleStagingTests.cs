@@ -26,12 +26,12 @@ public sealed class DashboardBundleStagingTests
     {
         var original = Manifest(null);
         Assert.DoesNotContain("dashboardAssets", Encoding.UTF8.GetString(original));
-        var parsed = ReleaseManifest.ParseAndValidate(original).Value;
-        Assert.Null(Assert.Single(parsed.Artifacts).DashboardAssets);
-        Assert.Equal(original, JsonSerializer.SerializeToUtf8Bytes(parsed.Document, ReleaseJsonContext.Default.ReleaseManifestDocument));
+        var parsed = BundleManifest.ParseAndValidate(original).Value;
+        Assert.Null(parsed.Artifact.DashboardAssets);
+        Assert.Equal(original, JsonSerializer.SerializeToUtf8Bytes(parsed.Document, ReleaseJsonContext.Default.BundleManifestDocument));
 
-        var signed = ReleaseManifest.ParseAndValidate(Manifest(Assets)).Value;
-        Assert.Equal(Assets, Assert.Single(signed.Artifacts).DashboardAssets);
+        var signed = BundleManifest.ParseAndValidate(Manifest(Assets)).Value;
+        Assert.Equal(Assets, signed.Artifact.DashboardAssets);
     }
 
     [Fact]
@@ -39,10 +39,10 @@ public sealed class DashboardBundleStagingTests
     {
         string[] extensions = ["html", "js", "mjs", "css", "svg", "png", "ico", "woff2", "json", "txt"];
         var files = extensions.Select(extension => Asset($"dashboard/assets/styles/app-1_A.{extension}"));
-        Assert.True(ReleaseManifest.ParseAndValidate(Manifest([Asset(Index), .. files])).IsSuccess);
+        Assert.True(BundleManifest.ParseAndValidate(Manifest([Asset(Index), .. files])).IsSuccess);
 
         var entries = Enumerable.Range(1, 255).Select(i => Asset($"dashboard/{i}.js")).ToArray();
-        Assert.True(ReleaseManifest.ParseAndValidate(Manifest([Asset(Index), .. entries])).IsSuccess);
+        Assert.True(BundleManifest.ParseAndValidate(Manifest([Asset(Index), .. entries])).IsSuccess);
         Reject([Asset(Index), .. entries, Asset(Script)]);
         Reject([]);
         Reject([Asset(Script)]);
@@ -52,7 +52,7 @@ public sealed class DashboardBundleStagingTests
         Reject([Asset(Index) with { Sha256Hex = "bad" }]);
         Reject([Asset(Index) with { SizeBytes = 0 }]);
         Reject([Asset(Index) with { SizeBytes = 8 * 1024 * 1024 + 1 }]);
-        Assert.True(ReleaseManifest.ParseAndValidate(Manifest([Asset(Index) with { SizeBytes = 8 * 1024 * 1024 }])).IsSuccess);
+        Assert.True(BundleManifest.ParseAndValidate(Manifest([Asset(Index) with { SizeBytes = 8 * 1024 * 1024 }])).IsSuccess);
     }
 
     [Theory]
@@ -152,7 +152,7 @@ public sealed class DashboardBundleStagingTests
     {
         using var bundle = new Bundle();
         var installer = bundle.Sign();
-        File.WriteAllBytes(bundle.Source + "/release-manifest.json", Manifest([Asset(Index)]));
+        File.WriteAllBytes(bundle.Source + "/" + BundleManifest.FileName, Manifest([Asset(Index)]));
         Assert.IsType<SecurityViolationError>(installer.Install(bundle.Options).Error);
         Assert.False(Directory.Exists(bundle.Release));
     }
@@ -204,7 +204,7 @@ public sealed class DashboardBundleStagingTests
     }
 
     private static void Reject(IReadOnlyList<ReleaseAssetRecord> assets) =>
-        Assert.IsType<InvalidValueError>(ReleaseManifest.ParseAndValidate(Manifest(assets)).Error);
+        Assert.IsType<InvalidValueError>(BundleManifest.ParseAndValidate(Manifest(assets)).Error);
 
     private static void Success(UnitResult result) =>
         Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
@@ -218,12 +218,12 @@ public sealed class DashboardBundleStagingTests
         var engine = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
             ? MihomoReleaseCatalog.Arm64 : MihomoReleaseCatalog.X64;
         var rid = engine.RuntimeIdentifier;
-        var artifact = new ReleaseArtifactRecord(rid, $"switchboard-{Version}-{rid}.zip", 1, new string('a', 64),
+        var artifact = new BundleArtifactRecord(rid,
             Hash("bin/switchboard-installer"), Hash("bin/switchboard-root"), Hash("bin/switchboard-daemon"),
             Hash("bin/switchboard"), engine.Version, engine.ArchiveSha256Hex, Hash("engine/mihomo"),
             Content("engine/mihomo").Length, DashboardAssets: assets);
-        var document = new ReleaseManifestDocument(1, Version, ReleaseChannel.Stable, "1.0.0", Clock.GetUtcNow(), [artifact]);
-        return JsonSerializer.SerializeToUtf8Bytes(document, ReleaseJsonContext.Default.ReleaseManifestDocument);
+        var document = new BundleManifestDocument(2, Version, ReleaseChannel.Stable, "1.0.0", Clock.GetUtcNow(), artifact);
+        return JsonSerializer.SerializeToUtf8Bytes(document, ReleaseJsonContext.Default.BundleManifestDocument);
     }
 
     private sealed class Bundle : IDisposable
@@ -246,7 +246,7 @@ public sealed class DashboardBundleStagingTests
         internal SandboxSystem Files { get; }
         internal string Source => _layout.RootPrefix + "/source";
         internal string Release => _layout.ReleasesDir + "/" + Version;
-        internal InstallerOptions Options => new(SourceDirectory: Source);
+        internal InstallerOptions Options => new(SourcePath: Source);
         internal InstalledRelease Current => new InstallerStateStore(Files, _layout).ReadReleaseState()!.Current;
         internal ReleaseStaging Staging => new(Files, _layout, Clock, null);
 
@@ -263,8 +263,8 @@ public sealed class DashboardBundleStagingTests
 
             using var key = ECDsa.Create(ECCurve.NamedCurves.nistP384);
             var bytes = Manifest(assets ?? Assets);
-            File.WriteAllBytes(Source + "/release-manifest.json", bytes);
-            File.WriteAllBytes(Source + "/release-manifest.sig", ReleaseSignatureVerifier.SignManifestForTooling(bytes, "active", key).Value);
+            File.WriteAllBytes(Source + "/" + BundleManifest.FileName, bytes);
+            File.WriteAllBytes(Source + "/" + BundleManifest.SignatureFileName, ReleaseSignatureVerifier.SignManifestForTooling(bytes, "active", key).Value);
             return new(Files, Clock, PinnedReleaseTrust.CreatePinnedTrustRing("active", key.ExportSubjectPublicKeyInfoPem()).Value);
         }
 

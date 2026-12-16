@@ -53,7 +53,7 @@ public sealed class DetachedUpdaterVerifierTests : IDisposable
         var bytes = Manifest();
         var signature = Sign(bytes);
         byte[] changed = [.. bytes, (byte)'\n'];
-        Assert.True(ReleaseManifest.ParseAndValidate(changed).IsSuccess);
+        Assert.True(ChannelManifest.ParseAndValidate(changed).IsSuccess);
         Assert.IsType<SecurityViolationError>(Verifier(_ring).Verify(changed, signature, Rid).Error);
     }
 
@@ -120,23 +120,23 @@ public sealed class DetachedUpdaterVerifierTests : IDisposable
     [Fact]
     public void MissingFreshnessOrUnpinnedDownloadOriginIsRefused()
     {
-        var noSequence = JsonSerializer.SerializeToUtf8Bytes(
-            new ReleaseManifestDocument(1, "1.2.0", ReleaseChannel.Stable, "1.0.0", Instant.AddHours(-1),
-                [Artifact("1.2.0", Rid)], ManifestSequence: null, ExpiresAtUtc: Instant.AddHours(1)),
-            ReleaseJsonContext.Default.ReleaseManifestDocument);
-        Assert.IsType<SecurityViolationError>(Verifier(_ring).Verify(noSequence, Sign(noSequence), Rid).Error);
+        var zeroSequence = JsonSerializer.SerializeToUtf8Bytes(
+            new ChannelManifestDocument(2, "1.2.0", ReleaseChannel.Stable, "1.0.0", Instant.AddHours(-1),
+                0, Instant.AddHours(1), [Artifact("1.2.0", Rid)]),
+            ReleaseJsonContext.Default.ChannelManifestDocument);
+        Assert.IsType<InvalidValueError>(Verifier(_ring).Verify(zeroSequence, Sign(zeroSequence), Rid).Error);
 
-        var noExpiry = JsonSerializer.SerializeToUtf8Bytes(
-            new ReleaseManifestDocument(1, "1.2.0", ReleaseChannel.Stable, "1.0.0", Instant.AddHours(-1),
-                [Artifact("1.2.0", Rid)], ManifestSequence: 11, ExpiresAtUtc: null),
-            ReleaseJsonContext.Default.ReleaseManifestDocument);
-        Assert.IsType<SecurityViolationError>(Verifier(_ring).Verify(noExpiry, Sign(noExpiry), Rid).Error);
+        var expiredBeforePublish = JsonSerializer.SerializeToUtf8Bytes(
+            new ChannelManifestDocument(2, "1.2.0", ReleaseChannel.Stable, "1.0.0", Instant.AddHours(-1),
+                11, Instant.AddHours(-2), [Artifact("1.2.0", Rid)]),
+            ReleaseJsonContext.Default.ChannelManifestDocument);
+        Assert.IsType<InvalidValueError>(Verifier(_ring).Verify(expiredBeforePublish, Sign(expiredBeforePublish), Rid).Error);
 
         var foreignOrigin = JsonSerializer.SerializeToUtf8Bytes(
-            new ReleaseManifestDocument(1, "1.2.0", ReleaseChannel.Stable, "1.0.0", Instant.AddHours(-1),
-                [Artifact("1.2.0", Rid, "https://github.com/other/SwitchBoard-releases/releases/download/v1.2.0/switchboard-1.2.0-osx-arm64.zip")],
-                ManifestSequence: 11, ExpiresAtUtc: Instant.AddHours(1)),
-            ReleaseJsonContext.Default.ReleaseManifestDocument);
+            new ChannelManifestDocument(2, "1.2.0", ReleaseChannel.Stable, "1.0.0", Instant.AddHours(-1),
+                11, Instant.AddHours(1),
+                [Artifact("1.2.0", Rid, "https://github.com/other/SwitchBoard-releases/releases/download/v1.2.0/switchboard-1.2.0-osx-arm64.zip")]),
+            ReleaseJsonContext.Default.ChannelManifestDocument);
         Assert.IsType<SecurityViolationError>(Verifier(_ring).Verify(foreignOrigin, Sign(foreignOrigin), Rid).Error);
     }
 
@@ -144,7 +144,7 @@ public sealed class DetachedUpdaterVerifierTests : IDisposable
 
     private void Install(string version, long sequence)
     {
-        var artifact = Artifact(version, Rid);
+        var artifact = BundleArtifact(Rid);
         var engine = new EngineBinaryDocument(1, EngineBinarySource.Bundled, artifact.EngineBinarySha256Hex,
             artifact.EngineVersion, artifact.EngineVersion, Instant);
         var slot = new ReleaseSlot(version, artifact, engine);
@@ -152,18 +152,20 @@ public sealed class DetachedUpdaterVerifierTests : IDisposable
             RootJsonContext.Default.ReleaseState);
     }
 
-    private static ReleaseArtifactRecord Artifact(string version, string rid, string? downloadUrl = null) =>
-        new(rid, $"switchboard-{version}-{rid}.zip", 8192, new('a', 64), new('b', 64), new('c', 64),
-            new('d', 64), new('e', 64), "1.19.0", new('f', 64), new('1', 64), 4096,
-            DownloadUrl: downloadUrl ?? $"{PinnedReleaseTrust.DefaultDownloadUrlPrefix}v{version}/switchboard-{version}-{rid}.zip");
+    private static BundleArtifactRecord BundleArtifact(string rid) =>
+        new(rid, new('b', 64), new('c', 64), new('d', 64), new('e', 64), "1.19.0", new('f', 64), new('1', 64), 4096);
+
+    private static ChannelArtifactRecord Artifact(string version, string rid, string? downloadUrl = null) =>
+        new($"switchboard-{version}-{rid}.zip", 8192, new('a', 64),
+            downloadUrl ?? $"{PinnedReleaseTrust.DefaultDownloadUrlPrefix}v{version}/switchboard-{version}-{rid}.zip",
+            BundleArtifact(rid));
 
     private static byte[] Manifest(string version = "1.2.0", long sequence = 11, DateTimeOffset? expires = null,
         ReleaseChannel channel = ReleaseChannel.Stable)
     {
-        var document = new ReleaseManifestDocument(1, version, channel, "1.0.0", Instant.AddHours(-1),
-            [Artifact(version, "osx-x64"), Artifact(version, Rid)], ManifestSequence: sequence,
-            ExpiresAtUtc: expires ?? Instant.AddHours(1));
-        return JsonSerializer.SerializeToUtf8Bytes(document, ReleaseJsonContext.Default.ReleaseManifestDocument);
+        var document = new ChannelManifestDocument(2, version, channel, "1.0.0", Instant.AddHours(-1),
+            sequence, expires ?? Instant.AddHours(1), [Artifact(version, "osx-x64"), Artifact(version, Rid)]);
+        return JsonSerializer.SerializeToUtf8Bytes(document, ReleaseJsonContext.Default.ChannelManifestDocument);
     }
 
     private byte[] Sign(byte[] bytes, string keyId = "active", ECDsa? key = null) =>

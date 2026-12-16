@@ -651,11 +651,11 @@ public sealed class OperationalScenarioIntegrationTests
         {
             const string zip = "switchboard-1.1.0-osx-arm64.zip";
             var sha = new string('a', 64);
-            var artifact = new ReleaseArtifactRecord("osx-arm64", zip, 1234, sha, sha, sha, sha, sha,
-                "1.2.3", sha, sha, 512, $"{prefix}v1.1.0/{zip}");
-            var manifest = new ReleaseManifestDocument(1, "1.1.0", ReleaseChannel.Stable, "0.9.0",
-                now.AddDays(-1), [artifact], "Fix\nrouting\u202etoday", sequence, expired ? now.AddMinutes(-1) : now.AddDays(1));
-            _manifest = JsonSerializer.SerializeToUtf8Bytes(manifest, ReleaseJsonContext.Default.ReleaseManifestDocument);
+            var bundle = new BundleArtifactRecord("osx-arm64", sha, sha, sha, sha, "1.2.3", sha, sha, 512);
+            var artifact = new ChannelArtifactRecord(zip, 1234, sha, $"{prefix}v1.1.0/{zip}", bundle);
+            var manifest = new ChannelManifestDocument(2, "1.1.0", ReleaseChannel.Stable, "0.9.0",
+                now.AddDays(-1), sequence, expired ? now.AddMinutes(-1) : now.AddDays(1), [artifact], "Fix\nrouting\u202etoday");
+            _manifest = JsonSerializer.SerializeToUtf8Bytes(manifest, ReleaseJsonContext.Default.ChannelManifestDocument);
             Signature = key.SignData(_manifest, HashAlgorithmName.SHA384, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         }
 

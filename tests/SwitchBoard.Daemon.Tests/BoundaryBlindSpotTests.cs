@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
@@ -64,113 +63,7 @@ public sealed class BoundaryBlindSpotTests
     }
 
     [Fact]
-    public void LaunchdSocketActivatorAcceptsOnlyLoopbackOnProductionPort()
-    {
-        Assert.True(LaunchdSocketActivator.IsExpectedAddress(MakeSockAddrIn(IPAddress.Loopback, DaemonOptions.ProductionPort)));
-        Assert.True(LaunchdSocketActivator.IsExpectedAddress(MakeSockAddrIn6(IPAddress.IPv6Loopback, DaemonOptions.ProductionPort)));
-
-        // Wrong port, wildcard bindings, LAN/link-local addresses, and malformed Darwin sockaddr headers must fail closed.
-        Assert.False(LaunchdSocketActivator.IsExpectedAddress(MakeSockAddrIn(IPAddress.Loopback, DaemonOptions.ProductionPort + 1)));
-        Assert.False(LaunchdSocketActivator.IsExpectedAddress(MakeSockAddrIn6(IPAddress.IPv6Loopback, DaemonOptions.ProductionPort + 1)));
-        Assert.False(LaunchdSocketActivator.IsExpectedAddress(MakeSockAddrIn(IPAddress.Any, DaemonOptions.ProductionPort)));
-        Assert.False(LaunchdSocketActivator.IsExpectedAddress(MakeSockAddrIn(IPAddress.Parse("192.168.1.10"), DaemonOptions.ProductionPort)));
-        Assert.False(LaunchdSocketActivator.IsExpectedAddress(MakeSockAddrIn6(IPAddress.IPv6Any, DaemonOptions.ProductionPort)));
-        Assert.False(LaunchdSocketActivator.IsExpectedAddress(MakeSockAddrIn6(IPAddress.Parse("fe80::1"), DaemonOptions.ProductionPort)));
-
-        var badLen = MakeSockAddrIn(IPAddress.Loopback, DaemonOptions.ProductionPort);
-        badLen[0] = 15;
-        Assert.False(LaunchdSocketActivator.IsExpectedAddress(badLen));
-
-        var badFamily = MakeSockAddrIn(IPAddress.Loopback, DaemonOptions.ProductionPort);
-        badFamily[1] = 30;
-        Assert.False(LaunchdSocketActivator.IsExpectedAddress(badFamily));
-
-        Assert.False(LaunchdSocketActivator.IsExpectedAddress(new byte[8]));
-        Assert.False(LaunchdSocketActivator.IsLoopbackListener(-1));
-
-        // Live Darwin getsockname P/Invoke check: a loopback TCP listener on an ephemeral port (!= 7780) is rejected.
-        using var ephemeral = new TcpListener(IPAddress.Loopback, 0);
-        ephemeral.Start();
-        var port = ((IPEndPoint)ephemeral.LocalEndpoint).Port;
-        if (port != DaemonOptions.ProductionPort)
-        {
-            Assert.False(LaunchdSocketActivator.IsLoopbackListener((int)ephemeral.Server.Handle));
-        }
-
-        GC.KeepAlive(ephemeral);
-    }
-
-    [Fact]
-    public void LaunchdSocketActivatorValidatesLiveDarwinListeningSocketsAndRejectsNonListeningSockets()
-    {
-        var (ipv4Listener, ipv6Listener, port) = BindDualLoopbackListeners();
-        using (ipv4Listener)
-        using (ipv6Listener)
-        {
-            Assert.True(LaunchdSocketActivator.IsListeningLoopbackTcpSocket((int)ipv4Listener.Handle, port));
-            Assert.True(LaunchdSocketActivator.IsListeningLoopbackTcpSocket((int)ipv6Listener.Handle, port));
-            Assert.False(LaunchdSocketActivator.IsListeningLoopbackTcpSocket((int)ipv4Listener.Handle, port == 65535 ? port - 1 : port + 1));
-
-            // Bound-but-not-listening TCP sockets on both families must fail closed (TSI_S_CLOSED != TSI_S_LISTEN).
-            using var boundOnlyV4 = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            boundOnlyV4.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            var boundV4Port = ((IPEndPoint)boundOnlyV4.LocalEndPoint!).Port;
-            Assert.False(LaunchdSocketActivator.IsListeningLoopbackTcpSocket((int)boundOnlyV4.Handle, boundV4Port));
-
-            using var boundOnlyV6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = false };
-            boundOnlyV6.Bind(new IPEndPoint(IPAddress.IPv6Loopback, 0));
-            var boundV6Port = ((IPEndPoint)boundOnlyV6.LocalEndPoint!).Port;
-            Assert.False(LaunchdSocketActivator.IsListeningLoopbackTcpSocket((int)boundOnlyV6.Handle, boundV6Port));
-
-            // Connected TCP client and accepted server sockets must fail closed (TSI_S_ESTABLISHED != TSI_S_LISTEN).
-            using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            client.Connect(IPAddress.Loopback, port);
-            using var accepted = ipv4Listener.Accept();
-            Assert.False(LaunchdSocketActivator.IsListeningLoopbackTcpSocket((int)client.Handle, ((IPEndPoint)client.LocalEndPoint!).Port));
-            Assert.False(LaunchdSocketActivator.IsListeningLoopbackTcpSocket((int)accepted.Handle, port));
-
-            // Bound UDP datagram sockets must fail closed.
-            using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            udp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            Assert.False(LaunchdSocketActivator.IsListeningLoopbackTcpSocket((int)udp.Handle, ((IPEndPoint)udp.LocalEndPoint!).Port));
-
-            // Wildcard listening sockets (0.0.0.0 and ::) must fail closed.
-            using var wildcardV4 = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            wildcardV4.Bind(new IPEndPoint(IPAddress.Any, 0));
-            wildcardV4.Listen(4);
-            Assert.False(LaunchdSocketActivator.IsListeningLoopbackTcpSocket((int)wildcardV4.Handle, ((IPEndPoint)wildcardV4.LocalEndPoint!).Port));
-
-            using var wildcardV6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = false };
-            wildcardV6.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
-            wildcardV6.Listen(4);
-            Assert.False(LaunchdSocketActivator.IsListeningLoopbackTcpSocket((int)wildcardV6.Handle, ((IPEndPoint)wildcardV6.LocalEndPoint!).Port));
-
-            // Duplicate address family must be rejected atomically before any listener is kept.
-            using var duplicateActivator = new LaunchdSocketActivator();
-            var dupError = Assert.Throws<IOException>(() =>
-                duplicateActivator.AcquireForTesting(
-                    [LaunchdSocketActivator.DuplicateDescriptorForTesting((int)ipv4Listener.Handle),
-                     LaunchdSocketActivator.DuplicateDescriptorForTesting((int)ipv4Listener.Handle)], port));
-            Assert.Contains("Duplicate HTTPS listener family", dupError.Message, StringComparison.Ordinal);
-
-            // Mixing a valid listening socket with a non-listening socket must reject the entire set.
-            using var mixedActivator = new LaunchdSocketActivator();
-            var mixedError = Assert.Throws<IOException>(() =>
-                mixedActivator.AcquireForTesting(
-                    [LaunchdSocketActivator.DuplicateDescriptorForTesting((int)ipv4Listener.Handle),
-                     LaunchdSocketActivator.DuplicateDescriptorForTesting((int)boundOnlyV4.Handle)], port));
-            Assert.Contains("Unexpected HTTPS listener address", mixedError.Message, StringComparison.Ordinal);
-
-            // Both valid listening dual-loopback sockets succeed together.
-            using var validActivator = new LaunchdSocketActivator();
-            validActivator.AcquireForTesting(
-                [LaunchdSocketActivator.DuplicateDescriptorForTesting((int)ipv4Listener.Handle),
-                 LaunchdSocketActivator.DuplicateDescriptorForTesting((int)ipv6Listener.Handle)], port);
-        }
-    }
-
-    [Fact]
-    public async Task SwitchBoardDaemonHostServesTlsOverPreBoundDualLoopbackSocketsFromPemFiles()
+    public async Task SwitchBoardDaemonHostServesTlsDirectlyOnDualLoopbackFromPemFilesAndRejectsInvalidBindOptions()
     {
         var sandboxRoot = "/private/tmp/sb-l-" + Guid.NewGuid().ToString("N")[..10];
         Directory.CreateDirectory(sandboxRoot);
@@ -186,34 +79,26 @@ public sealed class BoundaryBlindSpotTests
             File.WriteAllText(leafKeyPath, generated.LeafKey.ExportPkcs8PrivateKeyPem());
             var expectedSpkiHash = Convert.ToHexStringLower(SHA256.HashData(generated.LeafCertificate.PublicKey.ExportSubjectPublicKeyInfo()));
 
-            var (ipv4Listener, ipv6Listener, port) = BindDualLoopbackListeners();
-            int fd4, fd6;
-            using (ipv4Listener)
-            using (ipv6Listener)
-            {
-                fd4 = LaunchdSocketActivator.DuplicateDescriptorForTesting((int)ipv4Listener.Handle);
-                fd6 = LaunchdSocketActivator.DuplicateDescriptorForTesting((int)ipv6Listener.Handle);
-            }
-
+            var port = ReserveFreeDualLoopbackPort();
             var options = new DaemonOptions
             {
                 SandboxRoot = sandboxRoot,
                 Runtime = SwitchBoardRuntimeOptions.ForSandboxRoot(sandboxRoot, clock),
                 HttpsPort = port,
+                BindDualLoopback = true,
                 LeafCertificatePath = leafPemPath,
                 LeafPrivateKeyPath = leafKeyPath,
                 OverrideCertificate = null,
             };
             var runtime = SwitchBoardRuntime.Create(options.Runtime);
-            await using var host = SwitchBoardDaemonHost.CreateForLaunchdActivationTest(
-                options, runtime, () => [fd4, fd6], port);
+            await using var host = new SwitchBoardDaemonHost(options, runtime);
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             var started = await host.StartAsync(timeout.Token);
             Assert.True(started.IsSuccess, started.IsFailure ? $"{started.Error.Code}: {started.Error.Message}" : null);
             Assert.Equal(port, host.BoundHttpsPort);
 
-            // Prove real TLS handshakes + HTTP /health responses succeed over BOTH pre-bound IPv4 and IPv6 descriptors.
+            // Prove real TLS handshakes + HTTP /health responses succeed directly over BOTH 127.0.0.1 and [::1].
             foreach (var address in new[] { IPAddress.Loopback, IPAddress.IPv6Loopback })
             {
                 using var tcp = new TcpClient(address.AddressFamily);
@@ -230,6 +115,30 @@ public sealed class BoundaryBlindSpotTests
                 Assert.NotNull(statusLine);
                 Assert.StartsWith("HTTP/1.1 200", statusLine, StringComparison.Ordinal);
             }
+
+            // Stopping the host must close the listeners immediately (ECONNREFUSED, zero hung connections).
+            await host.StopAsync(timeout.Token);
+            foreach (var address in new[] { IPAddress.Loopback, IPAddress.IPv6Loopback })
+            {
+                using var probe = new TcpClient(address.AddressFamily);
+                await Assert.ThrowsAsync<SocketException>(() => probe.ConnectAsync(address, port, timeout.Token).AsTask());
+            }
+
+            // Production options must refuse non-7780 ports and BindDualLoopback requires an explicit non-zero port.
+            var badProdOptions = new DaemonOptions
+            {
+                SandboxRoot = null,
+                HttpsPort = 7781,
+                Runtime = SwitchBoardRuntimeOptions.ForSandboxRoot(sandboxRoot, clock),
+            };
+            await using var badProdHost = new SwitchBoardDaemonHost(badProdOptions, SwitchBoardRuntime.Create(badProdOptions.Runtime));
+            var badProdResult = await badProdHost.StartAsync(timeout.Token);
+            Assert.True(badProdResult.IsFailure);
+
+            var badDualOptions = options with { HttpsPort = 0, BindDualLoopback = true };
+            await using var badDualHost = new SwitchBoardDaemonHost(badDualOptions, SwitchBoardRuntime.Create(badDualOptions.Runtime));
+            var badDualResult = await badDualHost.StartAsync(timeout.Token);
+            Assert.True(badDualResult.IsFailure);
         }
         finally
         {
@@ -262,18 +171,6 @@ public sealed class BoundaryBlindSpotTests
             Assert.Contains("load-tls-certificate", certFailure.Error.Message, StringComparison.Ordinal);
             Assert.DoesNotContain("super-secret-leaf-name", certFailure.Error.Message, StringComparison.Ordinal);
 
-            // Invalid non-listening descriptor fails at launchd-socket-activation with exact safe reason.
-            using var boundOnly = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            boundOnly.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            var boundPort = ((IPEndPoint)boundOnly.LocalEndPoint!).Port;
-            var activationRuntime = SwitchBoardRuntime.Create(options.Runtime);
-            await using var activationHost = SwitchBoardDaemonHost.CreateForLaunchdActivationTest(
-                options, activationRuntime, () => [LaunchdSocketActivator.DuplicateDescriptorForTesting((int)boundOnly.Handle)], boundPort);
-            var activationFailure = await activationHost.StartAsync();
-            Assert.True(activationFailure.IsFailure);
-            Assert.Contains("launchd-socket-activation", activationFailure.Error.Message, StringComparison.Ordinal);
-            Assert.Contains("Expected a listening TCP socket.", activationFailure.Error.Message, StringComparison.Ordinal);
-
             // Syslog sanitizer strips format specifiers, control chars, and bounds length.
             var sanitized = DaemonDiagnosticLog.SanitizeForSyslog("stage 'test' %s%n%x\r\n\0" + new string('a', 400));
             Assert.DoesNotContain('%', sanitized);
@@ -288,37 +185,25 @@ public sealed class BoundaryBlindSpotTests
         }
     }
 
-    private static (Socket Ipv4, Socket Ipv6, int Port) BindDualLoopbackListeners()
+    private static int ReserveFreeDualLoopbackPort()
     {
         for (var attempt = 0; attempt < 16; attempt++)
         {
-            var ipv4 = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            using var ipv4 = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            ipv4.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            var port = ((IPEndPoint)ipv4.LocalEndPoint!).Port;
+            using var ipv6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = false };
             try
             {
-                ipv4.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-                ipv4.Listen(16);
-                var port = ((IPEndPoint)ipv4.LocalEndPoint!).Port;
-                var ipv6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = false };
-                try
-                {
-                    ipv6.Bind(new IPEndPoint(IPAddress.IPv6Loopback, port));
-                    ipv6.Listen(16);
-                    return (ipv4, ipv6, port);
-                }
-                catch (SocketException)
-                {
-                    ipv6.Dispose();
-                    ipv4.Dispose();
-                }
+                ipv6.Bind(new IPEndPoint(IPAddress.IPv6Loopback, port));
+                return port;
             }
-            catch
+            catch (SocketException)
             {
-                ipv4.Dispose();
-                throw;
             }
         }
 
-        throw new IOException("Could not bind a matching ephemeral port on both 127.0.0.1 and [::1].");
+        throw new IOException("Could not find a matching free port on both 127.0.0.1 and [::1].");
     }
 
     [Fact]
@@ -516,25 +401,5 @@ public sealed class BoundaryBlindSpotTests
         var growthBytes = afterRss - beforeRss;
         Assert.True(growthBytes < 32L * 1024 * 1024,
             $"Unexpected process working-set growth across 10,000 plist reads: {growthBytes / (1024.0 * 1024.0):F2} MiB.");
-    }
-
-    private static byte[] MakeSockAddrIn(IPAddress address, int port)
-    {
-        var raw = new byte[16];
-        raw[0] = 16;
-        raw[1] = 2; // AF_INET
-        BinaryPrimitives.WriteUInt16BigEndian(raw.AsSpan(2, 2), (ushort)port);
-        address.GetAddressBytes().CopyTo(raw, 4);
-        return raw;
-    }
-
-    private static byte[] MakeSockAddrIn6(IPAddress address, int port)
-    {
-        var raw = new byte[28];
-        raw[0] = 28;
-        raw[1] = 30; // AF_INET6
-        BinaryPrimitives.WriteUInt16BigEndian(raw.AsSpan(2, 2), (ushort)port);
-        address.GetAddressBytes().CopyTo(raw, 8);
-        return raw;
     }
 }

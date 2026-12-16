@@ -21,7 +21,7 @@ public sealed record EngineBinaryStateDocument(int SchemaVersion, EngineBinarySo
         : throw new InvalidDataException("Invalid engine state schema or timestamp.");
 }
 
-public sealed record InstalledRelease(string Version, ReleaseArtifactRecord Artifact, EngineBinaryStateDocument Engine)
+public sealed record InstalledRelease(string Version, BundleArtifactRecord Artifact, EngineBinaryStateDocument Engine)
 {
     internal ReleaseVersion ParsedVersion() => InstallerStateStore.Require(ReleaseVersion.Parse(Version));
     internal void Validate()

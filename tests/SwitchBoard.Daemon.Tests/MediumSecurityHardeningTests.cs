@@ -646,13 +646,15 @@ public sealed class MediumSecurityHardeningTests
 
         public void Set(ECDsa key, DateTimeOffset now, string version, ReleaseChannel channel, long sequence)
         {
-            var artifact = new ReleaseArtifactRecord(
-                "osx-arm64", $"switchboard-{version}-osx-arm64.zip", 4096, new('a', 64), new('b', 64),
-                new('c', 64), new('d', 64), new('e', 64), "v1.19.35", new('f', 64), new('1', 64), 2048,
-                $"{PinnedReleaseTrust.DefaultDownloadUrlPrefix}v{version}/switchboard-{version}-osx-arm64.zip");
-            var doc = new ReleaseManifestDocument(1, version, channel, "1.0.0", now.AddMinutes(-5),
-                [artifact], "Notes", sequence, now.AddHours(24));
-            _manifest = JsonSerializer.SerializeToUtf8Bytes(doc, ReleaseJsonContext.Default.ReleaseManifestDocument);
+            var bundle = new BundleArtifactRecord(
+                "osx-arm64", new('b', 64), new('c', 64), new('d', 64), new('e', 64), "v1.19.35", new('f', 64), new('1', 64), 2048);
+            var artifact = new ChannelArtifactRecord(
+                $"switchboard-{version}-osx-arm64.zip", 4096, new('a', 64),
+                $"{PinnedReleaseTrust.DefaultDownloadUrlPrefix}v{version}/switchboard-{version}-osx-arm64.zip",
+                bundle);
+            var doc = new ChannelManifestDocument(2, version, channel, "1.0.0", now.AddMinutes(-5),
+                sequence, now.AddHours(24), [artifact], "Notes");
+            _manifest = JsonSerializer.SerializeToUtf8Bytes(doc, ReleaseJsonContext.Default.ChannelManifestDocument);
             _signature = ReleaseSignatureVerifier.SignManifestForTooling(_manifest, "active", key).Value;
         }
 

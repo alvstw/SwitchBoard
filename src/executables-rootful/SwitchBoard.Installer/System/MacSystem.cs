@@ -35,6 +35,17 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
         (user == RootUser ? 0 : Id("/Users/" + user, "UniqueID"),
          group == WheelGroup ? 0 : Id("/Groups/" + group, "PrimaryGroupID"));
 
+    public string? GetConsoleUser()
+    {
+        // /dev/console is a character device owned by the logged-in GUI desktop user (>= 500, excluding nobody),
+        // or root (0) at loginwindow.
+        return Native.LinkStatus("/dev/console", out var status) == 0 &&
+            status.IsCharacterDevice &&
+            status.Owner is >= 500 and < 65534
+            ? Native.TryGetUserName(status.Owner)
+            : null;
+    }
+
     private uint Id(string record, string key)
     {
         if (!_ids.TryGetValue(record, out var value))

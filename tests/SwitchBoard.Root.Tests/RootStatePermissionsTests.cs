@@ -95,7 +95,7 @@ public sealed class RootStatePermissionsTests : IDisposable
     private Func<Result<VerifiedUpdateHandoff>> PrepareSignedUpdate()
     {
         var files = _sandbox.Files;
-        var installed = Artifact("1.1.0");
+        var installed = BundleArtifact();
         var engine = new EngineBinaryDocument(1, EngineBinarySource.Bundled, installed.EngineBinarySha256Hex,
             installed.EngineVersion, installed.EngineVersion, Instant);
         var slot = new ReleaseSlot("1.1.0", installed, engine);
@@ -104,9 +104,9 @@ public sealed class RootStatePermissionsTests : IDisposable
         files.Write(_layout.UpdatePolicyPath, new UpdatePolicyDocument(1, ReleaseChannel.Stable,
             UpdateMode.DownloadAndNotify, Instant), ReleaseJsonContext.Default.UpdatePolicyDocument);
 
-        var document = new ReleaseManifestDocument(1, "1.2.0", ReleaseChannel.Stable, "1.0.0", Instant.AddHours(-1),
-            [Artifact("1.2.0")], ManifestSequence: 11, ExpiresAtUtc: Instant.AddHours(1));
-        var manifest = JsonSerializer.SerializeToUtf8Bytes(document, ReleaseJsonContext.Default.ReleaseManifestDocument);
+        var document = new ChannelManifestDocument(2, "1.2.0", ReleaseChannel.Stable, "1.0.0", Instant.AddHours(-1),
+            11, Instant.AddHours(1), [Artifact("1.2.0")]);
+        var manifest = JsonSerializer.SerializeToUtf8Bytes(document, ReleaseJsonContext.Default.ChannelManifestDocument);
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP384);
         var ring = PinnedReleaseTrust.CreatePinnedTrustRing("active", key.ExportSubjectPublicKeyInfoPem()).Value;
         var signature = ReleaseSignatureVerifier.SignManifestForTooling(manifest, "active", key).Value;
@@ -114,10 +114,13 @@ public sealed class RootStatePermissionsTests : IDisposable
         return () => verifier.Verify(manifest, signature, Rid);
     }
 
-    private static ReleaseArtifactRecord Artifact(string version) =>
-        new(Rid, $"switchboard-{version}-{Rid}.zip", 8192, new('a', 64), new('b', 64), new('c', 64),
-            new('d', 64), new('e', 64), "1.19.0", new('f', 64), new('1', 64), 4096,
-            DownloadUrl: $"{PinnedReleaseTrust.DefaultDownloadUrlPrefix}v{version}/switchboard-{version}-{Rid}.zip");
+    private static BundleArtifactRecord BundleArtifact() =>
+        new(Rid, new('b', 64), new('c', 64), new('d', 64), new('e', 64), "1.19.0", new('f', 64), new('1', 64), 4096);
+
+    private static ChannelArtifactRecord Artifact(string version) =>
+        new($"switchboard-{version}-{Rid}.zip", 8192, new('a', 64),
+            $"{PinnedReleaseTrust.DefaultDownloadUrlPrefix}v{version}/switchboard-{version}-{Rid}.zip",
+            BundleArtifact());
 
     private sealed class FixedClock : TimeProvider
     {

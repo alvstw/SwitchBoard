@@ -26,6 +26,8 @@ public class SandboxSystem : DarwinFiles, ISystem
     protected override void Record(string operation) => _operations.Add(operation);
     protected override (uint User, uint Group) Ownership(string user, string group) => (0, 0);
 
+    public virtual string? GetConsoleUser() => null;
+
     public void EnsureServiceAccountAndGroup() => Record("EnsureServiceAccountAndGroup _switchboard _switchboard_ops");
     public IReadOnlyList<string> ListOperators() => Exists(_members)
         ? Encoding.UTF8.GetString(ReadFileBounded(_members, 16384)).Split('\n', StringSplitOptions.RemoveEmptyEntries)

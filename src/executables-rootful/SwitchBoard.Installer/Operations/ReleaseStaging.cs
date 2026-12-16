@@ -13,10 +13,8 @@ using static SwitchBoard.Installer.Operations.InstallerStateStore;
 namespace SwitchBoard.Installer.Operations;
 
 public sealed record InstallerOptions(
-    string? SourceDirectory = null,
+    string? SourcePath = null,
     string? Version = null,
-    string? ManifestPath = null,
-    string? SignaturePath = null,
     bool TrustSystemCa = false,
     bool ResetEngineBinary = false,
     bool NonInteractive = false,
@@ -35,105 +33,107 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
     internal static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     // SECURITY INVARIANT: INV-SIGNED-RELEASES. Only a rehearsal with no external input may synthesize a bundle.
-    internal (InstalledRelease Release, long? ManifestSequence) Verify(InstallerOptions options, ReleaseState? installed,
-        UpdatePolicy policy)
+    internal (InstalledRelease Release, long? ManifestSequence, IReleasePackageReader? Package) Verify(
+        InstallerOptions options, ReleaseState? installed, UpdatePolicy policy)
     {
         long? manifestSequence = null;
         ReleaseVersion version;
         ReleaseVersion oldest;
-        ReleaseArtifactRecord artifact;
-        if (Synthetic(options))
+        BundleArtifactRecord artifact;
+        IReleasePackageReader? package = null;
+        try
         {
-            version = Require(ReleaseVersion.Parse(options.Version ?? (installed is null
-                ? "1.0.0" : $"1.0.{installed.Current.ParsedVersion().Patch + 1}")));
-            oldest = Require(ReleaseVersion.Parse("0.0.0"));
-            artifact = Fixture(version);
-        }
-        else
-        {
-            var trusted = system switch
+            if (Synthetic(options))
             {
-                MacSystem mac => mac.ReadTrustRing(),
-                { IsSandbox: true } => ring ?? Require(PinnedReleaseTrust.CreateCompiledTrustRing()),
-                _ => throw new InstallerFailure(new SecurityViolationError("No pinned release signing key is available.")),
-            };
-            var source = Source(options);
-            var manifestPath = options.ManifestPath is { } manifestFile
-                ? Path.GetFullPath(manifestFile) : source + "/release-manifest.json";
-            var signaturePath = options.SignaturePath is { } signatureFile
-                ? Path.GetFullPath(signatureFile) : source + "/release-manifest.sig";
-            var manifest = Require(ReleaseSignatureVerifier.VerifyManifest(
-                system.ReadExternalInputBounded(manifestPath, 256 * 1024),
-                system.ReadExternalInputBounded(signaturePath, 4096), trusted));
-            Require(manifest.ValidateChannelFreshness(clock.GetUtcNow(), installed?.LastManifestSequence));
-            manifestSequence = manifest.ManifestSequence;
-            if (!manifest.TryGetArtifact(Rid, out var found) ||
-                options.Version is not null && manifest.Version.ToString() != options.Version)
+                version = Require(ReleaseVersion.Parse(options.Version ?? (installed is null
+                    ? "1.0.0" : $"1.0.{installed.Current.ParsedVersion().Patch + 1}")));
+                oldest = Require(ReleaseVersion.Parse("0.0.0"));
+                artifact = Fixture(version);
+            }
+            else
             {
-                throw new InstallerFailure(new SecurityViolationError("The release version or runtime does not match."));
+                var trusted = system switch
+                {
+                    MacSystem mac => mac.ReadTrustRing(),
+                    { IsSandbox: true } => ring ?? Require(PinnedReleaseTrust.CreateCompiledTrustRing()),
+                    _ => throw new InstallerFailure(new SecurityViolationError("No pinned release signing key is available.")),
+                };
+                package = ReleasePackageReader.Open(system, Source(options));
+                var manifest = Require(ReleaseSignatureVerifier.VerifyBundleManifest(
+                    package.ReadManifestBytes(), package.ReadSignatureBytes(), trusted));
+                Require(manifest.ValidateSequence(installed?.LastManifestSequence));
+                manifestSequence = manifest.ManifestSequence;
+                if (manifest.Artifact.RuntimeIdentifier != Rid ||
+                    options.Version is not null && manifest.Version.ToString() != options.Version)
+                {
+                    throw new InstallerFailure(new SecurityViolationError("The release version or runtime does not match."));
+                }
+
+                version = manifest.Version;
+                oldest = manifest.OldestUpgradable;
+                artifact = manifest.Artifact;
             }
 
-            version = manifest.Version;
-            oldest = manifest.OldestUpgradable;
-            artifact = found;
-        }
-
-        // SECURITY INVARIANT: INV-SIGNED-RELEASES
-        // Fresh installs initialize channel subscription from the verified release's natural channel while
-        // still refusing dev builds; upgrades strictly enforce the persisted channel subscription.
-        var channel = installed is null ? version.NaturalChannel : policy.Channel;
-        if (!ReleaseChannelPolicy.Accepts(channel, version))
-        {
-            throw new InstallerFailure(new ForbiddenError("Release is outside the subscribed channel."));
-        }
-
-        var current = installed?.Current.Engine.Validate();
-        if (installed is not null)
-        {
-            Require(ReleaseChannelPolicy.ValidateUpgradeEligibility(installed.Current.ParsedVersion(), version, oldest, policy.Channel));
-            if (options.NonInteractive && (policy.Mode != UpdateMode.AutoApply || options.ResetEngineBinary))
+            // SECURITY INVARIANT: INV-SIGNED-RELEASES
+            // Fresh installs initialize channel subscription from the verified release's natural channel while
+            // still refusing dev builds; upgrades strictly enforce the persisted channel subscription.
+            var channel = installed is null ? version.NaturalChannel : policy.Channel;
+            if (!ReleaseChannelPolicy.Accepts(channel, version))
             {
-                throw new InstallerFailure(new ForbiddenError("Unattended upgrades require AutoApply and cannot reset the engine."));
+                throw new InstallerFailure(new ForbiddenError("Release is outside the subscribed channel."));
             }
-        }
 
-        var decision = EngineUpgradePolicy.Evaluate(current, artifact.EngineVersion, options.ResetEngineBinary,
-            options.NonInteractive, activeConfigCompatibleWithTargetEngine: true);
-        if (decision.Action == EngineUpgradeAction.BlockIncompatibleOverride)
+            var current = installed?.Current.Engine.Validate();
+            if (installed is not null)
+            {
+                Require(ReleaseChannelPolicy.ValidateUpgradeEligibility(installed.Current.ParsedVersion(), version, oldest, policy.Channel));
+                if (options.NonInteractive && (policy.Mode != UpdateMode.AutoApply || options.ResetEngineBinary))
+                {
+                    throw new InstallerFailure(new ForbiddenError("Unattended upgrades require AutoApply and cannot reset the engine."));
+                }
+            }
+
+            var decision = EngineUpgradePolicy.Evaluate(current, artifact.EngineVersion, options.ResetEngineBinary,
+                options.NonInteractive, activeConfigCompatibleWithTargetEngine: true);
+            if (decision.Action == EngineUpgradeAction.BlockIncompatibleOverride)
+            {
+                throw new InstallerFailure(new BusinessRuleError(decision.Reason));
+            }
+
+            var engine = decision.Action == EngineUpgradeAction.PreserveAdminOverride ? current! : Bundled(artifact);
+            return (new InstalledRelease(version.ToString(), artifact, EngineBinaryStateDocument.From(engine)), manifestSequence, package);
+        }
+        catch
         {
-            throw new InstallerFailure(new BusinessRuleError(decision.Reason));
+            package?.Dispose();
+            throw;
         }
-
-        var engine = decision.Action == EngineUpgradeAction.PreserveAdminOverride ? current! : Bundled(artifact);
-        return (new InstalledRelease(version.ToString(), artifact, EngineBinaryStateDocument.From(engine)), manifestSequence);
     }
 
-    internal EngineBinaryState Bundled(ReleaseArtifactRecord artifact) =>
+    internal EngineBinaryState Bundled(BundleArtifactRecord artifact) =>
         Require(EngineBinaryState.Create(EngineBinarySource.Bundled, artifact.EngineBinarySha256Hex,
             artifact.EngineVersion, artifact.EngineVersion, clock.GetUtcNow()));
 
-    private bool Synthetic(InstallerOptions options) => system.IsSandbox && options.SourceDirectory is null &&
-        options.ManifestPath is null && options.SignaturePath is null;
+    private bool Synthetic(InstallerOptions options) => system.IsSandbox && options.SourcePath is null;
 
     private static string Source(InstallerOptions options) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(
-        options.SourceDirectory ?? (options.ManifestPath is { } path ? Path.GetDirectoryName(Path.GetFullPath(path))! :
-            Path.Combine(AppContext.BaseDirectory, ".."))));
+        options.SourcePath ?? Path.Combine(AppContext.BaseDirectory, "..")));
 
     private static byte[] FixtureFile(string name, string version) =>
         Encoding.UTF8.GetBytes($"SwitchBoard sandbox only\n{name}\n{version}\n");
 
-    private static ReleaseArtifactRecord Fixture(ReleaseVersion version)
+    private static BundleArtifactRecord Fixture(ReleaseVersion version)
     {
         var text = version.ToString();
         var engine = FixtureFile("engine/mihomo", text);
         var descriptor = Rid == MihomoReleaseCatalog.Arm64RuntimeIdentifier ? MihomoReleaseCatalog.Arm64 : MihomoReleaseCatalog.X64;
-        return new(Rid, $"switchboard-{version}-{Rid}.zip", 1, Hash([0]),
+        return new(Rid,
             Hash(FixtureFile("bin/switchboard-installer", text)), Hash(FixtureFile("bin/switchboard-root", text)),
             Hash(FixtureFile("bin/switchboard-daemon", text)), Hash(FixtureFile("bin/switchboard", text)),
             descriptor.Version, descriptor.ArchiveSha256Hex, Hash(engine), engine.Length);
     }
 
-    private static (string Name, string Pin)[] Files(ReleaseArtifactRecord artifact) =>
+    private static (string Name, string Pin)[] Files(BundleArtifactRecord artifact) =>
     [
         ("bin/switchboard-root", artifact.RootBinarySha256Hex),
         ("bin/switchboard-daemon", artifact.DaemonBinarySha256Hex),
@@ -146,7 +146,7 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
     internal string EnginePath(InstalledRelease release) => DirectoryOf(release) + "/engine/" +
         (release.Engine.Source == EngineBinarySource.Bundled ? "mihomo" : "override-" + release.Engine.PinnedSha256Hex);
 
-    internal void Stage(InstallerOptions options, InstalledRelease target, InstalledRelease? previous)
+    internal void Stage(InstallerOptions options, InstalledRelease target, InstalledRelease? previous, IReleasePackageReader? package)
     {
         var dir = DirectoryOf(target);
         if (system.Exists(dir))
@@ -163,14 +163,14 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
             foreach (var (name, pin) in Files(target.Artifact))
             {
                 var bytes = Synthetic(options) ? FixtureFile(name, target.Version)
-                    : system.ReadExternalInputBounded(Source(options) + "/" + name, MaxBinary);
+                    : (package ?? throw new InvalidOperationException("Missing verified release package.")).ReadPayloadFile(name, MaxBinary);
                 PlaceBinary(dir + "/" + name, bytes, pin);
             }
 
             if (target.Artifact.DashboardAssets is { } assets)
             {
                 RequireDashboardBundle(assets);
-                var source = Source(options);
+                var reader = package ?? throw new InvalidOperationException("Missing verified release package.");
                 var directories = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var asset in assets)
                 {
@@ -184,7 +184,7 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
                         }
                     }
 
-                    var bytes = ReadAsset(source + "/" + name, asset, external: true);
+                    var bytes = ReadAssetFromPackage(reader, asset);
                     PlaceAsset(dir + "/" + name, bytes, asset);
                 }
             }
@@ -210,18 +210,27 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
     {
         // DarwinFiles removes at most 64 levels below BaseDir. Allow for releases/<version> and the file.
         const int maxSeparators = 64 - 3;
-        if (!ReleaseManifest.IsValidDashboardBundle(assets) ||
+        if (!BundleManifest.IsValidDashboardBundle(assets) ||
             assets.Any(asset => asset.RelativePath.Count(c => c == '/') > maxSeparators))
         {
             throw new InstallerFailure(new SecurityViolationError("Invalid dashboard asset list."));
         }
     }
 
-    private byte[] ReadAsset(string path, ReleaseAssetRecord asset, bool external = false)
+    private static byte[] ReadAssetFromPackage(IReleasePackageReader reader, ReleaseAssetRecord asset)
     {
-        var bytes = external
-            ? system.ReadExternalInputBounded(path, ReleaseManifest.MaxAssetBytes)
-            : system.ReadFileBounded(path, ReleaseManifest.MaxAssetBytes);
+        var bytes = reader.ReadPayloadFile(asset.RelativePath, BundleManifest.MaxAssetBytes);
+        if (bytes.Length != asset.SizeBytes || Hash(bytes) != asset.Sha256Hex)
+        {
+            throw new InstallerFailure(new SecurityViolationError("Dashboard asset size or digest mismatch."));
+        }
+
+        return bytes;
+    }
+
+    private byte[] ReadInstalledAsset(string path, ReleaseAssetRecord asset)
+    {
+        var bytes = system.ReadFileBounded(path, BundleManifest.MaxAssetBytes);
         if (bytes.Length != asset.SizeBytes || Hash(bytes) != asset.Sha256Hex)
         {
             throw new InstallerFailure(new SecurityViolationError("Dashboard asset size or digest mismatch."));
@@ -233,7 +242,7 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
     private void PlaceAsset(string path, byte[] bytes, ReleaseAssetRecord asset)
     {
         system.PlaceFileAtomically(path, bytes, Modes.PublicFile, RootUser, WheelGroup);
-        ReadAsset(path, asset);
+        ReadInstalledAsset(path, asset);
     }
 
     // SECURITY INVARIANT: INV-ENGINE-PINNED. Hash the bounded snapshot and the placed executable.
@@ -298,7 +307,7 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
             foreach (var asset in assets)
             {
                 var path = dir + "/" + asset.RelativePath;
-                var bytes = ReadAsset(path, asset);
+                var bytes = ReadInstalledAsset(path, asset);
                 if (!system.HasPermissions(path, Modes.PublicFile, RootUser, WheelGroup))
                 {
                     if (!repairPermissions)

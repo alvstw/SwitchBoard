@@ -301,17 +301,17 @@ public sealed class MacSystemHealthTests
         var rid = engine.RuntimeIdentifier;
         var enginePin = WriteMachO("engine/mihomo");
         var parsedVersion = ReleaseVersion.Parse(version).Value;
-        var artifact = new ReleaseArtifactRecord(rid, $"switchboard-{version}-{rid}.zip", 1, new string('a', 64),
+        var artifact = new BundleArtifactRecord(rid,
             WriteMachO("bin/switchboard-installer"), WriteMachO("bin/switchboard-root"),
             WriteMachO("bin/switchboard-daemon"), WriteMachO("bin/switchboard"),
             engine.Version, engine.ArchiveSha256Hex, enginePin,
             new FileInfo(source + "/engine/mihomo").Length);
-        var doc = new ReleaseManifestDocument(1, version, parsedVersion.NaturalChannel, "1.0.0",
-            clock.GetUtcNow().AddHours(-1), [artifact], ManifestSequence: sequence, ExpiresAtUtc: clock.GetUtcNow().AddDays(30));
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(doc, ReleaseJsonContext.Default.ReleaseManifestDocument);
-        File.WriteAllBytes(source + "/release-manifest.json", bytes);
-        File.WriteAllBytes(source + "/release-manifest.sig", ReleaseSignatureVerifier.SignManifestForTooling(bytes, "active", key).Value);
-        return new(SourceDirectory: source);
+        var doc = new BundleManifestDocument(2, version, parsedVersion.NaturalChannel, "1.0.0",
+            clock.GetUtcNow().AddHours(-1), artifact, ManifestSequence: sequence);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(doc, ReleaseJsonContext.Default.BundleManifestDocument);
+        File.WriteAllBytes(source + "/" + BundleManifest.FileName, bytes);
+        File.WriteAllBytes(source + "/" + BundleManifest.SignatureFileName, ReleaseSignatureVerifier.SignManifestForTooling(bytes, "active", key).Value);
+        return new(SourcePath: source);
 
         string WriteMachO(string relative)
         {

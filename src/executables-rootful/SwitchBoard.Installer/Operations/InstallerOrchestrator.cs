@@ -134,6 +134,7 @@ public sealed class InstallerOrchestrator
         var state = InstallState.Initial(operation, _system.IsSandbox, id);
         var target = before?.Current;
         long? verifiedSequence = null;
+        IReleasePackageReader? verifiedPackage = null;
         var cutover = false;
         var staged = false;
         var newTrust = false;
@@ -234,6 +235,10 @@ public sealed class InstallerOrchestrator
             Advance(new InstallRollbackDone());
             throw new InstallerFailure(error with { Message = state.FailureReason! });
         }
+        finally
+        {
+            verifiedPackage?.Dispose();
+        }
 
         void Advance(InstallEvent evt)
         {
@@ -252,7 +257,7 @@ public sealed class InstallerOrchestrator
             switch (step)
             {
                 case InstallStepKind.VerifySignedReleaseManifest:
-                    (target, verifiedSequence) = _staging.Verify(options, before, policy);
+                    (target, verifiedSequence, verifiedPackage) = _staging.Verify(options, before, policy);
                     if (operation == InstallOperation.Install)
                     {
                         policy = DefaultPolicyFor(_system.IsSandbox, _clock.GetUtcNow(), target.ParsedVersion().NaturalChannel);
@@ -275,9 +280,11 @@ public sealed class InstallerOrchestrator
                     }
                     else
                     {
-                        _staging.Stage(options, target!, before?.Current);
+                        _staging.Stage(options, target!, before?.Current, verifiedPackage);
                         staged = true;
                     }
+                    verifiedPackage?.Dispose();
+                    verifiedPackage = null;
                     break;
                 case InstallStepKind.ValidateActiveConfigWithTargetEngine:
                     try
@@ -526,6 +533,34 @@ public sealed class InstallerOrchestrator
     public Result<IReadOnlyList<string>> OpsList() => Attempt(_system.ListOperators);
     public UnitResult OpsAdd(string user) => Mutate(() => _system.AddOperator(OperatorName(user)));
     public UnitResult OpsRemove(string user) => Mutate(() => _system.RemoveOperator(OperatorName(user)));
+
+    internal string FormatInstallSummary(InstallerOptions options)
+    {
+        var state = _store.ReadReleaseState();
+        var policy = _store.ReadUpdatePolicy();
+        var operators = _system.ListOperators();
+        var lines = new List<string>(4);
+        if (state is not null)
+        {
+            var policyText = policy is null ? "" : $" ({policy.Channel}, {policy.Mode})";
+            lines.Add($"Installed SwitchBoard {state.Current.Version}{policyText}.");
+        }
+
+        if (!_system.IsSandbox)
+        {
+            lines.Add("Services: com.switchboard.root (running), com.switchboard.daemon (running, HTTPS verified).");
+            if (operators.Count > 0)
+            {
+                lines.Add($"Operators (_switchboard_ops): {string.Join(", ", operators)}");
+            }
+
+            lines.Add(options.TrustSystemCa
+                ? "System TLS trust enabled for switchboard.localhost. Next: run 'switchboard ui' or 'switchboard doctor'."
+                : "Next: run 'switchboard ui' as your desktop user (sets up browser trust automatically) or 'switchboard doctor'.");
+        }
+
+        return string.Join(Environment.NewLine, lines);
+    }
 
     private static string OperatorName(string user) =>
         user.Length is > 0 and <= 64 && char.IsAsciiLetterOrDigit(user[0]) &&

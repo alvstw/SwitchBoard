@@ -13,9 +13,8 @@ internal static class Program
     private const string Usage = """
         switchboard-installer [--sandbox-root DIR] COMMAND
           plan [install|upgrade|repair|rollback|uninstall]
-          install [--source DIR] [--manifest FILE --signature FILE] [--operator USER]... [--trust-system-ca]
-          upgrade [--source DIR] [--manifest FILE --signature FILE] [--trust-system-ca]
-                  [--reset-engine-binary] [--non-interactive]
+          install [PATH] [--source PATH] [--operator USER]... [--trust-system-ca]
+          upgrade [PATH] [--source PATH] [--trust-system-ca] [--reset-engine-binary] [--non-interactive]
           repair [--trust-system-ca] | rollback | uninstall
           ops list | ops add USER | ops remove USER
           engine set-binary PATH --sha256 HEX | engine reset-binary
@@ -24,10 +23,11 @@ internal static class Program
                             [--feed-url URL | --clear-feed-url]
           --help | --version
 
-        Live installs and upgrades require a signed directory and signing keys pinned at compile time.
-        A live install uses SUDO_USER when no operator is specified. System trust is opt-in.
-        Omit both feed options to keep the current HTTPS feed URL.
-        A sandbox without a release source uses inert files. Plan makes no changes.
+        PATH may be a signed release .zip archive or an unpacked bundle directory.
+        When omitted on live installs or upgrades, switchboard-installer uses its own bundle directory.
+        When --operator is omitted on a live install, SUDO_USER and the active macOS desktop user are authorized.
+        System trust is opt-in (--trust-system-ca); otherwise 'switchboard ui' sets up per-user browser trust.
+        A sandbox without a release path uses inert files. Plan makes no changes.
         """;
 
     private static int Main(string[] args)
@@ -78,7 +78,7 @@ internal static class Program
             var value = name switch
             {
                 "--trust-system-ca" or "--reset-engine-binary" or "--non-interactive" or "--clear-feed-url" => "true",
-                "--operator" or "--sandbox-root" or "--source" or "--manifest" or "--signature" or "--sha256" or "--channel" or
+                "--operator" or "--sandbox-root" or "--source" or "--sha256" or "--channel" or
                     "--mode" or "--release-version" or "--feed-url" when ++i < args.Length => args[i],
                 _ => throw new ArgumentException(),
             };
@@ -108,26 +108,36 @@ internal static class Program
             }
         }
 
-        var command = words.Count == 1 ? words[0] : "";
+        var command = words.Count >= 1 ? words[0] : "";
+        var release = command is "install" or "upgrade";
+        string? positionalSource = null;
+        if (!plan && release && words.Count == 2)
+        {
+            positionalSource = words[1];
+            words.RemoveAt(1);
+        }
+
         if (operators.Count > 0 && command != "install")
         {
             throw new ArgumentException();
         }
 
-        var release = command is "install" or "upgrade";
-        var options = new InstallerOptions(
-            release ? Take("--source") : null,
-            release && system.IsSandbox ? Take("--release-version") : null,
-            release ? Take("--manifest") : null,
-            release ? Take("--signature") : null,
-            (release || command == "repair") && flags.Remove("--trust-system-ca"),
-            command == "upgrade" && flags.Remove("--reset-engine-binary"),
-            flags.Remove("--non-interactive"),
-            command == "install" ? InstallOperators(operators, system.IsSandbox, Environment.GetEnvironmentVariable("SUDO_USER")) : null);
-        if ((options.ManifestPath is null) != (options.SignaturePath is null))
+        var flagSource = release ? Take("--source") : null;
+        if (positionalSource is not null && flagSource is not null)
         {
             throw new ArgumentException();
         }
+
+        var sourcePath = positionalSource ?? flagSource;
+        var options = new InstallerOptions(
+            sourcePath,
+            release && system.IsSandbox ? Take("--release-version") : null,
+            (release || command == "repair") && flags.Remove("--trust-system-ca"),
+            command == "upgrade" && flags.Remove("--reset-engine-binary"),
+            flags.Remove("--non-interactive"),
+            command == "install"
+                ? InstallOperators(operators, system.IsSandbox, Environment.GetEnvironmentVariable("SUDO_USER"), system.GetConsoleUser())
+                : null);
 
         var pin = words is ["engine", "set-binary", _] ? Take("--sha256") : null;
         var setPolicy = words is ["update-policy", "set"];
@@ -143,14 +153,17 @@ internal static class Program
         var installer = new InstallerOrchestrator(system, TimeProvider.System);
         if (plan)
         {
+            if (words.Count != 1)
+            {
+                throw new ArgumentException();
+            }
+
             return Show(installer.Plan(Parse<InstallOperation>(command), options), text => text);
         }
 
         return words switch
         {
-            ["install"] => Finish(installer.Install(options), !system.IsSandbox && !options.TrustSystemCa
-                ? "Installed without System Keychain trust. Desktop users can run 'switchboard trust-ca' for browser HTTPS."
-                : null),
+            ["install"] => FinishInstall(installer, options),
             ["upgrade"] => Finish(installer.Upgrade(options)),
             ["repair"] => Finish(installer.Repair(options)),
             ["rollback"] => Finish(installer.Rollback(options)),
@@ -171,9 +184,53 @@ internal static class Program
         string? Take(string name) => flags.Remove(name, out var value) ? value : null;
     }
 
-    internal static IReadOnlyList<string> InstallOperators(IReadOnlyList<string> operators, bool isSandbox, string? sudoUser) =>
-        operators.Count == 0 && !isSandbox && !string.IsNullOrWhiteSpace(sudoUser) && sudoUser != InstallerLayout.RootUser
-            ? [sudoUser] : operators;
+    private static int FinishInstall(InstallerOrchestrator installer, InstallerOptions options)
+    {
+        var result = installer.Install(options);
+        if (result.IsFailure)
+        {
+            return Finish(result);
+        }
+
+        string? summary = null;
+        try
+        {
+            summary = installer.FormatInstallSummary(options);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or InstallerFailure)
+        {
+            // Never turn a committed installation into a non-zero exit because of summary display readback.
+        }
+
+        return Finish(result, string.IsNullOrEmpty(summary) ? null : summary);
+    }
+
+    internal static IReadOnlyList<string> InstallOperators(
+        IReadOnlyList<string> operators,
+        bool isSandbox,
+        string? sudoUser,
+        string? consoleUser = null)
+    {
+        if (operators.Count > 0 || isSandbox)
+        {
+            return operators;
+        }
+
+        var detected = new List<string>(2);
+        AddCandidate(detected, sudoUser);
+        AddCandidate(detected, consoleUser);
+        return detected;
+
+        static void AddCandidate(List<string> list, string? user)
+        {
+            if (!string.IsNullOrWhiteSpace(user) &&
+                !string.Equals(user, InstallerLayout.RootUser, StringComparison.Ordinal) &&
+                !list.Contains(user, StringComparer.Ordinal))
+            {
+                list.Add(user);
+            }
+        }
+    }
 
     private static T Parse<T>(string? text) where T : struct, Enum =>
         Enum.TryParse<T>(text, true, out var value) && Enum.IsDefined(value) &&

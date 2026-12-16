@@ -502,7 +502,8 @@ public sealed class DddPatternEnforcementTests
     [InlineData(typeof(ReleaseVersion))]
     [InlineData(typeof(UpdatePolicy))]
     [InlineData(typeof(EngineBinaryState))]
-    [InlineData(typeof(ReleaseManifest))]
+    [InlineData(typeof(BundleManifest))]
+    [InlineData(typeof(ChannelManifest))]
     [InlineData(typeof(ReleaseSigningPublicKey))]
     [InlineData(typeof(ReleaseTrustRing))]
     public void ReleaseValueObjects_HaveZeroPublicInstanceConstructors(Type type)

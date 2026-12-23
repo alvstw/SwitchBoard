@@ -78,17 +78,29 @@ public sealed class DashboardBundleStagingTests
     public void RejectsUnsafeOrUnsupportedPaths(string path) => Reject([Asset(Index), Asset(path)]);
 
     [Fact]
+    public void RejectsMixedCaseDashboardDirectoryPrefixesBeforeStaging()
+    {
+        Reject([Asset(Index), Asset("dashboard/Assets/a.js"), Asset("dashboard/assets/b.js")]);
+        Reject([Asset(Index), Asset("dashboard/a/Sub/x.js"), Asset("dashboard/a/sub/y.js")]);
+    }
+
+    [Fact]
     public void InstallsOnlySignedAssetsWithPublicModesAndVerifiesTheSavedPins()
     {
         using var bundle = new Bundle();
         var installer = bundle.Sign();
         File.WriteAllText(bundle.Source + "/dashboard/injected.js", "extra");
         Success(installer.Install(bundle.Options));
+        var publish = Assert.Single(bundle.Files.Operations, op =>
+            op.StartsWith("PublishStagedReleaseExclusive ", StringComparison.Ordinal) &&
+            op.EndsWith(" -> " + Version, StringComparison.Ordinal));
+        var stagedRoot = publish["PublishStagedReleaseExclusive ".Length..^(" -> " + Version).Length];
+
         foreach (var directory in new[] { "dashboard", "dashboard/assets" })
         {
             var path = bundle.Release + "/" + directory;
             Assert.Equal((UnixFileMode)493, File.GetUnixFileMode(path));
-            Assert.Contains($"EnsureDirectory 755 root:wheel {path}", bundle.Files.Operations);
+            Assert.Contains($"EnsureDirectory 755 root:wheel {stagedRoot}/{directory}", bundle.Files.Operations);
         }
 
         foreach (var asset in Assets)
@@ -96,7 +108,7 @@ public sealed class DashboardBundleStagingTests
             var path = bundle.Release + "/" + asset.RelativePath;
             Assert.Equal(Content(asset.RelativePath), File.ReadAllBytes(path));
             Assert.Equal((UnixFileMode)420, File.GetUnixFileMode(path));
-            Assert.Contains($"PlaceFileAtomically 644 root:wheel {path}", bundle.Files.Operations);
+            Assert.Contains($"PlaceFileExclusively 644 root:wheel {stagedRoot}/{asset.RelativePath}", bundle.Files.Operations);
         }
 
         Assert.False(File.Exists(bundle.Release + "/dashboard/injected.js"));
@@ -123,8 +135,12 @@ public sealed class DashboardBundleStagingTests
         }
 
         Assert.IsType<SecurityViolationError>(installer.Install(bundle.Options).Error);
-        Assert.DoesNotContain($"PlaceFileAtomically 644 root:wheel {bundle.Release}/{Script}", bundle.Files.Operations);
+        Assert.DoesNotContain(bundle.Files.Operations, op =>
+            (op.StartsWith("PlaceFileExclusively 644 root:wheel ", StringComparison.Ordinal) ||
+             op.StartsWith("PlaceFileAtomically 644 root:wheel ", StringComparison.Ordinal)) &&
+            op.EndsWith("/" + Script, StringComparison.Ordinal));
         Assert.False(Directory.Exists(bundle.Release));
+        Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(bundle.Release)!, ".staging-*"));
     }
 
     [Fact]
@@ -135,6 +151,7 @@ public sealed class DashboardBundleStagingTests
         File.Delete(bundle.Source + "/" + Index);
         Assert.IsType<UnavailableError>(installer.Install(bundle.Options).Error);
         Assert.False(Directory.Exists(bundle.Release));
+        Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(bundle.Release)!, ".staging-*"));
     }
 
     [Fact]
@@ -144,8 +161,11 @@ public sealed class DashboardBundleStagingTests
         var path = "dashboard/" + string.Concat(Enumerable.Repeat("a/", 61)) + "app.js";
         var installer = bundle.Sign([Asset(Index), Asset(path)]);
         Assert.IsType<SecurityViolationError>(installer.Install(bundle.Options).Error);
-        Assert.DoesNotContain($"EnsureDirectory 755 root:wheel {bundle.Release}/dashboard", bundle.Files.Operations);
+        Assert.DoesNotContain(bundle.Files.Operations, op =>
+            op.StartsWith("EnsureDirectory 755 root:wheel ", StringComparison.Ordinal) &&
+            op.EndsWith("/dashboard", StringComparison.Ordinal));
         Assert.False(Directory.Exists(bundle.Release));
+        Assert.Empty(Directory.GetDirectories(Path.GetDirectoryName(bundle.Release)!, ".staging-*"));
     }
 
     [Fact]

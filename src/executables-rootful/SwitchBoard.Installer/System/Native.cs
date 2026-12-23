@@ -12,11 +12,17 @@ internal struct FileStatus
 {
     private const int KindMask = 0xF000;
 
+    [FieldOffset(0)]
+    public int Device;
+
     [FieldOffset(4)]
     public ushort Mode;
 
     [FieldOffset(6)]
     public ushort Links;
+
+    [FieldOffset(8)]
+    public ulong Inode;
 
     [FieldOffset(16)] public uint Owner;
     [FieldOffset(20)] public uint Group;
@@ -25,6 +31,7 @@ internal struct FileStatus
     public long Size;
 
     public readonly bool IsCharacterDevice => (Mode & KindMask) == 0x2000;
+    public readonly bool IsDirectory => (Mode & KindMask) == 0x4000;
     public readonly bool IsRegularFile => (Mode & KindMask) == 0x8000;
     public readonly bool IsSymbolicLink => (Mode & KindMask) == 0xA000;
 }
@@ -45,6 +52,7 @@ internal static partial class Native
     public const int NoFollowAnywhere = 0x2000_0000;
 
     public const int RemoveDirectory = 0x0080;
+    public const uint RenameExclusive = 0x0000_0004;
 
     // SECURITY INVARIANT: the system's library is named by its full path. Named by its file name alone it is
     // searched for, and the search includes the directory the installer was started in: whoever could put a
@@ -164,6 +172,9 @@ internal static partial class Native
 
     [LibraryImport(SystemLibrary, EntryPoint = "renameat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial int Rename(int parent, string from, int destination, string to);
+
+    [LibraryImport(SystemLibrary, EntryPoint = "renameatx_np", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial int RenameExclusiveAt(int parent, string from, int destination, string to, uint flags);
 
     [LibraryImport(SystemLibrary, EntryPoint = "symlinkat", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial int Symlink(string target, int parent, string name);

@@ -252,17 +252,31 @@ public sealed class BundleManifest
         }
 
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var directories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var asset in assets)
         {
             if (asset is null || asset.SizeBytes is < 1 or > MaxAssetBytes || !ReleaseFields.IsSha256(asset.Sha256Hex) ||
-                asset.RelativePath is not { } path || !path.StartsWith("dashboard/", StringComparison.Ordinal) ||
+                asset.RelativePath is not { } path || path.Length > 4096 ||
+                !path.StartsWith("dashboard/", StringComparison.Ordinal) ||
                 path.Contains("//", StringComparison.Ordinal) || path.Contains("/.", StringComparison.Ordinal) ||
-                path.Contains("..", StringComparison.Ordinal) ||
+                path.Contains("..", StringComparison.Ordinal) || path.Count(c => c == '/') > 64 ||
                 !path.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '-' or '_' or '.') ||
                 Path.GetExtension(path) is not (".html" or ".js" or ".mjs" or ".css" or ".svg" or ".png" or
                     ".ico" or ".woff2" or ".json" or ".txt") || !paths.Add(path))
             {
                 return false;
+            }
+
+            for (var slash = path.IndexOf('/'); slash >= 0; slash = path.IndexOf('/', slash + 1))
+            {
+                var directory = path[..slash];
+                if (directories.TryGetValue(directory, out var existing) &&
+                    !string.Equals(existing, directory, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                directories[directory] = directory;
             }
         }
 

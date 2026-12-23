@@ -104,6 +104,35 @@ public sealed class MacSystemOfflineVerifyTests : IDisposable
     }
 
     [Fact]
+    public void PreExecutionEngineVerificationCallbackRunsAfterScratchStagingAndBlocksRunnerOnFailure()
+    {
+        InstallActiveRevision(8, ValidYaml);
+        var runnerInvoked = false;
+        var callbackInvoked = false;
+        string? observedScratch = null;
+
+        var verifier = new MacSystem.OfflineConfigVerifier(_system, _layout, (_, _) => runnerInvoked = true);
+
+        var error = Assert.Throws<IOException>(() => verifier.Verify(
+            _enginePath,
+            _layout.ActiveConfigPath,
+            verifyEngineBeforeExecution: () =>
+            {
+                callbackInvoked = true;
+                var scratchDirs = Directory.GetDirectories(_layout.EngineDir, "verify-*");
+                observedScratch = Assert.Single(scratchDirs);
+                Assert.True(File.Exists(Path.Combine(observedScratch, "active.yaml")));
+                throw new IOException("Simulated pre-execution engine verification refusal.");
+            }));
+
+        Assert.Equal("Simulated pre-execution engine verification refusal.", error.Message);
+        Assert.True(callbackInvoked);
+        Assert.False(runnerInvoked);
+        Assert.NotNull(observedScratch);
+        Assert.False(Directory.Exists(observedScratch));
+    }
+
+    [Fact]
     public void RequiredGeodataAndAsnAliasAreStagedIntoScratchAndMissingGeodataFailsClosed()
     {
         var geoYaml = ValidYaml.Replace(

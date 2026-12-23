@@ -152,6 +152,7 @@ public static class InstallReconcileFsm
         InstallStepKind.ReconcileScopedTlsAndSystemTrust,
         InstallStepKind.BackupAndReconcileServiceJobs,
         InstallStepKind.VerifyRootAndDaemonTlsKey,
+        InstallStepKind.PruneOldReleases,
     ];
 
     private static readonly IReadOnlyList<InstallStepKind> RollbackPlan =

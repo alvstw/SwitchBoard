@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using SwitchBoard.Installer.Launchd;
 using SwitchBoard.Installer.Layout;
 using SwitchBoard.Installer.System;
 using SwitchBoard.Kernel;
@@ -114,6 +115,8 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
         Require(EngineBinaryState.Create(EngineBinarySource.Bundled, artifact.EngineBinarySha256Hex,
             artifact.EngineVersion, artifact.EngineVersion, clock.GetUtcNow()));
 
+    internal string? ExternalSourcePath(InstallerOptions options) => Synthetic(options) ? null : Source(options);
+
     private bool Synthetic(InstallerOptions options) => system.IsSandbox && options.SourcePath is null;
 
     private static string Source(InstallerOptions options) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(
@@ -146,61 +149,194 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
     internal string EnginePath(InstalledRelease release) => DirectoryOf(release) + "/engine/" +
         (release.Engine.Source == EngineBinarySource.Bundled ? "mihomo" : "override-" + release.Engine.PinnedSha256Hex);
 
-    internal void Stage(InstallerOptions options, InstalledRelease target, InstalledRelease? previous, IReleasePackageReader? package)
+    internal static IReadOnlyList<RecordedAllowedFile> ExpectedAllowedFiles(
+        InstalledRelease release,
+        string? rootPlistSha256Hex = null,
+        string? daemonPlistSha256Hex = null,
+        IReadOnlyList<string>? trackedOverrideSha256s = null,
+        FileIdentity? rootPlistFileIdentity = null,
+        FileIdentity? daemonPlistFileIdentity = null)
     {
-        var dir = DirectoryOf(target);
-        if (system.Exists(dir))
+        var artifact = release.Artifact;
+        var files = new List<RecordedAllowedFile>
         {
-            throw new IOException("The target release directory already exists.");
+            new("bin/switchboard-root", artifact.RootBinarySha256Hex),
+            new("bin/switchboard-daemon", artifact.DaemonBinarySha256Hex),
+            new("bin/switchboard", artifact.CliBinarySha256Hex),
+            new("bin/switchboard-installer", artifact.InstallerBinarySha256Hex),
+            new("engine/mihomo", artifact.EngineBinarySha256Hex),
+        };
+        if (rootPlistSha256Hex is not null)
+        {
+            files.Add(new(
+                "launchd/" + LaunchdJobRenderer.RootLabel + ".plist",
+                rootPlistSha256Hex,
+                rootPlistFileIdentity?.Device,
+                rootPlistFileIdentity?.Inode));
         }
 
-        system.EnsureDirectory(dir, Modes.PublicDir, RootUser, WheelGroup);
-        try
+        if (daemonPlistSha256Hex is not null)
         {
-            system.EnsureDirectory(dir + "/bin", Modes.PublicDir, RootUser, WheelGroup);
-            system.EnsureDirectory(dir + "/engine", Modes.PrivateDir, RootUser, WheelGroup);
-            system.EnsureDirectory(dir + "/launchd", Modes.PrivateDir, RootUser, WheelGroup);
-            foreach (var (name, pin) in Files(target.Artifact))
-            {
-                var bytes = Synthetic(options) ? FixtureFile(name, target.Version)
-                    : (package ?? throw new InvalidOperationException("Missing verified release package.")).ReadPayloadFile(name, MaxBinary);
-                PlaceBinary(dir + "/" + name, bytes, pin);
-            }
+            files.Add(new(
+                "launchd/" + LaunchdJobRenderer.DaemonLabel + ".plist",
+                daemonPlistSha256Hex,
+                daemonPlistFileIdentity?.Device,
+                daemonPlistFileIdentity?.Inode));
+        }
 
-            if (target.Artifact.DashboardAssets is { } assets)
+        var seenOverrides = new HashSet<string>(StringComparer.Ordinal);
+        if (release.Engine.Source == EngineBinarySource.AdminOverride)
+        {
+            seenOverrides.Add(release.Engine.PinnedSha256Hex);
+            files.Add(new("engine/override-" + release.Engine.PinnedSha256Hex, release.Engine.PinnedSha256Hex));
+        }
+
+        if (trackedOverrideSha256s is not null)
+        {
+            foreach (var sha in trackedOverrideSha256s)
             {
-                RequireDashboardBundle(assets);
-                var reader = package ?? throw new InvalidOperationException("Missing verified release package.");
-                var directories = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var asset in assets)
+                if (seenOverrides.Add(sha))
                 {
-                    var name = asset.RelativePath;
-                    for (var slash = name.IndexOf('/'); slash >= 0; slash = name.IndexOf('/', slash + 1))
-                    {
-                        var parent = dir + "/" + name[..slash];
-                        if (directories.Add(parent))
-                        {
-                            system.EnsureDirectory(parent, Modes.PublicDir, RootUser, WheelGroup);
-                        }
-                    }
-
-                    var bytes = ReadAssetFromPackage(reader, asset);
-                    PlaceAsset(dir + "/" + name, bytes, asset);
+                    files.Add(new("engine/override-" + sha, sha));
                 }
             }
-
-            if (target.Engine.Source == EngineBinarySource.AdminOverride)
-            {
-                PlaceBinary(EnginePath(target), system.ReadFileBounded(EnginePath(previous!), MaxBinary),
-                    target.Engine.PinnedSha256Hex);
-            }
-
-            VerifyInstalled(target, requireCurrentCatalog: true);
         }
-        catch
+
+        if (artifact.DashboardAssets is { } assets)
         {
-            system.DeleteDirectoryRecursive(dir);
-            throw;
+            RequireDashboardBundle(assets);
+            foreach (var asset in assets)
+            {
+                files.Add(new(asset.RelativePath, asset.Sha256Hex));
+            }
+        }
+
+        files.Sort((left, right) => StringComparer.Ordinal.Compare(left.RelativePath, right.RelativePath));
+        return files;
+    }
+
+    internal void Stage(
+        InstallerOptions options,
+        InstalledRelease target,
+        InstalledRelease? previous,
+        IReleasePackageReader? package,
+        string stagingName,
+        DirectoryIdentity expectedRoot,
+        Action<string, DirectoryIdentity>? beforeExclusiveDirectoryRename = null,
+        Action<string, string, FileIdentity>? beforeExclusiveFileRename = null)
+    {
+        var stagingDir = layout.ReleasesDir + "/" + stagingName;
+        if (system.ReadDirectoryIdentity(stagingDir) != expectedRoot)
+        {
+            throw new IOException("The staged release directory identity changed before staging began.");
+        }
+
+        var createdDirs = new Dictionary<string, DirectoryIdentity>(StringComparer.Ordinal);
+        createdDirs["bin"] = system.EnsureReleaseDirectory(
+            layout.ReleasesDir,
+            stagingName,
+            expectedRoot,
+            "bin",
+            Modes.PublicDir,
+            RootUser,
+            WheelGroup,
+            beforeExclusiveRename: id => beforeExclusiveDirectoryRename?.Invoke("bin", id));
+        createdDirs["engine"] = system.EnsureReleaseDirectory(
+            layout.ReleasesDir,
+            stagingName,
+            expectedRoot,
+            "engine",
+            Modes.PrivateDir,
+            RootUser,
+            WheelGroup,
+            beforeExclusiveRename: id => beforeExclusiveDirectoryRename?.Invoke("engine", id));
+        createdDirs["launchd"] = system.EnsureReleaseDirectory(
+            layout.ReleasesDir,
+            stagingName,
+            expectedRoot,
+            "launchd",
+            Modes.PrivateDir,
+            RootUser,
+            WheelGroup,
+            beforeExclusiveRename: id => beforeExclusiveDirectoryRename?.Invoke("launchd", id));
+        foreach (var (name, pin) in Files(target.Artifact))
+        {
+            var bytes = Synthetic(options) ? FixtureFile(name, target.Version)
+                : (package ?? throw new InvalidOperationException("Missing verified release package.")).ReadPayloadFile(name, MaxBinary);
+            var parentDir = name[..name.LastIndexOf('/')];
+            PlaceBinaryInRelease(
+                stagingName,
+                expectedRoot,
+                createdDirs[parentDir],
+                name,
+                bytes,
+                pin,
+                beforeExclusiveRename: id => beforeExclusiveFileRename?.Invoke(name, pin, id));
+        }
+
+        if (target.Artifact.DashboardAssets is { } assets)
+        {
+            RequireDashboardBundle(assets);
+            var reader = package ?? throw new InvalidOperationException("Missing verified release package.");
+            foreach (var asset in assets.OrderByDescending(a =>
+                string.Equals(a.RelativePath, "dashboard/index.html", StringComparison.Ordinal)))
+            {
+                var name = asset.RelativePath;
+                for (var slash = name.IndexOf('/'); slash >= 0; slash = name.IndexOf('/', slash + 1))
+                {
+                    var relDir = name[..slash];
+                    if (!createdDirs.ContainsKey(relDir))
+                    {
+                        var capturedRelDir = relDir;
+                        var ancestorIds = new List<DirectoryIdentity>();
+                        for (var ancSlash = capturedRelDir.IndexOf('/'); ancSlash >= 0; ancSlash = capturedRelDir.IndexOf('/', ancSlash + 1))
+                        {
+                            ancestorIds.Add(createdDirs[capturedRelDir[..ancSlash]]);
+                        }
+
+                        createdDirs[capturedRelDir] = system.EnsureReleaseDirectory(
+                            layout.ReleasesDir,
+                            stagingName,
+                            expectedRoot,
+                            capturedRelDir,
+                            Modes.PublicDir,
+                            RootUser,
+                            WheelGroup,
+                            beforeExclusiveRename: id => beforeExclusiveDirectoryRename?.Invoke(capturedRelDir, id),
+                            expectedAncestorIdentities: ancestorIds);
+                    }
+                }
+
+                var parentDir = name[..name.LastIndexOf('/')];
+                var bytes = ReadAssetFromPackage(reader, asset);
+                PlaceAssetInRelease(
+                    stagingName,
+                    expectedRoot,
+                    createdDirs[parentDir],
+                    name,
+                    bytes,
+                    asset,
+                    beforeExclusiveRename: id => beforeExclusiveFileRename?.Invoke(name, asset.Sha256Hex, id));
+            }
+        }
+
+        if (target.Engine.Source == EngineBinarySource.AdminOverride)
+        {
+            var relEngine = "engine/override-" + target.Engine.PinnedSha256Hex;
+            PlaceBinaryInRelease(
+                stagingName,
+                expectedRoot,
+                createdDirs["engine"],
+                relEngine,
+                system.ReadFileBounded(EnginePath(previous!), MaxBinary),
+                target.Engine.PinnedSha256Hex,
+                beforeExclusiveRename: id => beforeExclusiveFileRename?.Invoke(relEngine, target.Engine.PinnedSha256Hex, id));
+        }
+
+        VerifyInstalledAt(stagingName, target, requireCurrentCatalog: true, repairPermissions: false, expectedRootIdentity: expectedRoot);
+        if (system.ReadDirectoryIdentity(stagingDir) != expectedRoot)
+        {
+            throw new IOException("The staged release directory identity changed during staging.");
         }
     }
 
@@ -228,30 +364,141 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
         return bytes;
     }
 
-    private byte[] ReadInstalledAsset(string path, ReleaseAssetRecord asset)
+    private static void ValidateAssetBytes(byte[] bytes, ReleaseAssetRecord asset)
     {
-        var bytes = system.ReadFileBounded(path, BundleManifest.MaxAssetBytes);
         if (bytes.Length != asset.SizeBytes || Hash(bytes) != asset.Sha256Hex)
         {
             throw new InstallerFailure(new SecurityViolationError("Dashboard asset size or digest mismatch."));
         }
-
-        return bytes;
     }
 
-    private void PlaceAsset(string path, byte[] bytes, ReleaseAssetRecord asset)
+    private void PlaceAssetInRelease(
+        string entryName,
+        DirectoryIdentity expectedRootIdentity,
+        DirectoryIdentity expectedParentIdentity,
+        string relativePath,
+        byte[] bytes,
+        ReleaseAssetRecord asset,
+        Action<FileIdentity>? beforeExclusiveRename = null)
     {
-        system.PlaceFileAtomically(path, bytes, Modes.PublicFile, RootUser, WheelGroup);
-        ReadInstalledAsset(path, asset);
+        system.PlaceReleaseFile(
+            layout.ReleasesDir,
+            entryName,
+            expectedRootIdentity,
+            relativePath,
+            bytes,
+            Modes.PublicFile,
+            RootUser,
+            WheelGroup,
+            exclusive: true,
+            beforeExclusiveRename,
+            expectedParentIdentity);
+        system.VerifyReleaseFile(
+            layout.ReleasesDir,
+            entryName,
+            expectedRootIdentity,
+            relativePath,
+            BundleManifest.MaxAssetBytes,
+            Modes.PublicFile,
+            RootUser,
+            WheelGroup,
+            readBack => ValidateAssetBytes(readBack, asset),
+            repairPermissions: false);
     }
 
     // SECURITY INVARIANT: INV-ENGINE-PINNED. Hash the bounded snapshot and the placed executable.
-    internal void PlaceBinary(string path, byte[] bytes, string pin)
+    private void PlaceBinaryInRelease(
+        string entryName,
+        DirectoryIdentity expectedRootIdentity,
+        DirectoryIdentity expectedParentIdentity,
+        string relativePath,
+        byte[] bytes,
+        string pin,
+        Action<FileIdentity>? beforeExclusiveRename = null)
     {
         CheckBinary(bytes, pin);
-        system.PlaceFileAtomically(path, bytes, Modes.PublicDir, RootUser, WheelGroup);
-        CheckBinary(system.ReadFileBounded(path, MaxBinary), pin);
+        system.PlaceReleaseFile(
+            layout.ReleasesDir,
+            entryName,
+            expectedRootIdentity,
+            relativePath,
+            bytes,
+            Modes.PublicDir,
+            RootUser,
+            WheelGroup,
+            exclusive: true,
+            beforeExclusiveRename,
+            expectedParentIdentity);
+        system.VerifyReleaseFile(
+            layout.ReleasesDir,
+            entryName,
+            expectedRootIdentity,
+            relativePath,
+            MaxBinary,
+            Modes.PublicDir,
+            RootUser,
+            WheelGroup,
+            readBack => CheckBinary(readBack, pin),
+            repairPermissions: false);
     }
+
+    internal void PublishBinaryExclusively(
+        string versionName,
+        DirectoryIdentity expectedRootIdentity,
+        DirectoryIdentity expectedEngineDirIdentity,
+        byte[] bytes,
+        string pin,
+        Action<FileIdentity>? beforeExclusiveRename = null)
+    {
+        CheckBinary(bytes, pin);
+        system.PlaceReleaseFile(
+            layout.ReleasesDir,
+            versionName,
+            expectedRootIdentity,
+            "engine/override-" + pin,
+            bytes,
+            Modes.PublicDir,
+            RootUser,
+            WheelGroup,
+            exclusive: true,
+            beforeExclusiveRename,
+            expectedParentIdentity: expectedEngineDirIdentity);
+    }
+
+    internal void VerifyPublishedBinary(string path, string pin) =>
+        CheckBinary(system.ReadFileBounded(path, MaxBinary), pin);
+
+    internal void VerifySelectedEngine(
+        InstalledRelease release,
+        DirectoryIdentity expectedRootIdentity,
+        DirectoryIdentity? expectedEngineDirIdentity = null,
+        FileIdentity? expectedEngineFileIdentity = null)
+    {
+        var relativePath = release.Engine.Source == EngineBinarySource.AdminOverride
+            ? "engine/override-" + release.Engine.PinnedSha256Hex
+            : "engine/mihomo";
+        var pin = release.Engine.PinnedSha256Hex;
+        var bytes = system.VerifyReleaseFile(
+            layout.ReleasesDir,
+            release.Version,
+            expectedRootIdentity,
+            relativePath,
+            MaxBinary,
+            Modes.PublicDir,
+            RootUser,
+            WheelGroup,
+            content => CheckBinary(content, pin),
+            repairPermissions: false,
+            expectedParentIdentity: expectedEngineDirIdentity,
+            expectedFileIdentity: expectedEngineFileIdentity);
+        if (release.Engine.Source == EngineBinarySource.Bundled &&
+            (release.Artifact.RuntimeIdentifier != Rid || release.Artifact.EngineBinarySizeBytes != bytes.Length))
+        {
+            throw new InstallerFailure(new SecurityViolationError("Bundled engine size or runtime mismatch."));
+        }
+    }
+
+    internal void VerifyCandidateBytes(byte[] bytes, string pin) => CheckBinary(bytes, pin);
 
     private void CheckBinary(byte[] bytes, string pin)
     {
@@ -268,13 +515,29 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
         }
     }
 
-    internal void VerifyInstalled(InstalledRelease release, bool requireCurrentCatalog = false, bool repairPermissions = false)
+    internal void VerifyInstalled(
+        InstalledRelease release,
+        bool requireCurrentCatalog = false,
+        bool repairPermissions = false,
+        DirectoryIdentity? expectedRootIdentity = null) =>
+        VerifyInstalledAt(release.Version, release, requireCurrentCatalog, repairPermissions, expectedRootIdentity);
+
+    private void VerifyInstalledAt(
+        string entryName,
+        InstalledRelease release,
+        bool requireCurrentCatalog,
+        bool repairPermissions,
+        DirectoryIdentity? expectedRootIdentity)
     {
         var artifact = release.Artifact;
+        if (artifact.DashboardAssets is { } precheckAssets)
+        {
+            RequireDashboardBundle(precheckAssets);
+        }
+
         foreach (var (name, pin) in Files(artifact))
         {
-            var path = DirectoryOf(release) + "/" + name;
-            var bytes = CheckInstalled(path, pin);
+            var bytes = CheckInstalled(name, pin);
             if (name == "engine/mihomo")
             {
                 if (artifact.RuntimeIdentifier != Rid || artifact.EngineBinarySizeBytes != bytes.Length)
@@ -297,44 +560,38 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
 
         if (release.Engine.Source == EngineBinarySource.AdminOverride)
         {
-            CheckInstalled(EnginePath(release), release.Engine.PinnedSha256Hex);
+            CheckInstalled("engine/override-" + release.Engine.PinnedSha256Hex, release.Engine.PinnedSha256Hex);
         }
 
         if (artifact.DashboardAssets is { } assets)
         {
-            RequireDashboardBundle(assets);
-            var dir = DirectoryOf(release);
             foreach (var asset in assets)
             {
-                var path = dir + "/" + asset.RelativePath;
-                var bytes = ReadInstalledAsset(path, asset);
-                if (!system.HasPermissions(path, Modes.PublicFile, RootUser, WheelGroup))
-                {
-                    if (!repairPermissions)
-                    {
-                        throw new IOException("Unexpected dashboard asset permissions. Run repair.");
-                    }
-
-                    PlaceAsset(path, bytes, asset);
-                }
+                system.VerifyReleaseFile(
+                    layout.ReleasesDir,
+                    entryName,
+                    expectedRootIdentity,
+                    asset.RelativePath,
+                    BundleManifest.MaxAssetBytes,
+                    Modes.PublicFile,
+                    RootUser,
+                    WheelGroup,
+                    bytes => ValidateAssetBytes(bytes, asset),
+                    repairPermissions);
             }
         }
 
-        byte[] CheckInstalled(string path, string pin)
-        {
-            var bytes = system.ReadFileBounded(path, MaxBinary);
-            CheckBinary(bytes, pin);
-            if (!system.HasPermissions(path, Modes.PublicDir, RootUser, WheelGroup))
-            {
-                if (!repairPermissions)
-                {
-                    throw new IOException("Unexpected executable permissions. Run repair.");
-                }
-
-                PlaceBinary(path, bytes, pin);
-            }
-
-            return bytes;
-        }
+        byte[] CheckInstalled(string relativePath, string pin) =>
+            system.VerifyReleaseFile(
+                layout.ReleasesDir,
+                entryName,
+                expectedRootIdentity,
+                relativePath,
+                MaxBinary,
+                Modes.PublicDir,
+                RootUser,
+                WheelGroup,
+                bytes => CheckBinary(bytes, pin),
+                repairPermissions);
     }
 }

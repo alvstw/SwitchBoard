@@ -50,6 +50,8 @@ public sealed class InstallerLayout
     public string CaTrustRecordPath => StateDir + "/ca-trust-record.json";
     public string SystemProxyJournalPath => StateDir + "/system-proxy-journal.json";
     public string RevisionStatePath => StateDir + "/revision-state.json";
+    public string StagingJournalPath => StateDir + "/staging-journal.json";
+    public string ReleaseProvenancePath => StateDir + "/release-provenance.json";
     public string AnchorsDir => BaseDir + "/anchors";
     public string EngineDir => BaseDir + "/engine";
     public string EngineRevisionsDir => EngineDir + "/revisions";

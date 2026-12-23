@@ -7,6 +7,7 @@ namespace SwitchBoard.Installer.System;
 public class SandboxSystem : DarwinFiles, ISystem
 {
     private readonly List<string> _operations = [];
+    private readonly HashSet<string> _loadedJobs = new(StringComparer.Ordinal);
     private readonly string _members;
 
     public SandboxSystem(string sandboxRoot) : base(sandboxRoot)
@@ -43,12 +44,29 @@ public class SandboxSystem : DarwinFiles, ISystem
     public void InstallScopedSystemTrust(string caPemPath, string caSha256Hex, string policyString) =>
         Record($"InstallScopedSystemTrust simulated ssl {policyString} {caSha256Hex}");
     public void RemoveScopedSystemTrust(string caSha256Hex) => Record($"RemoveScopedSystemTrust simulated {caSha256Hex}");
-    public virtual void LoadServiceJob(string plistPath) => Record($"LoadServiceJob {CheckedPath(plistPath)}");
-    public void UnloadServiceJob(string label, string plistPath) => Record($"UnloadServiceJob {label} {CheckedPath(plistPath)}");
+    public virtual void LoadServiceJob(string plistPath)
+    {
+        var checkedPath = CheckedPath(plistPath);
+        _loadedJobs.Add(Path.GetFileNameWithoutExtension(checkedPath));
+        Record($"LoadServiceJob {checkedPath}");
+    }
+
+    public virtual void UnloadServiceJob(string label, string plistPath)
+    {
+        _loadedJobs.Remove(label);
+        Record($"UnloadServiceJob {label} {CheckedPath(plistPath)}");
+    }
+
+    public virtual ServiceJobPresence CheckServiceJobPresence(string label) =>
+        _loadedJobs.Contains(label) ? ServiceJobPresence.Loaded : ServiceJobPresence.Absent;
+
     public virtual ServiceJobStatus? InspectServiceJob(string label) => null;
-    public virtual void VerifyEngineConfigOffline(string enginePath, string configPath) =>
+    public virtual void VerifyEngineConfigOffline(string enginePath, string configPath, Action? verifyEngineBeforeExecution = null)
+    {
+        verifyEngineBeforeExecution?.Invoke();
         Record($"VerifyEngineConfigOffline {CheckedPath(enginePath)} -t -f {CheckedPath(configPath)}");
-    public void RequestRootLocalUnseal(string localSockPath) =>
+    }
+    public virtual void RequestRootLocalUnseal(string localSockPath) =>
         Record($"RequestRootLocalUnseal RestoreSystemProxy {CheckedPath(localSockPath)}");
     public virtual void CheckRootStatus(string localSockPath) => Record($"CheckRootStatus {CheckedPath(localSockPath)}");
     public virtual void CheckDaemonTlsKey(string host, int port, string expectedLeafPublicKeyHash) =>

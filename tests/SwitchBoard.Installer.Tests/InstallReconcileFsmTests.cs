@@ -24,7 +24,7 @@ public sealed class InstallReconcileFsmTests
         InstallOperation.Repair =>
         [
             ReconcileAccountsAndSocketDirs, ReconcileScopedTlsAndSystemTrust,
-            BackupAndReconcileServiceJobs, VerifyRootAndDaemonTlsKey,
+            BackupAndReconcileServiceJobs, VerifyRootAndDaemonTlsKey, PruneOldReleases,
         ],
         InstallOperation.Rollback => [RestoreSavedServiceJobsAndPreviousRelease, VerifyObservedPostState],
         InstallOperation.Uninstall =>

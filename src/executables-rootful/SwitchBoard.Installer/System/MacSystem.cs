@@ -286,14 +286,163 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
         }
     }
 
-    public void LoadServiceJob(string plistPath) => Run(Launchctl, "bootstrap", "system", plistPath);
+    public void LoadServiceJob(string plistPath) => Launchd().Load(plistPath);
 
-    public void UnloadServiceJob(string label, string plistPath)
+    public void UnloadServiceJob(string label, string plistPath) => Launchd().Unload(label, plistPath);
+
+    public ServiceJobPresence CheckServiceJobPresence(string label) => Launchd().CheckPresence(label);
+
+    private LaunchdServiceController Launchd() =>
+        new(_layout, (timeout, arguments) => Execute(Launchctl, null, timeout, arguments), TimeProvider.System);
+
+    internal delegate (int ExitCode, string Output, string Error) LaunchctlCommand(TimeSpan timeout, params string[] arguments);
+
+    // SECURITY INVARIANT: PRES-ROOT-PLACEMENT
+    // Only SwitchBoard's own launchd labels and plist paths are managed. Unload observes domain removal
+    // via `launchctl print` within one monotonic budget before returning, Load bounds retries strictly to
+    // transient exit code 5 teardown races, and neither echoes raw utility stderr.
+    internal sealed class LaunchdServiceController(
+        InstallerLayout layout,
+        LaunchctlCommand launchctl,
+        TimeProvider clock,
+        Action<TimeSpan>? delay = null)
     {
-        var result = Execute(Launchctl, "bootout", "system/" + label);
-        if (result.ExitCode is not (0 or 3 or 113))
+        internal static readonly TimeSpan UnloadTimeout = TimeSpan.FromSeconds(15);
+        internal static readonly TimeSpan BootstrapTimeout = TimeSpan.FromSeconds(5);
+        internal static readonly TimeSpan PresenceTimeout = TimeSpan.FromSeconds(5);
+        internal static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
+        private readonly Action<TimeSpan> _delay = delay ?? (interval => Task.Delay(interval, clock).GetAwaiter().GetResult());
+
+        internal ServiceJobPresence CheckPresence(string label)
         {
-            throw new IOException($"Could not unload {label}.");
+            ValidateKnownLabel(label);
+            try
+            {
+                var result = launchctl(PresenceTimeout, "print", "system/" + label);
+                return result.ExitCode switch
+                {
+                    0 => ServiceJobPresence.Loaded,
+                    3 or 113 => ServiceJobPresence.Absent,
+                    _ => ServiceJobPresence.Indeterminate,
+                };
+            }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or Win32Exception)
+            {
+                return ServiceJobPresence.Indeterminate;
+            }
+        }
+
+        internal void Load(string plistPath)
+        {
+            var label = ResolveLoadLabel(plistPath);
+            var target = "system/" + label;
+            var start = clock.GetTimestamp();
+            int? lastExitCode = null;
+            while (true)
+            {
+                var remaining = BootstrapTimeout - clock.GetElapsedTime(start);
+                if (remaining < PollInterval)
+                {
+                    throw new IOException(lastExitCode is { } code
+                        ? $"launchctl bootstrap {target} failed with exit code {code}."
+                        : $"Timed out waiting for launchd to bootstrap {target}.");
+                }
+
+                var result = launchctl(remaining, "bootstrap", "system", plistPath);
+                if (result.ExitCode == 0)
+                {
+                    return;
+                }
+
+                lastExitCode = result.ExitCode;
+                remaining = BootstrapTimeout - clock.GetElapsedTime(start);
+                if (result.ExitCode != 5 || remaining < PollInterval + PollInterval)
+                {
+                    throw new IOException($"launchctl bootstrap {target} failed with exit code {result.ExitCode}.");
+                }
+
+                _delay(PollInterval);
+            }
+        }
+
+        internal void Unload(string label, string plistPath)
+        {
+            ValidateUnloadTarget(label, plistPath);
+            var target = "system/" + label;
+            var start = clock.GetTimestamp();
+            var result = launchctl(UnloadTimeout, "bootout", target);
+            if (result.ExitCode is not (0 or 3 or 113))
+            {
+                if (result.ExitCode == 5)
+                {
+                    var checkBudget = UnloadTimeout - clock.GetElapsedTime(start);
+                    if (checkBudget >= PollInterval && launchctl(checkBudget, "print", target).ExitCode is 3 or 113)
+                    {
+                        return;
+                    }
+                }
+
+                throw new IOException($"launchctl bootout {target} failed with exit code {result.ExitCode}.");
+            }
+
+            int? lastPrintExit = null;
+            while (true)
+            {
+                var remaining = UnloadTimeout - clock.GetElapsedTime(start);
+                if (remaining < PollInterval)
+                {
+                    throw new IOException(lastPrintExit is null or 0
+                        ? $"Timed out waiting for launchd to unload {target}."
+                        : $"Could not confirm launchd unload of {target} (launchctl print exited with code {lastPrintExit}).");
+                }
+
+                var status = launchctl(remaining, "print", target);
+                if (status.ExitCode is 3 or 113)
+                {
+                    return;
+                }
+
+                lastPrintExit = status.ExitCode;
+                remaining = UnloadTimeout - clock.GetElapsedTime(start);
+                if (remaining < PollInterval + PollInterval)
+                {
+                    throw new IOException(status.ExitCode == 0
+                        ? $"Timed out waiting for launchd to unload {target}."
+                        : $"Could not confirm launchd unload of {target} (launchctl print exited with code {status.ExitCode}).");
+                }
+
+                _delay(PollInterval);
+            }
+        }
+
+        private static void ValidateKnownLabel(string label)
+        {
+            if (label is not (LaunchdJobRenderer.RootLabel or LaunchdJobRenderer.DaemonLabel or LaunchdJobRenderer.UpdaterLabel))
+            {
+                throw new IOException("Unexpected launchd service label.");
+            }
+        }
+
+        private string ResolveLoadLabel(string plistPath) => plistPath switch
+        {
+            _ when string.Equals(plistPath, layout.RootPlistPath, StringComparison.Ordinal) => LaunchdJobRenderer.RootLabel,
+            _ when string.Equals(plistPath, layout.DaemonPlistPath, StringComparison.Ordinal) => LaunchdJobRenderer.DaemonLabel,
+            _ => throw new IOException("Unexpected launchd plist path."),
+        };
+
+        private void ValidateUnloadTarget(string label, string plistPath)
+        {
+            var valid = (label, plistPath) switch
+            {
+                (LaunchdJobRenderer.RootLabel, var path) => string.Equals(path, layout.RootPlistPath, StringComparison.Ordinal),
+                (LaunchdJobRenderer.DaemonLabel, var path) => string.Equals(path, layout.DaemonPlistPath, StringComparison.Ordinal),
+                (LaunchdJobRenderer.UpdaterLabel, var path) => string.Equals(path, layout.UpdaterPlistPath, StringComparison.Ordinal),
+                _ => false,
+            };
+            if (!valid)
+            {
+                throw new IOException("Unexpected launchd service label or plist path.");
+            }
         }
     }
 
@@ -407,9 +556,9 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
     // SECURITY INVARIANT: PRES-ROOT-PLACEMENT & INV-ROOT-CLOSED-CONFIG & INV-NO-PRIV-DOWNLOADS
     // Resolve active.yaml strictly to engine/revisions/rev-<N>/config.yaml, verify its pin and schema,
     // stage a private snapshot plus required geodata inside engine/, and validate offline under sandbox-exec.
-    public void VerifyEngineConfigOffline(string enginePath, string configPath) =>
+    public void VerifyEngineConfigOffline(string enginePath, string configPath, Action? verifyEngineBeforeExecution = null) =>
         new OfflineConfigVerifier(this, _layout, (executable, arguments, environment) => RunWithEnvironment(executable, environment, arguments))
-            .Verify(enginePath, configPath);
+            .Verify(enginePath, configPath, verifyEngineBeforeExecution);
 
     internal sealed class OfflineConfigVerifier(
         DarwinFiles files,
@@ -420,7 +569,7 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
             : this(files, layout, (executable, arguments, _) => run(executable, arguments))
         {
         }
-        internal void Verify(string enginePath, string configPath)
+        internal void Verify(string enginePath, string configPath, Action? verifyEngineBeforeExecution = null)
         {
             if (configPath != layout.ActiveConfigPath || !enginePath.StartsWith(layout.ReleasesDir + "/", StringComparison.Ordinal))
             {
@@ -545,6 +694,7 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
                     throw new IOException("Unsafe providers directory path.");
                 }
 
+                verifyEngineBeforeExecution?.Invoke();
                 run("/usr/bin/sandbox-exec",
                 [
                     "-p",
@@ -670,11 +820,18 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
     }
 
     private static (int ExitCode, string Output, string Error) Execute(string executable, params string[] arguments) =>
-        Execute(executable, null, arguments);
+        Execute(executable, null, null, arguments);
 
     private static (int ExitCode, string Output, string Error) Execute(
         string executable,
         IReadOnlyDictionary<string, string>? environment,
+        params string[] arguments) =>
+        Execute(executable, environment, null, arguments);
+
+    private static (int ExitCode, string Output, string Error) Execute(
+        string executable,
+        IReadOnlyDictionary<string, string>? environment,
+        TimeSpan? commandTimeout,
         params string[] arguments)
     {
         var start = new ProcessStartInfo(executable)
@@ -701,7 +858,7 @@ public sealed class MacSystem() : DarwinFiles(""), ISystem
 
         using var process = Process.Start(start) ?? throw new IOException("Could not start macOS utility.");
         process.StandardInput.Close();
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var deadline = new CancellationTokenSource(commandTimeout ?? TimeSpan.FromSeconds(30));
         var outputLimit = executable switch
         {
             Dscl => 256 * 1024,

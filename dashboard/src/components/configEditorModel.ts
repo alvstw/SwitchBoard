@@ -4,7 +4,7 @@ import {
 } from '../api.ts'
 
 export const sections = {
-  general: 'General', dns: 'DNS', fakeIp: 'Fake-IP', listeners: 'Listeners', exits: 'Exits',
+  general: 'General', dns: 'DNS', fakeIp: 'Synthetic IP', listeners: 'Listeners', exits: 'Exits',
   proxyGroups: 'Groups', rules: 'Rules', proxyProviders: 'Proxy Providers', ruleProviders: 'Rule Providers', sniffer: 'Sniffer',
 } as const
 export type Section = keyof typeof sections
@@ -101,6 +101,46 @@ export function validPayload(c: SecretChangeDto) {
   }
 }
 
+export function validSecretChangesForConfig(config: ConfigSnapshot, changes: readonly SecretChangeDto[]): boolean {
+  for (const c of changes) {
+    if (!validPayload(c)) return false
+    if (c.action !== 'Replace') continue
+    let parsed: Record<string, unknown>
+    try {
+      const value: unknown = JSON.parse(c.secretPayload ?? '')
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+      parsed = value as Record<string, unknown>
+    } catch {
+      return false
+    }
+    const keys = Object.keys(parsed)
+    if (c.ownerKind === 'Exit') {
+      const exit = config.exits.find(x => x.id === c.ownerId)
+      if (!exit || parsed['schemaVersion'] !== 1) return false
+      if (exit.protocol === e.ExitProtocol.VMess || exit.protocol === e.ExitProtocol.VLess || exit.protocol === e.ExitProtocol.Tuic) {
+        if (keys.some(k => k !== 'schemaVersion' && k !== 'uuid')) return false
+        if (typeof parsed['uuid'] !== 'string' || !parsed['uuid'].trim()) return false
+      } else if (exit.protocol === e.ExitProtocol.WireGuard) {
+        if (keys.some(k => k !== 'schemaVersion' && k !== 'privateKey' && k !== 'preSharedKey')) return false
+        if (typeof parsed['privateKey'] !== 'string' || !parsed['privateKey'].trim()) return false
+        if ('preSharedKey' in parsed && (typeof parsed['preSharedKey'] !== 'string' || !parsed['preSharedKey'].trim())) return false
+      } else {
+        if (keys.some(k => k !== 'schemaVersion' && k !== 'password')) return false
+        if (typeof parsed['password'] !== 'string' || !parsed['password'].trim()) return false
+      }
+    } else {
+      const provider = c.ownerKind === 'ProxyProvider'
+        ? config.proxyProviders.find(p => p.id === c.ownerId)
+        : config.ruleProviders.find(p => p.id === c.ownerId)
+      if (!provider || provider.sourceKind !== e.ProviderSourceKind.Remote) return false
+      if (keys.some(k => k !== 'url')) return false
+      const url = parsed['url']
+      if (typeof url !== 'string' || !/^https:\/\/\S+$/.test(url)) return false
+    }
+  }
+  return true
+}
+
 export interface Difference {
   section: Section
   action: 'Added' | 'Removed' | 'Changed' | 'Moved'
@@ -152,6 +192,33 @@ function ruleDiff(before: RuleFields[], after: RuleFields[], diff: Difference[])
   })
 }
 
+const diffEnums: Record<string, Record<string, number>> = {
+  'traffic.mode': e.TrafficMode,
+  'traffic.guardMode': e.GuardMode,
+  'traffic.guardFaultPolicy': e.GuardFaultPolicy,
+  'basic.mode': e.RoutingMode,
+  'basic.logLevel': e.EngineLogLevel,
+  'tunnel.stack': e.TunnelStack,
+  'dns.resolutionMode': e.DnsResolutionMode,
+  protocol: e.ExitProtocol,
+  kind: e.ProxyGroupKind,
+  sourceKind: e.ProviderSourceKind,
+  behavior: e.RuleSetBehavior,
+  format: e.RuleSetFormat,
+}
+
+function formatDiffValue(prefix: string, key: string, value: unknown): string {
+  const choices = diffEnums[prefix + '.' + key] ?? diffEnums[key]
+  if (choices && typeof value === 'number') {
+    const label = enumLabel(choices, value)
+    if (label === 'Tun') return 'Tunnel'
+    if (label === 'SystemProxy') return 'System proxy'
+    if (label === 'GuardTunnel') return 'Guard tunnel'
+    return label
+  }
+  return JSON.stringify(value)
+}
+
 export function computeConfigDiff(baseline: ConfigSnapshot, draft: ConfigSnapshot, changes: SecretChangeDto[]): Difference[] {
   const diff: Difference[] = []
   function fields(old: object, current: object, prefix: string, section?: Section) {
@@ -160,7 +227,7 @@ export function computeConfigDiff(baseline: ConfigSnapshot, draft: ConfigSnapsho
       const before = prior.get(key)
       if (key === 'hasSecret' || JSON.stringify(before) === JSON.stringify(value)) continue
       diff.push({ section: section ?? fieldSection(prefix, key), action: 'Changed',
-        description: prefix + '.' + key + ' · ' + JSON.stringify(before) + ' → ' + JSON.stringify(value) })
+        description: prefix + '.' + key + ' · ' + formatDiffValue(prefix, key, before) + ' → ' + formatDiffValue(prefix, key, value) })
     }
   }
   fields({ configId: baseline.configId }, { configId: draft.configId }, 'configuration')

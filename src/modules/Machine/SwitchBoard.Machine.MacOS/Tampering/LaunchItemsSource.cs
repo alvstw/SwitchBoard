@@ -13,8 +13,29 @@ internal sealed class LaunchItemsSource(
 {
     internal LaunchItemsSource(IRunningMacOsVersionProvider versionProvider)
         : this(versionProvider, "/Library/LaunchDaemons", "/Library/LaunchAgents",
-            Environment.GetEnvironmentVariable("HOME") is { Length: > 0 } home ? Path.Join(home, "Library/LaunchAgents") : null)
+            ResolveUserLaunchAgentsPath(Environment.GetEnvironmentVariable("HOME")))
     {
+    }
+
+    internal static string? ResolveUserLaunchAgentsPath(string? home)
+    {
+        if (string.IsNullOrWhiteSpace(home))
+        {
+            return null;
+        }
+
+        var normalized = home.TrimEnd('/');
+        if (normalized.Length == 0 || normalized is "/var/empty" or "/private/var/empty" or "/var" or "/private/var")
+        {
+            return null;
+        }
+
+        if (normalized.StartsWith("/var/", StringComparison.Ordinal))
+        {
+            normalized = "/private" + normalized;
+        }
+
+        return Path.Join(normalized, "Library/LaunchAgents");
     }
 
     protected override UnitResult Read(WatchedMembers members, CancellationToken cancellationToken)

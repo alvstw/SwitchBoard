@@ -33,7 +33,7 @@ namespace SwitchBoard.Machine.MacOS.Posture;
 /// is the price of this call: it has no way to be asked past what it remembers.
 /// </para>
 /// <para>
-/// Verified on macOS 27.0.1, as a standard account in a login session: the call answers with the group and a
+/// Verified on macOS 27.0.1 and re-verified on macOS 27.3.1, as a standard account in a login session: the call answers with the group and a
 /// list of its members, and the flat file is there, is read through no link, and is lines of text as the
 /// library reads them. macOS keeps the system's own account in the group, so the count includes it. That the
 /// call falls back as described is the library's public source, read at its release Libinfo-600; the directory
@@ -49,7 +49,7 @@ internal sealed class AdministratorsSource(IRunningMacOsVersionProvider versionP
     /// <summary>The flat file of groups, by the real names of its directories: /etc is a link.</summary>
     internal const string FlatFile = "/private/etc/group";
 
-    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27.0.1", "27.0.1");
+    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27", "27");
 
     protected override Result<PostureReading> Read(DateTimeOffset at)
     {

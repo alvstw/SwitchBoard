@@ -68,10 +68,11 @@ internal sealed class DoctorRunner(
                 return new DoctorCheckDto("root", "Fail", "Root returned an unexpected status payload.");
             }
 
-            var engine = ReadString(doc, "enginePhase") ?? "Unknown";
-            var guard = ReadString(doc, "guardPhase") ?? "Unknown";
-            var rev = doc.TryGetProperty("activeRevision", out var revEl) && revEl.TryGetInt64(out var r) ? r : 0;
-            var fault = ReadString(doc, "faultKind");
+            var engine = ReadEnginePhase(doc, "enginePhase");
+            var guard = ReadGuardPhase(doc, "guardPhase");
+            var rev = doc.TryGetProperty("activeRevision", out var revEl) &&
+                revEl.ValueKind == JsonValueKind.Number && revEl.TryGetInt64(out var r) ? r : 0;
+            var fault = ReadFaultKind(doc, "faultKind");
             var faultNote = fault is { Length: > 0 } and not "None" ? $", fault {fault}" : "";
             return new DoctorCheckDto("root", "Pass", $"Reachable (engine {engine}, guard {guard}, active revision {rev}{faultNote}).");
         }
@@ -306,7 +307,65 @@ internal sealed class DoctorRunner(
         }
     }
 
-    private static string? ReadString(JsonElement obj, string name) =>
-        obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String &&
-        CliOutput.IsSingleLine(prop.GetString()) ? prop.GetString() : null;
+    private static string ReadEnginePhase(JsonElement obj, string name) => ReadEnumLabel(obj, name,
+        static value => value switch
+        {
+            1 => "Stopped",
+            2 => "VerifyingBinary",
+            3 => "Starting",
+            4 => "Running",
+            5 => "Reloading",
+            6 => "Stopping",
+            7 => "Crashed",
+            8 => "Backoff",
+            9 => "Faulted",
+            _ => "Unknown",
+        },
+        static label => label is "Stopped" or "VerifyingBinary" or "Starting" or "Running" or
+            "Reloading" or "Stopping" or "Crashed" or "Backoff" or "Faulted") ?? "Unknown";
+
+    private static string ReadGuardPhase(JsonElement obj, string name) => ReadEnumLabel(obj, name,
+        static value => value switch
+        {
+            1 => "Open",
+            2 => "Activating",
+            3 => "GuardTunnelActive",
+            4 => "HoldingOnFault",
+            5 => "Unsealing",
+            6 => "FaultedOpen",
+            _ => "Unknown",
+        },
+        static label => label is "Open" or "Activating" or "GuardTunnelActive" or
+            "HoldingOnFault" or "Unsealing" or "FaultedOpen") ?? "Unknown";
+
+    private static string? ReadFaultKind(JsonElement obj, string name) => ReadEnumLabel(obj, name,
+        static value => value switch
+        {
+            0 => "None",
+            1 => "ConfigOrCrashFault",
+            2 => "BinaryIntegrityFault",
+            _ => "Unknown",
+        },
+        static label => label is "None" or "ConfigOrCrashFault" or "BinaryIntegrityFault");
+
+    private static string? ReadEnumLabel(
+        JsonElement obj,
+        string name,
+        Func<int, string> mapNumeric,
+        Func<string, bool> isAllowedString)
+    {
+        if (!obj.TryGetProperty(name, out var prop))
+        {
+            return null;
+        }
+
+        return prop.ValueKind switch
+        {
+            JsonValueKind.Number when prop.TryGetInt32(out var code) => mapNumeric(code),
+            JsonValueKind.Number => "Unknown",
+            JsonValueKind.String when prop.GetString() is { } text && isAllowedString(text) => text,
+            JsonValueKind.Null => null,
+            _ => "Unknown",
+        };
+    }
 }

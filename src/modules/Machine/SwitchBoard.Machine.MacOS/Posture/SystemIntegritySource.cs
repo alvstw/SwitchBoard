@@ -10,7 +10,7 @@ namespace SwitchBoard.Machine.MacOS.Posture;
 /// of which is one part of the protection switched off; no flag at all is the protection whole.
 /// </summary>
 /// <remarks>
-/// Verified on macOS 27.0.1, as a standard account in a login session: the call answers, and it answers zero
+/// Verified on macOS 27.0.1 and re-verified on macOS 27.3.1, as a standard account in a login session: the call answers, and it answers zero
 /// on a Mac whose own tool says the protection is enabled. No Mac with a part switched off was at hand, so that
 /// a flag means "off" rests on the kernel's own declaration of them and was not seen.
 /// </remarks>
@@ -19,7 +19,7 @@ internal sealed class SystemIntegritySource(IRunningMacOsVersionProvider version
 {
     internal const string Call = "csr_get_active_config";
 
-    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27.0.1", "27.0.1");
+    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27", "27");
 
     protected override Result<PostureReading> Read(DateTimeOffset at)
     {

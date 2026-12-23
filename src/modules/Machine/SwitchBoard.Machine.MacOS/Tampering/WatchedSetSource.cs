@@ -17,7 +17,8 @@ internal abstract class WatchedSetSource(
     public string Name => Set.ToString();
     public WatchedSet Set => set;
     public string Source => source;
-    public VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27.2.1", "27.2.1");
+    // Verified on macOS 27.2.1 and re-verified on macOS 27.3.1 (LaunchItems requires service-account home handling).
+    public VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27", "27");
 
     protected abstract UnitResult Read(WatchedMembers members, CancellationToken cancellationToken);
 

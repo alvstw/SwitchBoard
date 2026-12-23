@@ -12,7 +12,7 @@ namespace SwitchBoard.Machine.MacOS.Posture;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Verified on macOS 27.0.1, as a standard account in a login session: the file is there, is read through no
+/// Verified on macOS 27.0.1 and re-verified on macOS 27.3.1, as a standard account in a login session: the file is there, is read through no
 /// link, and states four of the five keys as booleans. The fifth, the check for updates, is not in it on that
 /// Mac, and is then not read: what macOS does without the key is its own default.
 /// </para>
@@ -37,7 +37,7 @@ internal sealed class AutomaticUpdatesSource(
 {
     internal const string PreferencesFile = "/Library/Preferences/com.apple.SoftwareUpdate.plist";
 
-    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27.0.1", "27.0.1");
+    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27", "27");
 
     protected override Result<PostureReading> Read(DateTimeOffset at)
     {

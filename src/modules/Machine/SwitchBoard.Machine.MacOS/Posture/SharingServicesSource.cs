@@ -64,7 +64,7 @@ internal sealed record SharingPlaces(
 /// here asks what is listening on this Mac.
 /// </para>
 /// <para>
-/// Verified on macOS 27.0.1, as a standard account in a login session: every file is there and is read through
+/// Verified on macOS 27.0.1 and re-verified on macOS 27.3.1, as a standard account in a login session: every file is there and is read through
 /// no link; the overrides are a dictionary of booleans; each job file states its label and that it is disabled;
 /// the agent's job file names the marker, which is not there. No service was switched on to see the other
 /// state: that an override of "false" means launchd runs the job, and that the marker's presence runs the
@@ -87,7 +87,7 @@ internal sealed class SharingServicesSource(
     /// <summary>The marker says nothing that is read. It is opened only to see that it is there, and this is the most of it that would be.</summary>
     private const int MostOfTheMarker = 4096;
 
-    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27.0.1", "27.0.1");
+    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27", "27");
 
     protected override Result<PostureReading> Read(DateTimeOffset at)
     {

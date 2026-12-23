@@ -12,7 +12,7 @@ namespace SwitchBoard.Machine.MacOS.Posture;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Verified on macOS 27.0.1, as a standard account in a login session: the file is there, is read through no
+/// Verified on macOS 27.0.1 and re-verified on macOS 27.3.1, as a standard account in a login session: the file is there, is read through no
 /// link, states the guest account as a boolean, and names no account to log in. That a name there switches
 /// automatic login on is how macOS has kept it for many releases; no account was set to log in to see it.
 /// </para>
@@ -33,7 +33,7 @@ internal sealed class LoginWindowSource(
     private const string AutomaticLoginKey = "autoLoginUser";
     private const string GuestKey = "GuestEnabled";
 
-    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27.0.1", "27.0.1");
+    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27", "27");
 
     protected override Result<PostureReading> Read(DateTimeOffset at)
     {

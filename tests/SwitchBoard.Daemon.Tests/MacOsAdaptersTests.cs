@@ -6,6 +6,7 @@ using SwitchBoard.Machine.Contracts.Posture;
 using SwitchBoard.Machine.Domain.Posture;
 using SwitchBoard.Machine.Internal.Posture;
 using SwitchBoard.Machine.MacOS;
+using SwitchBoard.Machine.MacOS.Tampering;
 using SwitchBoard.Network.Domain.Connectivity;
 using SwitchBoard.Network.Http;
 using SwitchBoard.Network.MacOS;
@@ -30,6 +31,7 @@ public sealed class MacOsAdaptersTests
         Assert.Equal(18, posture.Readings.Count);
         foreach (var source in sources)
         {
+            Assert.Equal(VerifiedVersions.Of("27", "27"), source.VerifiedOn);
             var reading = posture.Of(source.Protection);
             Assert.NotEqual(NotReadReason.NoSource, reading.NotReadBecause);
             if (!source.VerifiedOn.Covers(running))
@@ -37,9 +39,63 @@ public sealed class MacOsAdaptersTests
                 Assert.False(reading.Verified);
                 Assert.NotEqual(ReadingStanding.Protected, reading.Standing);
             }
+            else if (reading.State != ReadingState.NotRead)
+            {
+                Assert.True(reading.Verified);
+                Assert.NotEqual(ReadingStanding.Unverified, reading.Standing);
+            }
         }
-        if (running.ToString() == "27.2.1")
-            Assert.Equal(0, posture.Count(ReadingStanding.Protected));
+
+        // INV-POSTURE-CONSERVATIVE: macOS 27.x.y is covered while <=26, 28+, and null fail closed.
+        var major27 = VerifiedVersions.Of("27", "27");
+        Assert.False(major27.Covers(MacOSVersion.Create("26.9.9").Value));
+        Assert.True(major27.Covers(MacOSVersion.Create("27").Value));
+        Assert.True(major27.Covers(MacOSVersion.Create("27.0").Value));
+        Assert.True(major27.Covers(MacOSVersion.Create("27.0.1").Value));
+        Assert.True(major27.Covers(MacOSVersion.Create("27.3.1").Value));
+        Assert.True(major27.Covers(MacOSVersion.Create("27.99.99").Value));
+        Assert.False(major27.Covers(MacOSVersion.Create("28").Value));
+        Assert.False(major27.Covers(MacOSVersion.Create("28.0").Value));
+        Assert.False(major27.Covers(null));
+
+        // Deterministic macOS 27.3.1 verification so macos-26 CI exercises the verified branch too.
+        var macOs2731 = new FixedMacOsVersionProvider(MacOSVersion.Create("27.3.1").Value);
+        var posture27Sources = MacPostureSources.CreateDefaultSources(macOs2731);
+        var posture27 = await new BoundedPostureScanner(posture27Sources, new TestClock()).ScanAsync();
+        foreach (var source in posture27Sources)
+        {
+            var reading = posture27.Of(source.Protection);
+            if (reading.State != ReadingState.NotRead)
+            {
+                Assert.True(reading.Verified);
+                Assert.NotEqual(ReadingStanding.Unverified, reading.Standing);
+            }
+        }
+
+        // INV-POSTURE-CONSERVATIVE: macOS 28 remains unverified across every default Posture and Tampering source.
+        var macOs28 = new FixedMacOsVersionProvider(MacOSVersion.Create("28.0").Value);
+        var posture28Sources = MacPostureSources.CreateDefaultSources(macOs28);
+        var posture28 = await new BoundedPostureScanner(posture28Sources, new TestClock()).ScanAsync();
+        foreach (var source in posture28Sources)
+        {
+            var reading = posture28.Of(source.Protection);
+            Assert.False(reading.Verified);
+            Assert.NotEqual(ReadingStanding.Protected, reading.Standing);
+        }
+
+        var tampering28Sources = MacTamperingSources.CreateAllSources(macOs28);
+        Assert.Equal(8, tampering28Sources.Count);
+        foreach (var source in tampering28Sources)
+        {
+            Assert.Equal(VerifiedVersions.Of("27", "27"), source.VerifiedOn);
+            var reading = await source.ReadAsync(new TestClock().GetUtcNow());
+            Assert.False(reading.Verified);
+        }
+    }
+
+    private sealed class FixedMacOsVersionProvider(MacOSVersion version) : IRunningMacOsVersionProvider
+    {
+        public MacOSVersion ReadCurrentVersion() => version;
     }
 
     [Fact]

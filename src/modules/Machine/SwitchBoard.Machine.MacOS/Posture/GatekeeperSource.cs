@@ -7,7 +7,7 @@ namespace SwitchBoard.Machine.MacOS.Posture;
 
 /// <summary>Gatekeeper, asked of the kernel as one of its named values: a number that is 1 or 0.</summary>
 /// <remarks>
-/// Verified on macOS 27.0.1, as a standard account in a login session: the value is there, is four bytes, and
+/// Verified on macOS 27.0.1 and re-verified on macOS 27.3.1, as a standard account in a login session: the value is there, is four bytes, and
 /// is 1 on a Mac whose own tool says assessments are enabled. The name is not a documented one, which is why
 /// any answer but 0 or 1 is not understood, and a Mac that does not have the name is not read.
 /// </remarks>
@@ -17,7 +17,7 @@ internal sealed class GatekeeperSource(IRunningMacOsVersionProvider versionProvi
     internal const string ValueName = "security.mac.asp.policy.gatekeeper_enabled";
     internal const string Call = "sysctl " + ValueName;
 
-    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27.0.1", "27.0.1");
+    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27", "27");
 
     protected override Result<PostureReading> Read(DateTimeOffset at)
     {

@@ -10,8 +10,10 @@ using SwitchBoard.Daemon.Http;
 using SwitchBoard.Installer.Tls;
 using SwitchBoard.Kernel;
 using SwitchBoard.Machine.Contracts.Tampering;
+using SwitchBoard.Network.Domain.Engine;
 using SwitchBoard.Platform.Contracts.Audit;
 using SwitchBoard.Release;
+using SwitchBoard.Root.Ipc;
 using SwitchBoard.Transport;
 using static SwitchBoard.Transport.IpcCommandKind;
 using static SwitchBoard.Transport.IpcSocketKind;
@@ -95,6 +97,105 @@ public sealed class CliOnboardingTests
         Assert.Equal(1, degraded.ExitCode);
         Assert.Contains("[FAIL] root", degraded.Output);
         Assert.Contains("Overall: unhealthy", degraded.Output);
+    }
+
+    [Fact]
+    public async Task DoctorDecodesNumericRootStatusEnumsForHealthyFaultedAndEveryDefinedValue()
+    {
+        using var dir = new CliDirectory();
+        var camelCase = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        var caTrust = new UserKeychainTrustOperations((_, _, _) => Task.FromResult(EmptyTrust), () => 501, Home);
+        static Task<DoctorCheckDto> OkHttps(string? _, int __, TimeProvider ___, CancellationToken ____) =>
+            Task.FromResult(new DoctorCheckDto("https", "Pass", "OK"));
+
+        static string SerializeStatus(EnginePhase engine, GuardPhase guard, EngineFaultKind fault, long revision,
+            JsonSerializerOptions options) =>
+            JsonSerializer.Serialize(new RootStatusResponse(engine, ConfigRevisionPhase.Committed, guard,
+                revision, 0, 1234, 0, 1, 1, 1, null, null, null, fault, null), options);
+
+        var healthyPayload = SerializeStatus(EnginePhase.Running, GuardPhase.GuardTunnelActive, EngineFaultKind.None, 1, camelCase);
+        Assert.Contains("\"enginePhase\":4", healthyPayload);
+        Assert.Contains("\"guardPhase\":3", healthyPayload);
+        Assert.Contains("\"faultKind\":0", healthyPayload);
+
+        var healthyRunner = new DoctorRunner(
+            (_, socket, command, _, _) => Task.FromResult(command switch
+            {
+                RootGetStatus when socket == RootLocal => Result.Success(healthyPayload),
+                _ => Result.Failure<string>(new UnavailableError("offline")),
+            }),
+            caTrust, Clock, OkHttps);
+        var healthyReport = await healthyRunner.RunAsync(dir.Root, 7780, CancellationToken.None);
+        var healthyRoot = Assert.Single(healthyReport.Checks, c => c.Name == "root");
+        Assert.Equal("Pass", healthyRoot.Status);
+        Assert.Equal("Reachable (engine Running, guard GuardTunnelActive, active revision 1).", healthyRoot.Detail);
+
+        var faultedPayload = SerializeStatus(EnginePhase.Faulted, GuardPhase.HoldingOnFault, EngineFaultKind.BinaryIntegrityFault, 2, camelCase);
+        var faultedRunner = new DoctorRunner(
+            (_, _, command, _, _) => Task.FromResult(command == RootGetStatus
+                ? Result.Success(faultedPayload)
+                : Result.Failure<string>(new UnavailableError("offline"))),
+            caTrust, Clock, OkHttps);
+        var faultedReport = await faultedRunner.RunAsync(dir.Root, 7780, CancellationToken.None);
+        var faultedRoot = Assert.Single(faultedReport.Checks, c => c.Name == "root");
+        Assert.Equal("Pass", faultedRoot.Status);
+        Assert.Equal("Reachable (engine Faulted, guard HoldingOnFault, active revision 2, fault BinaryIntegrityFault).", faultedRoot.Detail);
+
+        foreach (var engine in Enum.GetValues<EnginePhase>())
+        {
+            var payload = SerializeStatus(engine, GuardPhase.Open, EngineFaultKind.None, 1, camelCase);
+            var runner = new DoctorRunner((_, _, _, _, _) => Task.FromResult(Result.Success(payload)), caTrust, Clock, OkHttps);
+            var root = Assert.Single((await runner.RunAsync(dir.Root, 7780, CancellationToken.None)).Checks, c => c.Name == "root");
+            Assert.Contains($"engine {engine},", root.Detail);
+        }
+
+        foreach (var guard in Enum.GetValues<GuardPhase>())
+        {
+            var payload = SerializeStatus(EnginePhase.Stopped, guard, EngineFaultKind.None, 1, camelCase);
+            var runner = new DoctorRunner((_, _, _, _, _) => Task.FromResult(Result.Success(payload)), caTrust, Clock, OkHttps);
+            var root = Assert.Single((await runner.RunAsync(dir.Root, 7780, CancellationToken.None)).Checks, c => c.Name == "root");
+            Assert.Contains($"guard {guard},", root.Detail);
+        }
+
+        foreach (var fault in Enum.GetValues<EngineFaultKind>())
+        {
+            var payload = SerializeStatus(EnginePhase.Stopped, GuardPhase.Open, fault, 1, camelCase);
+            var runner = new DoctorRunner((_, _, _, _, _) => Task.FromResult(Result.Success(payload)), caTrust, Clock, OkHttps);
+            var root = Assert.Single((await runner.RunAsync(dir.Root, 7780, CancellationToken.None)).Checks, c => c.Name == "root");
+            if (fault == EngineFaultKind.None)
+            {
+                Assert.DoesNotContain("fault ", root.Detail);
+            }
+            else
+            {
+                Assert.Contains($"fault {fault}", root.Detail);
+            }
+        }
+
+        // Negative cases: malformed/unexpected values must never throw or echo untrusted strings.
+        string[] edgePayloads =
+        [
+            """{}""",
+            """{"enginePhase":null,"guardPhase":null,"faultKind":null,"activeRevision":null}""",
+            """{"enginePhase":-1,"guardPhase":999,"faultKind":42,"activeRevision":"1"}""",
+            """{"enginePhase":4.5,"guardPhase":999999999999,"faultKind":{},"activeRevision":true}""",
+            """{"enginePhase":"Injected\nValue","guardPhase":"ArbitraryText","faultKind":"Bad\u001b[31m","activeRevision":[]}""",
+        ];
+        foreach (var payload in edgePayloads)
+        {
+            var runner = new DoctorRunner((_, _, _, _, _) => Task.FromResult(Result.Success(payload)), caTrust, Clock, OkHttps);
+            var root = Assert.Single((await runner.RunAsync(dir.Root, 7780, CancellationToken.None)).Checks, c => c.Name == "root");
+            Assert.Equal("Pass", root.Status);
+            Assert.Contains("engine Unknown, guard Unknown, active revision 0", root.Detail);
+            Assert.DoesNotContain("Injected", root.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("ArbitraryText", root.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("Bad", root.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("\u001b", root.Detail, StringComparison.Ordinal);
+        }
+
+        var arrayRunner = new DoctorRunner((_, _, _, _, _) => Task.FromResult(Result.Success("[]")), caTrust, Clock, OkHttps);
+        var arrayRoot = Assert.Single((await arrayRunner.RunAsync(dir.Root, 7780, CancellationToken.None)).Checks, c => c.Name == "root");
+        Assert.Equal("Fail", arrayRoot.Status);
     }
 
     [Fact]

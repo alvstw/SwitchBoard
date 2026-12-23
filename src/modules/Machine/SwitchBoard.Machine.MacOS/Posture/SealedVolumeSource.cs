@@ -12,7 +12,7 @@ namespace SwitchBoard.Machine.MacOS.Posture;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Verified on macOS 27.0.1, as a standard account in a login session: the call answers, with both flags set,
+/// Verified on macOS 27.0.1 and re-verified on macOS 27.3.1, as a standard account in a login session: the call answers, with both flags set,
 /// on a Mac whose own tool says the authenticated root is enabled.
 /// </para>
 /// <para>
@@ -29,7 +29,7 @@ internal sealed class SealedVolumeSource(IRunningMacOsVersionProvider versionPro
     internal const uint ReadOnly = 0x00000001;
     internal const uint Snapshot = 0x40000000;
 
-    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27.0.1", "27.0.1");
+    public override VerifiedVersions VerifiedOn { get; } = VerifiedVersions.Of("27", "27");
 
     protected override Result<PostureReading> Read(DateTimeOffset at)
     {

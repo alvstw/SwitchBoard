@@ -162,6 +162,63 @@ public sealed class Phase3TamperingAndUpdatesTests
         AssertUnread(await ReadAsync(source));
     }
 
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData("   ", null)]
+    [InlineData("/", null)]
+    [InlineData("//", null)]
+    [InlineData("/var", null)]
+    [InlineData("/var/", null)]
+    [InlineData("/private/var", null)]
+    [InlineData("/var/empty", null)]
+    [InlineData("/var/empty/", null)]
+    [InlineData("/var/empty//", null)]
+    [InlineData("/private/var/empty", null)]
+    [InlineData("/private/var/empty/", null)]
+    [InlineData("/var/folders/test", "/private/var/folders/test/Library/LaunchAgents")]
+    [InlineData("/Users/alice", "/Users/alice/Library/LaunchAgents")]
+    [InlineData("/Users/alice/", "/Users/alice/Library/LaunchAgents")]
+    public void LaunchItemsResolvesServiceAccountAndVarHomesSafely(string? home, string? expected) =>
+        Assert.Equal(expected, LaunchItemsSource.ResolveUserLaunchAgentsPath(home));
+
+    [Fact]
+    public async Task LaunchItemsSkipsServiceAccountEmptyHomeAndKeepsExplicitPathsStrict()
+    {
+        using var files = new TemporaryDirectory();
+        var daemons = files.Folder("daemons");
+        var agents = files.Folder("agents");
+        files.Write("daemons/job.plist", "fixture");
+        files.Write("agents/job.plist", "agent");
+
+        var resolvedEmpty = LaunchItemsSource.ResolveUserLaunchAgentsPath("/var/empty");
+        Assert.Null(resolvedEmpty);
+        var synthetic = await ReadAsync(new LaunchItemsSource(Version, daemons, agents, resolvedEmpty));
+        Assert.True(synthetic.IsRead);
+        Assert.Null(synthetic.NotReadBecause);
+        Assert.True(synthetic.Verified);
+        Assert.Equal(["system-agent/job.plist", "system-daemon/job.plist"],
+            synthetic.Members.Select(m => m.Identity.Value));
+
+        // The 4-arg constructor keeps explicit paths unrewritten and strict under O_NOFOLLOW_ANY.
+        AssertUnread(await ReadAsync(new LaunchItemsSource(Version, daemons, agents, "/var/empty/Library/LaunchAgents")));
+
+        var liveVersion = new RunningMacOsVersionProvider();
+        var running = liveVersion.ReadCurrentVersion();
+        var live = await new LaunchItemsSource(liveVersion, "/Library/LaunchDaemons", "/Library/LaunchAgents", resolvedEmpty)
+            .ReadAsync(Clock.GetUtcNow());
+        if (live.IsRead)
+        {
+            Assert.Null(live.NotReadBecause);
+            Assert.Equal(running?.Major == 27, live.Verified);
+        }
+        else
+        {
+            Assert.True(live.NotReadBecause is NotReadReason.Refused or NotReadReason.NotUnderstood or NotReadReason.NotThere or NotReadReason.Failed);
+            Assert.False(live.Verified);
+        }
+    }
+
     [Fact]
     public async Task SystemExtensionsRejectDuplicateIdentitiesAndTheFirstMemberOverTheLimit()
     {

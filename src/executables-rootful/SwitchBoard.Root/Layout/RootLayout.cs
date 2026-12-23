@@ -16,6 +16,7 @@ public sealed class RootLayout
     public string BaseDir => RootPrefix + "/Library/Application Support/SwitchBoard";
     public string ReleasesDir => BaseDir + "/releases";
     public string CurrentLinkPath => BaseDir + "/current";
+    public string RunDir => BaseDir + "/run";
     public string RunRootDaemonDir => BaseDir + "/run/root-daemon";
     public string RunRootLocalDir => BaseDir + "/run/root-local";
     public string RunEngineDir => BaseDir + "/run/engine";
@@ -34,6 +35,7 @@ public sealed class RootLayout
     public string StagingDir => BaseDir + "/data/staging";
     public string StateDir => BaseDir + "/state";
     public string RevisionStatePath => StateDir + "/revision-state.json";
+    public string EngineRunStatePath => StateDir + "/engine-run-state.json";
     public string EngineBinaryStatePath => StateDir + "/engine-binary-state.json";
     public string UpdatePolicyPath => StateDir + "/update-policy.json";
     public string SystemProxyJournalPath => StateDir + "/system-proxy-journal.json";

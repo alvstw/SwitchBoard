@@ -116,16 +116,17 @@ internal sealed class TestEngine : IRootRuntimeServices, IRootEngineController
 
     public Result<EngineExecutable> ResolveEngineExecutable() => new EngineExecutable("/fixture/engine", new string('a', 64));
     public Result<string> VerifyEngineBinary(EngineExecutable engine) => engine.Sha256Hex;
-    public UnitResult VerifyActiveConfigAssets(long? expectedRevision = null, bool allowPendingTransition = false) => UnitResult.Success();
+    public ValueTask<UnitResult> VerifyActiveConfigAssetsAsync(long? expectedRevision = null, bool allowPendingTransition = false, CancellationToken ct = default) =>
+        ValueTask.FromResult(UnitResult.Success());
     public Result<string?> ResolveVerifiedEngineDigestForGeodata() => Result.Success<string?>(null);
     public ValueTask<Result<string?>> ValidateStagedGeodataOfflineAsync(SwitchBoard.Network.Contracts.Configuration.GeodataKind kind,
         ReadOnlyMemory<byte> verifiedBytes, CancellationToken ct) => ValueTask.FromResult(Result.Success<string?>(null));
     public ValueTask<UnitResult> ValidateConfigOfflineAsync(EngineExecutable engine, string stagedConfigPath,
         string expectedProviderRootPath, string geodataDir, CancellationToken ct) => ValueTask.FromResult(UnitResult.Success());
-    public Result<int> StartEngineProcess(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false)
+    public ValueTask<Result<int>> StartEngineProcessAsync(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false, CancellationToken ct = default)
     {
         _generation = generation;
-        return 1234;
+        return ValueTask.FromResult<Result<int>>(1234);
     }
 
     public UnitResult SendSigTerm(int pid)

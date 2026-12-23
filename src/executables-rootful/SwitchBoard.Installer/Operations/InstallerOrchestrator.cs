@@ -2534,8 +2534,8 @@ public sealed class InstallerOrchestrator
         // Protect private records before granting traversal. The Daemon may read update-policy.json
         // and release-state.json to check for updates, but cannot create, replace or remove state.
         foreach (var path in new[] { _layout.CaTrustRecordPath, _layout.EngineBinaryStatePath,
-            _layout.SystemProxyJournalPath, _layout.RevisionStatePath, _layout.StagingJournalPath,
-            _layout.ReleaseProvenancePath, UnsealReceipt })
+            _layout.SystemProxyJournalPath, _layout.RevisionStatePath, _layout.EngineRunStatePath,
+            _layout.StagingJournalPath, _layout.ReleaseProvenancePath, UnsealReceipt })
         {
             _system.EnsurePrivateFileIfPresent(path);
         }

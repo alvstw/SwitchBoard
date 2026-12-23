@@ -38,7 +38,7 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
         _clock = clock;
         _testEngine = testEngine;
         _network = new MacNetworkAdapter(new SystemProxyReconciler(new MacSystemProxyBackend(), files));
-        _validator = new(clock);
+        _validator = new(clock, _layout.EngineDir);
         _launchSnapshot = layout.EngineDir + "/launch.yaml";
         _launcher = new(layout.EngineHomeDir, _launchSnapshot, layout.EngineSocketPath, layout.EngineLogPath, clock);
         _controller = new(() => new(layout.EngineSocketPath, layout.ActiveConfigPath, timeProvider: clock));
@@ -151,24 +151,29 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
     public Result<string> VerifyEngineBinary(EngineExecutable engine) =>
         MihomoBinaryVerifier.Verify(engine.Path, engine.Sha256Hex, engine.SizeBytes);
 
-    public ValueTask<UnitResult> ValidateConfigOfflineAsync(EngineExecutable engine, string stagedConfigPath,
+    public async ValueTask<UnitResult> ValidateConfigOfflineAsync(EngineExecutable engine, string stagedConfigPath,
         string expectedProviderRootPath, string geodataDir, CancellationToken ct)
     {
         if (_layout.IsSandbox && _testEngine is null)
         {
-            return ValueTask.FromResult(UnitResult.Failure(new ForbiddenError("Engine execution disabled in sandbox.")));
+            return new ForbiddenError("Engine execution disabled in sandbox.");
         }
 
         try
         {
-            PrepareAssets();
+            ct.ThrowIfCancellationRequested();
+            _files.EnsureDirectory(_layout.EngineDir);
+            await PrepareAssetsAsync(ct);
         }
         catch (Exception ex) when (PrivateFiles.IsStorageFailure(ex))
         {
-            return ValueTask.FromResult(UnitResult.Failure(new UnavailableError("Engine assets could not be verified.")));
+            return new UnavailableError("Engine assets could not be verified.");
         }
 
-        return _validator.ValidateAsync(engine, stagedConfigPath, expectedProviderRootPath, geodataDir, ct);
+        ct.ThrowIfCancellationRequested();
+        var validated = await _validator.ValidateAsync(engine, stagedConfigPath, expectedProviderRootPath, geodataDir, ct);
+        ct.ThrowIfCancellationRequested();
+        return validated;
     }
 
     public Result<string?> ResolveVerifiedEngineDigestForGeodata()
@@ -198,6 +203,7 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
     public async ValueTask<Result<string?>> ValidateStagedGeodataOfflineAsync(
         GeodataKind kind, ReadOnlyMemory<byte> verifiedBytes, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (_layout.IsSandbox && _testEngine is null)
         {
             return Result.Success<string?>(null);
@@ -245,54 +251,39 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
               - "MATCH,DIRECT"
             """;
 
-        var scratch = Directory.CreateTempSubdirectory("switchboard-geoval-");
         try
         {
-            var scratchPath = scratch.FullName;
-            if (scratchPath.StartsWith("/var/", StringComparison.Ordinal) || scratchPath.StartsWith("/tmp/", StringComparison.Ordinal))
+            _files.EnsureDirectory(_layout.EngineDir);
+            var scratch = _layout.EngineDir + "/geoval-" + Guid.NewGuid().ToString("N");
+            try
             {
-                scratchPath = "/private" + scratchPath;
-            }
+                _files.EnsureDirectory(scratch);
 
-            var stagedAssetPath = Path.Combine(scratchPath, asset.StoredFileName);
-            await using (var assetStream = new FileStream(stagedAssetPath, new FileStreamOptions
-            {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Share = FileShare.None,
-                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-            }))
-            {
-                await assetStream.WriteAsync(verifiedBytes, ct);
-            }
+                var stagedAssetPath = scratch + "/" + asset.StoredFileName;
+                _files.PlaceFileAtomically(stagedAssetPath, verifiedBytes.Span);
 
-            var probeConfigPath = Path.Combine(scratchPath, "probe.yaml");
-            await using (var cfgStream = new FileStream(probeConfigPath, new FileStreamOptions
-            {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Share = FileShare.None,
-                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-            }))
-            {
-                await cfgStream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(probeYaml), ct);
-            }
+                var probeConfigPath = scratch + "/probe.yaml";
+                _files.PlaceFileAtomically(probeConfigPath, System.Text.Encoding.UTF8.GetBytes(probeYaml));
 
-            var validated = await _validator.ValidateAsync(engine, probeConfigPath, _layout.EngineProvidersDir, scratchPath, ct);
-            return validated.IsSuccess
-                ? Result.Success<string?>(engine.Sha256Hex)
-                : new SecurityViolationError("Staged geodata asset failed offline engine verification.");
+                var validated = await _validator.ValidateAsync(
+                    engine,
+                    RootLayout.PhysicalPath(probeConfigPath),
+                    _layout.EngineProvidersDir,
+                    RootLayout.PhysicalPath(scratch),
+                    ct);
+                ct.ThrowIfCancellationRequested();
+                return validated.IsSuccess
+                    ? Result.Success<string?>(engine.Sha256Hex)
+                    : new SecurityViolationError("Staged geodata asset failed offline engine verification.");
+            }
+            finally
+            {
+                _files.DeleteDirectoryRecursive(scratch);
+            }
         }
         catch (Exception ex) when (PrivateFiles.IsStorageFailure(ex))
         {
             return new UnavailableError("Staged geodata could not be validated offline.");
-        }
-        finally
-        {
-            if (Directory.Exists(scratch.FullName))
-            {
-                Directory.Delete(scratch.FullName, recursive: true);
-            }
         }
     }
 
@@ -300,10 +291,12 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
     // Resolve active.yaml to its pinned regular revision file (never following arbitrary links), verify it matches
     // the exact expected revision and durable outcome (refusing unapproved Pending transitions), and re-verify all
     // required geodata across main config and referenced classical rule providers before live hot reload.
-    public UnitResult VerifyActiveConfigAssets(long? expectedRevision = null, bool allowPendingTransition = false)
+    public async ValueTask<UnitResult> VerifyActiveConfigAssetsAsync(
+        long? expectedRevision = null, bool allowPendingTransition = false, CancellationToken ct = default)
     {
         try
         {
+            ct.ThrowIfCancellationRequested();
             var store = new RevisionStore(_layout, _files);
             var outcome = store.ReadOutcome();
             var target = _files.ReadLink(_layout.ActiveConfigPath);
@@ -319,7 +312,8 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
             }
 
             var bytes = store.ReadVerified(revision);
-            PrepareAssets();
+            await PrepareAssetsAsync(ct);
+            ct.ThrowIfCancellationRequested();
             var yaml = System.Text.Encoding.UTF8.GetString(bytes);
             return MihomoOfflineValidator.VerifyRequiredGeodataInDirectory(
                 yaml, _layout.EngineProvidersDir, _layout.EngineHomeDir, useEngineFileNames: true);
@@ -336,8 +330,9 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
     // delete the installed source file during cleanup.
     // Every materialized asset must match both structural checks and the engine-bound offline verification receipt
     // (or pass fresh sandbox-exec mihomo -t verification for the current pinned engine) before entering engine/home/.
-    private void PrepareAssets()
+    private async ValueTask PrepareAssetsAsync(CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         _files.EnsureDirectory(_layout.EngineHomeDir);
         var engineDigestResult = ResolveVerifiedEngineDigestForGeodata();
         var engineUnavailable = engineDigestResult.IsFailure;
@@ -345,6 +340,7 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
 
         foreach (var asset in MihomoGeodataCatalog.All)
         {
+            ct.ThrowIfCancellationRequested();
             var source = _layout.EngineGeodataDir + "/" + asset.StoredFileName;
             var homePath = _layout.EngineHomeDir + "/" + asset.EngineFileName;
             var receiptPath = StagedAssetPromoter.VerificationReceiptPath(_layout, asset);
@@ -375,8 +371,12 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
                         var assetDigest = PrivateFiles.Digest(bytes);
                         if (!StagedAssetPromoter.HasValidVerificationReceipt(_layout, _files, asset, assetDigest, currentEngineDigest))
                         {
-                            var recheck = ValidateStagedGeodataOfflineAsync(asset.Kind, bytes, CancellationToken.None)
-                                .AsTask().GetAwaiter().GetResult();
+                            // Purge any unverified or stale home copy/receipt before offline recheck so cancellation
+                            // mid-validation can never leave an unverified asset in engine/home/.
+                            _files.DeleteFileNoFollow(homePath);
+                            _files.DeleteFileNoFollow(receiptPath);
+                            var recheck = await ValidateStagedGeodataOfflineAsync(asset.Kind, bytes, ct);
+                            ct.ThrowIfCancellationRequested();
                             if (recheck.IsSuccess && string.Equals(recheck.Value, currentEngineDigest, StringComparison.Ordinal))
                             {
                                 StagedAssetPromoter.WriteVerificationReceipt(_layout, _files, asset, assetDigest, currentEngineDigest);
@@ -445,7 +445,8 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
         }
     }
 
-    public Result<int> StartEngineProcess(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false)
+    public async ValueTask<Result<int>> StartEngineProcessAsync(
+        EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false, CancellationToken ct = default)
     {
         if (_layout.IsSandbox && _testEngine is null)
         {
@@ -454,6 +455,7 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
 
         try
         {
+            ct.ThrowIfCancellationRequested();
             // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG & INV-NO-PRIV-DOWNLOADS
             // The launcher accepts a regular file only. Check the exact link, authorized revision, durable outcome,
             // pin, and required engine-verified geodata before making its private copy and starting the engine.
@@ -472,7 +474,8 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
             }
 
             var bytes = store.ReadVerified(revision);
-            PrepareAssets();
+            await PrepareAssetsAsync(ct);
+            ct.ThrowIfCancellationRequested();
             var yaml = System.Text.Encoding.UTF8.GetString(bytes);
             var assetsCheck = MihomoOfflineValidator.VerifyRequiredGeodataInDirectory(
                 yaml, _layout.EngineProvidersDir, _layout.EngineHomeDir, useEngineFileNames: true);
@@ -481,6 +484,7 @@ public sealed class MacRootRuntimeServices : IRootRuntimeServices, IDisposable
                 return assetsCheck.Error;
             }
 
+            ct.ThrowIfCancellationRequested();
             _files.EnsureDirectory(Path.GetDirectoryName(_layout.EngineLogPath)!);
             _files.PlaceFileAtomically(_launchSnapshot, bytes);
             return _launcher.Start(engine, generation);

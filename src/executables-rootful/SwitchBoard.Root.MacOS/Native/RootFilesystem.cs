@@ -21,6 +21,7 @@ public sealed class RootFilesystem
     public const int GroupReadableFileMode = 0x1a0;
     public const int PrivateDirectoryMode = PrivateDirectory;
     public const int GroupReadableDirectoryMode = 0x1e8;
+    public const int PublicDirectoryMode = 0x1ed;
     private readonly string _prefix;
 
     public RootFilesystem(string? sandboxRoot = null, uint stateDirectoryGroup = 0)
@@ -124,6 +125,102 @@ public sealed class RootFilesystem
     {
         using var directory = DirectoryHandle(FullPath(path), true)!;
         SetPermissions(directory, mode, group);
+    }
+
+    public bool VerifyDirectory(string path, int mode = PrivateDirectory, uint group = 0)
+    {
+        using var directory = DirectoryHandle(FullPath(path), false);
+        return directory is not null && Matches(Inspect(directory), mode, group);
+    }
+
+    public IReadOnlyList<string> ListSubdirectoryNames(
+        string path,
+        Func<string, bool>? nameFilter,
+        out bool skippedUnexpected,
+        int maxEntries = 10_000)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxEntries);
+        skippedUnexpected = false;
+        using var directory = DirectoryHandle(FullPath(path), false);
+        if (directory is null)
+        {
+            return [];
+        }
+
+        var fd = Number(directory);
+        using var duplicate = Handle(Duplicate(fd));
+        var listing = Listing(Number(duplicate));
+        if (listing == 0)
+        {
+            throw Failure();
+        }
+
+        duplicate.SetHandleAsInvalid();
+        var results = new List<string>();
+        var seen = 0;
+        try
+        {
+            while (true)
+            {
+                Marshal.SetLastPInvokeError(0);
+                var entry = Next(listing);
+                if (entry == 0)
+                {
+                    if (Marshal.GetLastPInvokeError() != 0)
+                    {
+                        throw Failure();
+                    }
+
+                    break;
+                }
+
+                if (++seen > maxEntries)
+                {
+                    throw new IOException("Directory listing exceeded its entry limit.");
+                }
+
+                var child = Marshal.PtrToStringUTF8(entry + 21, (ushort)Marshal.ReadInt16(entry, 18));
+                if (string.IsNullOrEmpty(child) || child is "." or ".." || child.Contains('/') || child.Contains('\0'))
+                {
+                    continue;
+                }
+
+                if (nameFilter is not null && !nameFilter(child))
+                {
+                    continue;
+                }
+
+                var childFd = OpenAt(fd, child, Folder);
+                if (childFd < 0)
+                {
+                    if (Marshal.GetLastPInvokeError() != Missing)
+                    {
+                        skippedUnexpected = true;
+                    }
+
+                    continue;
+                }
+
+                using var childHandle = Handle(childFd);
+                try
+                {
+                    CheckOwner(Inspect(childHandle));
+                }
+                catch (IOException)
+                {
+                    skippedUnexpected = true;
+                    continue;
+                }
+
+                results.Add(child);
+            }
+        }
+        finally
+        {
+            CloseListing(listing);
+        }
+
+        return results;
     }
 
     // SECURITY INVARIANT: INV-STATE-LEAST-PRIVILEGE

@@ -211,11 +211,13 @@ public sealed class InstallerSandboxRehearsalTests
         var layout = s.Layout;
         var revision = layout.StateDir + "/revision-state.json";
         File.WriteAllText(revision, "revision");
+        File.WriteAllText(layout.EngineRunStatePath, "run-state");
         File.WriteAllText(layout.SystemProxyJournalPath, "journal");
         var privateFiles = new[]
         {
             layout.CaTrustRecordPath,
             layout.EngineBinaryStatePath,
+            layout.EngineRunStatePath,
             layout.ReleaseProvenancePath,
             revision,
             layout.SystemProxyJournalPath,
@@ -228,6 +230,8 @@ public sealed class InstallerSandboxRehearsalTests
         {
             File.SetUnixFileMode(path, (UnixFileMode)Modes.GroupFile);
         }
+
+        File.SetUnixFileMode(layout.EngineRunStatePath, (UnixFileMode)Modes.PublicFile);
 
         var count = s.Files.Operations.Count;
         Success(s.Installer.Repair(new()));

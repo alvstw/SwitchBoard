@@ -23,8 +23,8 @@ public interface IRootRuntimeServices
         string expectedProviderRootPath, string geodataDir, CancellationToken ct);
     Result<string?> ResolveVerifiedEngineDigestForGeodata();
     ValueTask<Result<string?>> ValidateStagedGeodataOfflineAsync(GeodataKind kind, ReadOnlyMemory<byte> verifiedBytes, CancellationToken ct);
-    UnitResult VerifyActiveConfigAssets(long? expectedRevision = null, bool allowPendingTransition = false);
-    Result<int> StartEngineProcess(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false);
+    ValueTask<UnitResult> VerifyActiveConfigAssetsAsync(long? expectedRevision = null, bool allowPendingTransition = false, CancellationToken ct = default);
+    ValueTask<Result<int>> StartEngineProcessAsync(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false, CancellationToken ct = default);
     UnitResult SendSigTerm(int pid);
     UnitResult SendSigKill(int pid);
     event Action<long, int>? EngineProcessExited;

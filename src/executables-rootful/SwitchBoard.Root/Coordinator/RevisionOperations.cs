@@ -187,6 +187,7 @@ public sealed partial class RootSupervisorCoordinator
 
         if (_revision.Phase == ConfigRevisionPhase.Committed)
         {
+            PersistDesiredRunningBestEffort(true, epoch);
             _revisions.PruneOldRevisions(ConfigRevisionFsm.PruneKeepCount, _revision.ActiveRevision,
                 _revision.PreviousGoodRevision, null);
             return UnitResult.Success();
@@ -333,6 +334,7 @@ public sealed partial class RootSupervisorCoordinator
                     Persist(restored, "RolledBack", candidateRevision);
                     _revision = restored;
                     _activePlan = targetPlan;
+                    PersistDesiredRunningBestEffort(true, epoch);
                     return UnitResult.Success();
                 }
             }

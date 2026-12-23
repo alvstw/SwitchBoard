@@ -33,7 +33,10 @@ public sealed partial class RootSupervisorCoordinator : IAsyncDisposable
     private readonly AuditTipAnchorStore _audit;
     private readonly BaselineDigestAnchorStore _baseline;
     private readonly RevisionStore _revisions;
+    private readonly EngineRunStateStore _runState;
     private readonly StagedAssetPromoter _assets;
+    private readonly Lock _desiredStateLock = new();
+    private bool _desiredRunning;
     private volatile EngineState _engine = EngineState.Initial;
     private volatile ConfigRevisionState _revision = ConfigRevisionState.Initial;
     private volatile GuardState _guard = GuardState.Initial;
@@ -60,8 +63,10 @@ public sealed partial class RootSupervisorCoordinator : IAsyncDisposable
         _audit = new(layout, files);
         _baseline = new(layout, files);
         _revisions = new(layout, files);
+        _runState = new(layout, files);
         _assets = new(layout, files, serviceUid);
         RecoverRevision();
+        _desiredRunning = _runState.TryReadDesiredRunning(out _);
         _runtime.EngineProcessExited += OnProcessExited;
     }
 
@@ -120,7 +125,7 @@ public sealed partial class RootSupervisorCoordinator : IAsyncDisposable
             {
                 case GuardUnseal:
                     Read(request, Json.EmptyRequest);
-                    return Reply(id, Unseal(new EmergencyUnseal(caller)));
+                    return Reply(id, Unseal(new EmergencyUnseal(caller), clearDesiredRunning: true));
                 case RootGetStatus:
                     Read(request, Json.EmptyRequest);
                     return Reply(id, GetStatus(), Json.RootStatusResponse);
@@ -285,6 +290,113 @@ public sealed partial class RootSupervisorCoordinator : IAsyncDisposable
             _ => "Operation could not be verified.",
         }));
 
+    private void PersistDesiredRunning(bool desiredRunning, long? expectedEpoch)
+    {
+        lock (_desiredStateLock)
+        {
+            if (expectedEpoch is { } epoch && !Current(epoch))
+            {
+                return;
+            }
+
+            if (!desiredRunning)
+            {
+                _desiredRunning = false;
+            }
+
+            _runState.Save(desiredRunning, _clock.GetUtcNow());
+            _desiredRunning = desiredRunning;
+        }
+    }
+
+    private void PersistDesiredRunningBestEffort(bool desiredRunning, long? expectedEpoch)
+    {
+        lock (_desiredStateLock)
+        {
+            if (expectedEpoch is { } epoch && !Current(epoch))
+            {
+                return;
+            }
+
+            if (!desiredRunning)
+            {
+                _desiredRunning = false;
+            }
+
+            try
+            {
+                _runState.Save(desiredRunning, _clock.GetUtcNow());
+                _desiredRunning = desiredRunning;
+            }
+            catch (Exception ex)
+            {
+                RootDiagnosticLog.ReportFailure(
+                    $"Failed to persist desired engine run state ({ex.GetType().Name}).",
+                    emitToSystemLog: !_layout.IsSandbox);
+            }
+        }
+    }
+
+    public async Task StartRecoveredEngineIfDesiredAsync(CancellationToken ct = default)
+    {
+        await Task.Yield();
+        const long startupEpoch = 0;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
+        try
+        {
+            await _operations.WaitAsync(linked.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        try
+        {
+            bool desired;
+            lock (_desiredStateLock)
+            {
+                desired = _desiredRunning;
+            }
+
+            var revisionEligible = _revision.ActiveRevision > 0
+                && (_revision.Phase is ConfigRevisionPhase.Committed or ConfigRevisionPhase.RolledBack
+                    || (_revision.Phase == ConfigRevisionPhase.Idle
+                        && string.Equals(_outcome?.LastOutcome, "Rejected", StringComparison.Ordinal)));
+
+            if (linked.Token.IsCancellationRequested
+                || !Current(startupEpoch)
+                || !desired
+                || !revisionEligible
+                || _engine.Phase != EnginePhase.Stopped)
+            {
+                return;
+            }
+
+            var started = await OperateEngineAsync(EngineStart, startupEpoch, linked.Token, persistDesiredState: false);
+            if (started.IsFailure && !linked.Token.IsCancellationRequested && Current(startupEpoch))
+            {
+                RootDiagnosticLog.ReportFailure(
+                    $"Startup engine auto-start did not confirm ({started.Error.Code}).",
+                    emitToSystemLog: !_layout.IsSandbox);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Shutdown or caller cancellation stops startup recovery cleanly.
+        }
+        catch (Exception ex)
+        {
+            RootDiagnosticLog.ReportFailure(
+                $"Startup engine auto-start failed ({ex.GetType().Name}).",
+                emitToSystemLog: !_layout.IsSandbox);
+        }
+        finally
+        {
+            _operations.Release();
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -297,7 +409,7 @@ public sealed partial class RootSupervisorCoordinator : IAsyncDisposable
         await _operations.WaitAsync();
         try
         {
-            if (!(await StopAsync(false, _unsealEpoch)).IsSuccess || unsealed.IsFailure)
+            if (!(await StopAsync(false, Interlocked.Read(ref _unsealEpoch))).IsSuccess || unsealed.IsFailure)
             {
                 throw new IOException("Supervisor shutdown could not be verified.");
             }

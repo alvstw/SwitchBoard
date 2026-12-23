@@ -50,6 +50,19 @@ public sealed class RootStatePermissionsTests : IDisposable
     }
 
     [Fact]
+    public void SavingEngineRunStateKeepsTheRecordPrivateAndTheStateDirectoryGroupReadable()
+    {
+        var files = _sandbox.Files;
+        files.EnsureStateDirectory(_layout.StateDir);
+        var store = new EngineRunStateStore(_layout, files);
+
+        store.Save(true, Instant);
+
+        Assert.Equal(StateDirectory, File.GetUnixFileMode(_layout.StateDir));
+        Assert.Equal(PrivateFile, File.GetUnixFileMode(_layout.EngineRunStatePath));
+    }
+
+    [Fact]
     public void ApplyingSystemProxyKeepsTheJournalPrivateAndTheStateDirectoryGroupReadable()
     {
         var files = _sandbox.Files;

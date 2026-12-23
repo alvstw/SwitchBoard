@@ -60,6 +60,7 @@ public sealed class RootBoundaryBlindSpotTests
             #define _DARWIN_USE_64_BIT_INODE 1
             #include <stddef.h>
             #include <stdint.h>
+            #include <dirent.h>
             #include <fcntl.h>
             #include <grp.h>
             #include <ifaddrs.h>
@@ -100,9 +101,16 @@ public sealed class RootBoundaryBlindSpotTests
             _Static_assert(O_CLOEXEC == 0x01000000, "O_CLOEXEC");
             _Static_assert(O_NOFOLLOW_ANY == 0x20000000, "O_NOFOLLOW_ANY");
             _Static_assert(AT_SYMLINK_NOFOLLOW == 0x0020, "AT_SYMLINK_NOFOLLOW");
+            _Static_assert(AT_REMOVEDIR == 0x80, "AT_REMOVEDIR");
             _Static_assert(F_GETPATH == 50, "F_GETPATH");
             _Static_assert(MAXPATHLEN == 1024, "MAXPATHLEN");
             _Static_assert((LOCK_EX | LOCK_NB) == (2 | 4), "LOCK_EX | LOCK_NB");
+
+            // struct dirent (64-bit inode layout used by fdopendir/readdir on arm64 and $INODE64 on x86_64)
+            _Static_assert(offsetof(struct dirent, d_namlen) == 18, "d_namlen");
+            _Static_assert(sizeof(((struct dirent *)0)->d_namlen) == 2, "sizeof(d_namlen)");
+            _Static_assert(offsetof(struct dirent, d_type) == 20, "d_type");
+            _Static_assert(offsetof(struct dirent, d_name) == 21, "d_name");
 
             // LOCAL_PEERCRED / LOCAL_PEERPID / struct xucred / struct group
             _Static_assert(SOL_LOCAL == 0, "SOL_LOCAL");
@@ -114,6 +122,7 @@ public sealed class RootBoundaryBlindSpotTests
             _Static_assert(XUCRED_VERSION == 0, "XUCRED_VERSION");
             _Static_assert(offsetof(struct group, gr_gid) == 2 * sizeof(void *), "gr_gid");
             _Static_assert(offsetof(struct passwd, pw_name) == 0, "pw_name");
+            _Static_assert(offsetof(struct passwd, pw_uid) == 2 * sizeof(void *), "pw_uid");
 
             // sockaddr_in / sockaddr_in6 / launchd listener checks
             _Static_assert(sizeof(struct sockaddr_in) == 16, "sizeof(sockaddr_in)");

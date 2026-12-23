@@ -177,13 +177,13 @@ internal sealed class CliSandbox : IAsyncDisposable
         public IRootEngineController Controller => throw new NotSupportedException();
         public Result<EngineExecutable> ResolveEngineExecutable() => throw new NotSupportedException();
         public Result<string> VerifyEngineBinary(EngineExecutable engine) => throw new NotSupportedException();
-        public UnitResult VerifyActiveConfigAssets(long? expectedRevision = null, bool allowPendingTransition = false) => throw new NotSupportedException();
+        public ValueTask<UnitResult> VerifyActiveConfigAssetsAsync(long? expectedRevision = null, bool allowPendingTransition = false, CancellationToken ct = default) => throw new NotSupportedException();
         public Result<string?> ResolveVerifiedEngineDigestForGeodata() => throw new NotSupportedException();
         public ValueTask<Result<string?>> ValidateStagedGeodataOfflineAsync(SwitchBoard.Network.Contracts.Configuration.GeodataKind kind,
             ReadOnlyMemory<byte> verifiedBytes, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<UnitResult> ValidateConfigOfflineAsync(EngineExecutable engine, string stagedConfigPath,
             string expectedProviderRootPath, string geodataDir, CancellationToken ct) => throw new NotSupportedException();
-        public Result<int> StartEngineProcess(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false) => throw new NotSupportedException();
+        public ValueTask<Result<int>> StartEngineProcessAsync(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false, CancellationToken ct = default) => throw new NotSupportedException();
         public UnitResult SendSigTerm(int pid) => throw new NotSupportedException();
         public UnitResult SendSigKill(int pid) => throw new NotSupportedException();
         public UnitResult ApplySystemProxy(int? httpPort, int? socksPort, IReadOnlyList<string> bypassHosts, long generation) =>

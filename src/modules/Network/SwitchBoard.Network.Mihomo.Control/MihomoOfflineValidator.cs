@@ -17,11 +17,12 @@ public interface IMihomoOfflineValidator
         CancellationToken cancellationToken = default);
 }
 
-public sealed class MihomoOfflineValidator(TimeProvider? timeProvider = null) : IMihomoOfflineValidator
+public sealed class MihomoOfflineValidator(TimeProvider? timeProvider = null, string? scratchParentDirectory = null) : IMihomoOfflineValidator
 {
     private const int AssetLimit = 64 * 1024 * 1024;
     private static readonly UnavailableError Unavailable = new("Offline engine validation could not complete.");
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly string? _scratchParentDirectory = scratchParentDirectory;
 
     public async ValueTask<UnitResult> ValidateAsync(
         EngineExecutable engine,
@@ -47,13 +48,25 @@ public sealed class MihomoOfflineValidator(TimeProvider? timeProvider = null) : 
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var scratch = Directory.CreateTempSubdirectory("switchboard-validation-");
+            string? home = null;
             try
             {
-                var home = scratch.FullName;
-                if (home.StartsWith("/var/", StringComparison.Ordinal) || home.StartsWith("/tmp/", StringComparison.Ordinal))
+                if (_scratchParentDirectory is not null)
                 {
-                    home = "/private" + home;
+                    home = EngineFiles.CreatePrivateScratchDirectory(_scratchParentDirectory, "validate-");
+                }
+                else if (EngineFiles.IsRootProcess())
+                {
+                    return Unavailable;
+                }
+                else
+                {
+                    var scratch = Directory.CreateTempSubdirectory("switchboard-validation-");
+                    home = scratch.FullName;
+                    if (home.StartsWith("/var/", StringComparison.Ordinal) || home.StartsWith("/tmp/", StringComparison.Ordinal))
+                    {
+                        home = "/private" + home;
+                    }
                 }
 
                 if (home.Any(ch => ch is '"' or '\\' || char.IsControl(ch)) || File.GetUnixFileMode(home) != EngineFiles.PrivateDirectory)
@@ -125,7 +138,10 @@ public sealed class MihomoOfflineValidator(TimeProvider? timeProvider = null) : 
             }
             finally
             {
-                scratch.Delete(recursive: true);
+                if (home is not null && Directory.Exists(home))
+                {
+                    Directory.Delete(home, recursive: true);
+                }
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException

@@ -3,6 +3,8 @@ using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Domain.Engine;
 using SwitchBoard.Root.Layout;
+using SwitchBoard.Root.Runtime;
+using SwitchBoard.Root.Storage;
 using SwitchBoard.Transport;
 
 namespace SwitchBoard.Root.Coordinator;
@@ -35,11 +37,30 @@ public sealed partial class RootSupervisorCoordinator
         return true;
     }
 
-    private async Task<UnitResult> OperateEngineAsync(IpcCommandKind command, long epoch, CancellationToken ct)
+    private async Task<UnitResult> OperateEngineAsync(IpcCommandKind command, long epoch, CancellationToken ct,
+        bool persistDesiredState = true)
     {
         if (command == IpcCommandKind.EngineStop)
         {
-            return await StopAsync(false, epoch);
+            var stopped = await StopAsync(false, epoch);
+            if (stopped.IsFailure)
+            {
+                PersistDesiredRunningBestEffort(false, expectedEpoch: null);
+                return stopped;
+            }
+
+            try
+            {
+                PersistDesiredRunning(false, expectedEpoch: null);
+                return stopped;
+            }
+            catch (Exception ex) when (PrivateFiles.IsStorageFailure(ex))
+            {
+                RootDiagnosticLog.ReportFailure(
+                    $"Failed to persist desired engine run state ({ex.GetType().Name}).",
+                    emitToSystemLog: !_layout.IsSandbox);
+                return new UnavailableError("Engine run state could not be persisted.");
+            }
         }
 
         if (_revision.Phase == ConfigRevisionPhase.RollbackFailed ||
@@ -63,16 +84,35 @@ public sealed partial class RootSupervisorCoordinator
         var targetRevision = _revision.ActiveRevision > 0 ? _revision.ActiveRevision : (long?)null;
         var run = await RunEngineAsync(command != IpcCommandKind.EngineReload, null, plan, epoch, ct,
             targetRevision, allowPendingTransition: false);
-        if (run.IsFailure || plan is null)
+        if (run.IsFailure)
         {
             return run;
         }
 
-        var proxy = ReconcileSystemProxyForPlan(plan, _engine.OperationId, epoch);
-        if (proxy.IsFailure)
+        if (plan is not null)
         {
-            await StopAsync(false, epoch);
-            return proxy.Error;
+            var proxy = ReconcileSystemProxyForPlan(plan, _engine.OperationId, epoch);
+            if (proxy.IsFailure)
+            {
+                await StopAsync(false, epoch);
+                return proxy.Error;
+            }
+        }
+
+        if (persistDesiredState && command is IpcCommandKind.EngineStart or IpcCommandKind.EngineRestart)
+        {
+            try
+            {
+                PersistDesiredRunning(true, epoch);
+            }
+            catch (Exception ex) when (PrivateFiles.IsStorageFailure(ex))
+            {
+                RootDiagnosticLog.ReportFailure(
+                    $"Failed to persist desired engine run state ({ex.GetType().Name}).",
+                    emitToSystemLog: !_layout.IsSandbox);
+                await StopAsync(false, epoch);
+                return new UnavailableError("Engine run state could not be persisted.");
+            }
         }
 
         return UnitResult.Success();
@@ -182,8 +222,33 @@ public sealed partial class RootSupervisorCoordinator
         var generation = _engine.EngineGeneration;
         var child = new Child(generation, epoch);
         _child = child;
-        var launched = _runtime.StartEngineProcess(executable, generation, targetRevision, allowPendingTransition);
-        if (!launched.TryGetValue(out var pid) || !StepEngine(new EngineProcessStarted(generation, pid)))
+        Result<int> launched;
+        try
+        {
+            launched = await _runtime.StartEngineProcessAsync(executable, generation, targetRevision, allowPendingTransition, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            _child = null;
+            StepEngine(new EngineStopRequested());
+            return Interrupted;
+        }
+
+        if (!launched.TryGetValue(out var pid))
+        {
+            _child = null;
+            if (ct.IsCancellationRequested || !GuardReady(epoch))
+            {
+                StepEngine(new EngineStopRequested());
+                return Interrupted;
+            }
+
+            StepEngine(new EngineHealthTimedOut(generation));
+            ScheduleBackoff(epoch);
+            return EngineUnavailable;
+        }
+
+        if (!StepEngine(new EngineProcessStarted(generation, pid)))
         {
             _child = null;
             StepEngine(new EngineHealthTimedOut(generation));
@@ -285,7 +350,16 @@ public sealed partial class RootSupervisorCoordinator
         // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
         // Fail closed before invoking hot reload (and without triggering a fallback engine restart) if any active
         // config asset, referenced rule provider, or required geodata file is missing or structurally invalid.
-        var assetsReady = _runtime.VerifyActiveConfigAssets(targetRevision, allowPendingTransition);
+        UnitResult assetsReady;
+        try
+        {
+            assetsReady = await _runtime.VerifyActiveConfigAssetsAsync(targetRevision, allowPendingTransition, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            return Interrupted;
+        }
+
         if (assetsReady.IsFailure)
         {
             return assetsReady;

@@ -27,6 +27,7 @@ namespace SwitchBoard.Root.Ipc;
 [JsonSerializable(typeof(AuditTipAnchor))]
 [JsonSerializable(typeof(BaselineDigestAnchor))]
 [JsonSerializable(typeof(RevisionOutcomeRecord))]
+[JsonSerializable(typeof(EngineRunStateRecord))]
 [JsonSerializable(typeof(GeodataVerificationRecord))]
 [JsonSerializable(typeof(EngineBinaryDocument))]
 [JsonSerializable(typeof(ReleaseState))]

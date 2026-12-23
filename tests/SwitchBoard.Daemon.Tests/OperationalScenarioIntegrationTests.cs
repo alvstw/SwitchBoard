@@ -934,13 +934,13 @@ public sealed class OperationalScenarioIntegrationTests
 
         public Result<EngineExecutable> ResolveEngineExecutable() => Engine.ResolveEngineExecutable();
         public Result<string> VerifyEngineBinary(EngineExecutable engine) => Engine.VerifyEngineBinary(engine);
-        public UnitResult VerifyActiveConfigAssets(long? expectedRevision = null, bool allowPendingTransition = false) =>
-            Engine.VerifyActiveConfigAssets(expectedRevision, allowPendingTransition);
+        public ValueTask<UnitResult> VerifyActiveConfigAssetsAsync(long? expectedRevision = null, bool allowPendingTransition = false, CancellationToken ct = default) =>
+            Engine.VerifyActiveConfigAssetsAsync(expectedRevision, allowPendingTransition, ct);
         public Result<string?> ResolveVerifiedEngineDigestForGeodata() => Engine.ResolveVerifiedEngineDigestForGeodata();
         public ValueTask<Result<string?>> ValidateStagedGeodataOfflineAsync(SwitchBoard.Network.Contracts.Configuration.GeodataKind kind,
             ReadOnlyMemory<byte> verifiedBytes, CancellationToken ct) => Engine.ValidateStagedGeodataOfflineAsync(kind, verifiedBytes, ct);
-        public Result<int> StartEngineProcess(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false) =>
-            Engine.StartEngineProcess(engine, generation, expectedRevision, allowPendingTransition);
+        public ValueTask<Result<int>> StartEngineProcessAsync(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false, CancellationToken ct = default) =>
+            Engine.StartEngineProcessAsync(engine, generation, expectedRevision, allowPendingTransition, ct);
         public UnitResult SendSigTerm(int pid) => Engine.SendSigTerm(pid);
         public UnitResult SendSigKill(int pid) => Engine.SendSigKill(pid);
         public Result<SystemProxyRestoreReport> RestoreSystemProxy() => Engine.RestoreSystemProxy();

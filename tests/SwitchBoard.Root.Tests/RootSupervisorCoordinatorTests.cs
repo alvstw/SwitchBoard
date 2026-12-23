@@ -1240,12 +1240,12 @@ public sealed class RootSupervisorCoordinatorTests
             revisions.SwapActive(1);
             revisions.SaveOutcome(new RevisionOutcomeRecord(1, 0, 1, "Committed", clock.GetUtcNow()));
 
-            var verified = runtime.VerifyActiveConfigAssets();
+            var verified = await runtime.VerifyActiveConfigAssetsAsync();
             Assert.True(verified.IsSuccess, verified.IsFailure ? verified.Error.Message : null);
 
-            // 4. Corrupting installed country.mmdb must fail VerifyActiveConfigAssets closed.
+            // 4. Corrupting installed country.mmdb must fail VerifyActiveConfigAssetsAsync closed.
             files.PlaceFileAtomically(layout.EngineGeodataDir + "/country.mmdb", "corrupt"u8);
-            Assert.True(runtime.VerifyActiveConfigAssets().IsFailure);
+            Assert.True((await runtime.VerifyActiveConfigAssetsAsync()).IsFailure);
 
             // 5. Under active geodata-mode: true, installing a GEOIP rule provider requires geoip.dat (not country.mmdb).
             var geoModeBasic = BasicEngineSettings.Create(ProxyPort.Default, null, null, false, BindHost.Loopback, null,
@@ -1273,39 +1273,39 @@ public sealed class RootSupervisorCoordinatorTests
             Assert.IsType<SecurityViolationError>(
                 (await promoter.InstallProviderAsync("rule", "geo-displaced2.yaml", Stage(geoIpRule), Digest(geoIpRule),
                     authoritativeActiveRevision: 2)).Error);
-            Assert.IsType<SecurityViolationError>(runtime.VerifyActiveConfigAssets().Error);
+            Assert.IsType<SecurityViolationError>((await runtime.VerifyActiveConfigAssetsAsync()).Error);
 
             // 5c. Deleting revision-state.json while active.yaml exists MUST also fail closed.
             files.DeleteFileNoFollow(layout.RevisionStatePath);
             Assert.IsType<SecurityViolationError>(
                 promoter.InstallProvider("rule", "geo-no-outcome.yaml", Stage(geoIpRule), Digest(geoIpRule)).Error);
-            Assert.IsType<SecurityViolationError>(runtime.VerifyActiveConfigAssets().Error);
+            Assert.IsType<SecurityViolationError>((await runtime.VerifyActiveConfigAssetsAsync()).Error);
 
             // 5d. Pending transitions must pin the exact intended revision and refuse unapproved Pending records.
             revisions.SaveOutcome(new RevisionOutcomeRecord(1, 0, 2, "Pending", clock.GetUtcNow(), InFlightRevision: 2, IsRollback: false));
             revisions.SwapActive(1);
             // Applying candidate rev 2 while active.yaml is displaced back to rev 1 MUST fail closed.
             Assert.IsType<SecurityViolationError>(
-                runtime.VerifyActiveConfigAssets(expectedRevision: 2, allowPendingTransition: true).Error);
+                (await runtime.VerifyActiveConfigAssetsAsync(expectedRevision: 2, allowPendingTransition: true)).Error);
             // Steady-state calls (allowPendingTransition: false) MUST refuse Pending records even when revision matches.
             Assert.IsType<SecurityViolationError>(
-                runtime.VerifyActiveConfigAssets(expectedRevision: 1, allowPendingTransition: false).Error);
-            Assert.IsType<SecurityViolationError>(runtime.VerifyActiveConfigAssets().Error);
+                (await runtime.VerifyActiveConfigAssetsAsync(expectedRevision: 1, allowPendingTransition: false)).Error);
+            Assert.IsType<SecurityViolationError>((await runtime.VerifyActiveConfigAssetsAsync()).Error);
             Assert.IsType<SecurityViolationError>(
                 promoter.InstallProvider("rule", "geo-pending.yaml", Stage(geoIpRule), Digest(geoIpRule)).Error);
             revisions.SwapActive(2);
             Assert.IsType<SecurityViolationError>(
-                runtime.VerifyActiveConfigAssets(expectedRevision: 2, allowPendingTransition: false).Error);
+                (await runtime.VerifyActiveConfigAssetsAsync(expectedRevision: 2, allowPendingTransition: false)).Error);
             // Automatic rollback expecting rev 1 while active.yaml points to rev 2 MUST fail closed.
             Assert.IsType<SecurityViolationError>(
-                runtime.VerifyActiveConfigAssets(expectedRevision: 1, allowPendingTransition: true).Error);
+                (await runtime.VerifyActiveConfigAssetsAsync(expectedRevision: 1, allowPendingTransition: true)).Error);
             // Authorized Pending transition for the exact intended candidate rev 2 passes revision identity
             // (and reaches geodata verification, requiring geoip.dat for geodata-mode: true).
             Assert.IsType<BusinessRuleError>(
-                runtime.VerifyActiveConfigAssets(expectedRevision: 2, allowPendingTransition: true).Error);
+                (await runtime.VerifyActiveConfigAssetsAsync(expectedRevision: 2, allowPendingTransition: true)).Error);
             var geoIpDat = ValidGeoIpDatBytes();
             Assert.True(promoter.InstallGeodata(GeodataKind.GeoIp, Stage(geoIpDat), Digest(geoIpDat)).IsSuccess);
-            Assert.True(runtime.VerifyActiveConfigAssets(expectedRevision: 2, allowPendingTransition: true).IsSuccess);
+            Assert.True((await runtime.VerifyActiveConfigAssetsAsync(expectedRevision: 2, allowPendingTransition: true)).IsSuccess);
 
             // Restore authoritative rev 2 state and prove valid geoip.dat installation unblocks promotion.
             revisions.SaveOutcome(new RevisionOutcomeRecord(2, 1, 2, "Committed", clock.GetUtcNow()));
@@ -1596,6 +1596,83 @@ public sealed class RootSupervisorCoordinatorTests
         Refused(await rig.SendAsync(EngineReload), ErrorCode.SecurityViolation);
         Assert.Contains("verify-assets", rig.Runtime.Calls);
         Assert.DoesNotContain("reload", rig.Runtime.Calls);
+    }
+
+    [Fact]
+    public async Task DesiredEngineRunStatePersistsAcrossLifecycleTransitionsUnsealAndShutdown()
+    {
+        var sharedRoot = "/tmp/sb-run-" + Guid.NewGuid().ToString("N")[..12];
+        try
+        {
+            await using (var rig = new Supervisor(rootPrefix: sharedRoot, deleteOnDispose: false))
+            {
+                var runState = new EngineRunStateStore(rig.Layout, rig.Files);
+                Assert.Null(runState.Read());
+
+                // Commit sets DesiredRunning = true.
+                await rig.CommitAsync(Revision(1).Request);
+                Assert.True(runState.Read()?.DesiredRunning);
+
+                // Commit rev 2 keeps DesiredRunning = true.
+                await rig.CommitAsync(Revision(2).Request);
+                Assert.True(runState.Read()?.DesiredRunning);
+
+                // Explicit EngineStop sets DesiredRunning = false (and remains false if called when already stopped).
+                Ok(await rig.SendAsync(EngineStop));
+                Assert.False(runState.Read()?.DesiredRunning);
+                Ok(await rig.SendAsync(EngineStop));
+                Assert.False(runState.Read()?.DesiredRunning);
+
+                // EngineStart and EngineRestart set DesiredRunning = true.
+                Ok(await rig.SendAsync(EngineStart));
+                Assert.True(runState.Read()?.DesiredRunning);
+                Ok(await rig.SendAsync(EngineRestart));
+                Assert.True(runState.Read()?.DesiredRunning);
+
+                // Explicit IPC GuardUnseal sets DesiredRunning = false.
+                Ok(await rig.SendAsync(GuardUnseal, socket: RootLocal));
+                Assert.False(runState.Read()?.DesiredRunning);
+
+                // Stale submit fenced by a concurrent GuardUnseal cannot overwrite DesiredRunning = false.
+                rig.Runtime.BlockValidation = true;
+                var submit = rig.SendAsync(ConfigSubmitRevision, Revision(3).Request with { ExpectedActiveRevision = 2 });
+                try
+                {
+                    await rig.Runtime.Validating.Task.WaitAsync(Deadline);
+                    Ok(await rig.SendAsync(GuardUnseal, socket: RootLocal));
+                    Assert.False(runState.Read()?.DesiredRunning);
+                }
+                finally
+                {
+                    rig.Runtime.ReleaseValidation.TrySetResult();
+                }
+
+                Refused(await submit, ErrorCode.Conflict);
+                Assert.False(runState.Read()?.DesiredRunning);
+
+                // ConfigRollback to rev 1 sets DesiredRunning = true and survives DisposeAsync.
+                Ok(await rig.SendAsync(ConfigRollback, new ConfigRollbackRequest(1), RootLocal));
+                Assert.True(runState.Read()?.DesiredRunning);
+            }
+
+            // DisposeAsync must preserve DesiredRunning = true on disk, and cold restart auto-starts cleanly.
+            await using (var recovered = new Supervisor(rootPrefix: sharedRoot, deleteOnDispose: false))
+            {
+                var runState = new EngineRunStateStore(recovered.Layout, recovered.Files);
+                Assert.True(runState.Read()?.DesiredRunning);
+                await recovered.Coordinator.StartRecoveredEngineIfDesiredAsync(CancellationToken.None);
+                var status = await recovered.StatusAsync();
+                Assert.Equal(EnginePhase.Running, status.EnginePhase);
+                Assert.Equal(1, status.ActiveRevision);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(sharedRoot))
+            {
+                Directory.Delete(sharedRoot, recursive: true);
+            }
+        }
     }
 
     private static string Digest(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -2218,10 +2295,12 @@ public sealed class RootSupervisorCoordinatorTests
             return ObservedDigest;
         }
 
-        public UnitResult VerifyActiveConfigAssets(long? expectedRevision = null, bool allowPendingTransition = false)
+        public ValueTask<UnitResult> VerifyActiveConfigAssetsAsync(long? expectedRevision = null, bool allowPendingTransition = false,
+            CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
             Calls.Add("verify-assets");
-            return ActiveAssetVerifyResult;
+            return ValueTask.FromResult(ActiveAssetVerifyResult);
         }
 
         public Result<string?> ResolveVerifiedEngineDigestForGeodata() => Result.Success<string?>(null);
@@ -2243,12 +2322,14 @@ public sealed class RootSupervisorCoordinatorTests
             return UnitResult.Success();
         }
 
-        public Result<int> StartEngineProcess(EngineExecutable engine, long generation, long? expectedRevision = null, bool allowPendingTransition = false)
+        public ValueTask<Result<int>> StartEngineProcessAsync(EngineExecutable engine, long generation, long? expectedRevision = null,
+            bool allowPendingTransition = false, CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
             Calls.Add("start");
             _generation = generation;
             Pid = checked(1000 + (int)generation);
-            return Pid.Value;
+            return ValueTask.FromResult<Result<int>>(Pid.Value);
         }
 
         public UnitResult SendSigTerm(int pid)

@@ -88,9 +88,10 @@ internal static partial class Program
             return 2;
         }
 
+        RootLayout? layout = null;
         try
         {
-            var layout = new RootLayout(args.Length == 0 ? null : args[1]);
+            layout = new RootLayout(args.Length == 0 ? null : args[1]);
             var uid = GetEffectiveUid();
             if (layout.IsSandbox == (uid == 0))
             {
@@ -98,61 +99,231 @@ internal static partial class Program
                 return 1;
             }
 
-            await RunAsync(layout, uid, TimeProvider.System);
-            return 0;
+            return await RunAsync(layout, uid, TimeProvider.System);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            Console.Error.WriteLine("Supervisor startup or shutdown failed. Check service identities, private state and socket directories.");
+            RootDiagnosticLog.ReportFailure(
+                FormatFailureDiagnostic("startup", ex),
+                emitToSystemLog: layout is not null && !layout.IsSandbox);
             return 1;
         }
     }
 
-    private static async Task RunAsync(RootLayout layout, uint uid, TimeProvider clock)
+    internal static void EnsureRuntimeDirectories(RootLayout layout, RootFilesystem files, uint? daemonGroup, uint? operatorGroup)
     {
-        using var stop = new CancellationTokenSource();
-        using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Shutdown);
-        using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Shutdown);
-        uint? daemonGroup = null, operatorGroup = null;
-        IPeerAuthenticator peers;
+        if (layout.IsSandbox != files.IsSandbox)
+        {
+            throw new ArgumentException("Layout and filesystem sandbox mode must match.");
+        }
+
         if (!layout.IsSandbox)
         {
-            uid = Identity(GetUser("_switchboard"));
-            daemonGroup = Identity(GetGroup("_switchboard"));
-            operatorGroup = Identity(GetGroup("_switchboard_ops"));
-            peers = new MacPeerAuthenticator(uid);
+            if (daemonGroup is null || operatorGroup is null)
+            {
+                throw new IOException("Required service group identities unavailable.");
+            }
+
+            if (!files.VerifyDirectory(layout.BaseDir, RootFilesystem.PublicDirectoryMode, 0))
+            {
+                throw new IOException("SwitchBoard base directory is missing or has unexpected permissions.");
+            }
+
+            files.EnsureDirectory(layout.RunDir, RootFilesystem.PublicDirectoryMode, 0);
+            files.EnsureDirectory(layout.RunEngineDir);
+            files.EnsureDirectory(layout.RunRootDaemonDir, RootFilesystem.GroupReadableDirectoryMode, daemonGroup.Value);
+            files.EnsureDirectory(layout.RunRootLocalDir, RootFilesystem.GroupReadableDirectoryMode, operatorGroup.Value);
+            return;
+        }
+
+        files.EnsureDirectory(layout.RunDir, RootFilesystem.PublicDirectoryMode, 0);
+        files.EnsureDirectory(layout.RunRootDaemonDir);
+        files.EnsureDirectory(layout.RunRootLocalDir);
+        files.EnsureDirectory(layout.RunEngineDir);
+    }
+
+    internal static bool IsOrphanValidationDirectoryName(string name)
+    {
+        ReadOnlySpan<char> hex;
+        if (name.StartsWith("geoval-", StringComparison.Ordinal))
+        {
+            hex = name.AsSpan("geoval-".Length);
+        }
+        else if (name.StartsWith("validate-", StringComparison.Ordinal))
+        {
+            hex = name.AsSpan("validate-".Length);
         }
         else
         {
-            peers = new SandboxPeer(uid);
+            return false;
         }
 
-        var files = new RootFilesystem(layout.RootPrefix, daemonGroup ?? 0);
-        if (layout.IsSandbox)
+        if (hex.Length != 32)
         {
-            files.EnsureDirectory(layout.RunRootDaemonDir);
-            files.EnsureDirectory(layout.RunRootLocalDir);
-            files.EnsureDirectory(layout.RunEngineDir);
-            Environment.CurrentDirectory = layout.BaseDir;
+            return false;
         }
 
-        using var ownership = ClaimRuntime(layout);
-        using var runtime = new MacRootRuntimeServices(layout, files, clock);
-        await using var coordinator = new RootSupervisorCoordinator(layout, files, runtime, clock, serviceUid: uid);
-        var daemon = new BoundedUdsServer(layout.DaemonSocketPath, IpcSocketKind.RootDaemon, peers,
-            coordinator.HandleRequestAsync, daemonGroup, layout.RootPrefix);
-        var local = new BoundedUdsServer(layout.LocalSocketPath, IpcSocketKind.RootLocal, peers,
-            coordinator.HandleRequestAsync, operatorGroup, layout.RootPrefix);
-        var daemonTask = daemon.RunAsync(stop.Token);
-        var localTask = local.RunAsync(stop.Token);
-        await Task.WhenAny(daemonTask, localTask);
-        stop.Cancel();
-        await Task.WhenAll(daemonTask, localTask);
-
-        void Shutdown(PosixSignalContext signal)
+        foreach (var ch in hex)
         {
-            signal.Cancel = true;
+            if (!char.IsAsciiHexDigitLower(ch))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    internal static void CleanupOrphanValidationDirectories(RootLayout layout, RootFilesystem files)
+    {
+        IReadOnlyList<string> orphans;
+        bool skippedUnexpected;
+        try
+        {
+            orphans = files.ListSubdirectoryNames(layout.EngineDir, IsOrphanValidationDirectoryName, out skippedUnexpected);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            RootDiagnosticLog.ReportFailure(
+                $"Orphan validation directory scan failed ({ex.GetType().Name}).",
+                emitToSystemLog: !layout.IsSandbox);
+            return;
+        }
+
+        if (skippedUnexpected)
+        {
+            RootDiagnosticLog.ReportFailure(
+                "Orphan validation directory cleanup skipped unexpected entry.",
+                emitToSystemLog: !layout.IsSandbox);
+        }
+
+        var deletionFailures = 0;
+        string? firstFailureType = null;
+        foreach (var name in orphans)
+        {
+            try
+            {
+                files.DeleteDirectoryRecursive(layout.EngineDir + "/" + name);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                deletionFailures++;
+                firstFailureType ??= ex.GetType().Name;
+            }
+        }
+
+        if (deletionFailures > 0)
+        {
+            RootDiagnosticLog.ReportFailure(
+                $"Orphan validation directory cleanup failed for {deletionFailures} entries ({firstFailureType}).",
+                emitToSystemLog: !layout.IsSandbox);
+        }
+    }
+
+    internal static string FormatFailureDiagnostic(string stage, Exception exception) => exception switch
+    {
+        SocketException socket => $"Supervisor failed at stage '{stage}' ({exception.GetType().Name}, {socket.SocketErrorCode}).",
+        _ => $"Supervisor failed at stage '{stage}' ({exception.GetType().Name}).",
+    };
+
+    private static async Task<int> RunAsync(RootLayout layout, uint uid, TimeProvider clock)
+    {
+        var stage = "resolve-identities";
+        try
+        {
+            using var stop = new CancellationTokenSource();
+            using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Shutdown);
+            using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Shutdown);
+            uint? daemonGroup = null, operatorGroup = null;
+            IPeerAuthenticator peers;
+            if (!layout.IsSandbox)
+            {
+                uid = Identity(GetUser("_switchboard"));
+                daemonGroup = Identity(GetGroup("_switchboard"));
+                operatorGroup = Identity(GetGroup("_switchboard_ops"));
+                peers = new MacPeerAuthenticator(uid);
+            }
+            else
+            {
+                peers = new SandboxPeer(uid);
+            }
+
+            var files = new RootFilesystem(layout.RootPrefix, daemonGroup ?? 0);
+
+            stage = "reconcile-runtime-dirs";
+            EnsureRuntimeDirectories(layout, files, daemonGroup, operatorGroup);
+            if (layout.IsSandbox)
+            {
+                Environment.CurrentDirectory = layout.BaseDir;
+            }
+
+            stage = "claim-runtime";
+            using var ownership = ClaimRuntime(layout);
+            CleanupOrphanValidationDirectories(layout, files);
+
+            stage = "initialize-coordinator";
+            using var runtime = new MacRootRuntimeServices(layout, files, clock);
+            await using var coordinator = new RootSupervisorCoordinator(layout, files, runtime, clock, serviceUid: uid);
+
+            stage = "bind-sockets";
+            var daemon = new BoundedUdsServer(layout.DaemonSocketPath, IpcSocketKind.RootDaemon, peers,
+                coordinator.HandleRequestAsync, daemonGroup, layout.RootPrefix);
+            var local = new BoundedUdsServer(layout.LocalSocketPath, IpcSocketKind.RootLocal, peers,
+                coordinator.HandleRequestAsync, operatorGroup, layout.RootPrefix);
+            var daemonTask = daemon.RunAsync(stop.Token);
+            if (daemonTask.IsFaulted)
+            {
+                await daemonTask;
+            }
+
+            var localTask = local.RunAsync(stop.Token);
+            if (localTask.IsFaulted)
+            {
+                stop.Cancel();
+                try
+                {
+                    await daemonTask;
+                }
+                catch (Exception)
+                {
+                }
+
+                await localTask;
+            }
+
+            stage = "serve";
+            var recoveryTask = coordinator.StartRecoveredEngineIfDesiredAsync(stop.Token);
+            var completed = await Task.WhenAny(daemonTask, localTask);
+            if (completed.IsFaulted && !stop.IsCancellationRequested)
+            {
+                stop.Cancel();
+                await Task.WhenAll(daemonTask, localTask, recoveryTask);
+            }
+
+            stage = "shutdown";
             stop.Cancel();
+            try
+            {
+                await Task.WhenAll(daemonTask, localTask, recoveryTask);
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+            }
+
+            return 0;
+
+            void Shutdown(PosixSignalContext signal)
+            {
+                signal.Cancel = true;
+                stop.Cancel();
+            }
+        }
+        catch (Exception ex)
+        {
+            RootDiagnosticLog.ReportFailure(
+                FormatFailureDiagnostic(stage, ex),
+                emitToSystemLog: !layout.IsSandbox);
+            return 1;
         }
     }
 }

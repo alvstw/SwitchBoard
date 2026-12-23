@@ -487,16 +487,19 @@ public sealed class StagedAssetPromoter(RootLayout layout, RootFilesystem files,
                     var assetDigest = PrivateFiles.Digest(bytes);
                     if (!HasValidVerificationReceipt(layout, files, asset, assetDigest, engineDigest))
                     {
+                        // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
+                        // Purge any stale/unverified home copy and receipt before offline recheck so cancellation
+                        // mid-validation can never leave an unverified asset in engine/home/.
+                        PurgeMaterialized();
                         if (offlineVerifyGeodata is null)
                         {
-                            PurgeMaterialized();
                             return false;
                         }
 
                         var recheck = await offlineVerifyGeodata(kind, bytes, ct);
+                        ct.ThrowIfCancellationRequested();
                         if (recheck.IsFailure || !string.Equals(recheck.Value, engineDigest, StringComparison.Ordinal))
                         {
-                            PurgeMaterialized();
                             return false;
                         }
 

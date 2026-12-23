@@ -894,7 +894,7 @@ public sealed partial class RootSupervisorCoordinator
 
     // SECURITY INVARIANT: INV-GUARD-SELFHEAL
     // Never take the operations semaphore. Detach handles and fence callbacks before any potentially blocking teardown.
-    private UnitResult Unseal(GuardEvent evt, long? faultGeneration = null)
+    private UnitResult Unseal(GuardEvent evt, long? faultGeneration = null, bool clearDesiredRunning = false)
     {
         lock (_teardownLock)
         {
@@ -951,8 +951,18 @@ public sealed partial class RootSupervisorCoordinator
                 complete = false;
             }
 
+            if (clearDesiredRunning)
+            {
+                PersistDesiredRunningBestEffort(false, expectedEpoch: null);
+            }
+
             lock (_guardLock)
             {
+                if (clearDesiredRunning)
+                {
+                    Interlocked.Increment(ref _unsealEpoch);
+                }
+
                 StepGuard(complete ? new GuardTeardownCompleted(id) :
                     new GuardTeardownPartialFailure(id, "Restoration incomplete."));
             }

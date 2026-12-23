@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -12,7 +13,10 @@ using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Domain.Engine;
 using SwitchBoard.Network.Mihomo;
 using SwitchBoard.Network.Mihomo.Control;
+using SwitchBoard.Root.Layout;
+using SwitchBoard.Root.MacOS.Native;
 using SwitchBoard.Root.MacOS.Network;
+using SwitchBoard.Root.Runtime;
 
 namespace SwitchBoard.Root.Tests;
 
@@ -774,37 +778,8 @@ public sealed class MihomoControlTests : IDisposable
         Directory.CreateDirectory(geodataDir);
         Directory.CreateDirectory(providersDir);
 
-        static byte[] BuildMmdb(string dbType)
-        {
-            using var ms = new MemoryStream();
-            ms.Write([0x00, 0x00, 0x01, 0x00, 0x00, 0x01]);
-            ms.Write(new byte[16]);
-            ms.Write([0xAB, 0xCD, 0xEF, .. "MaxMind.com"u8]);
-            void WriteStr(string s)
-            {
-                var utf8 = Encoding.UTF8.GetBytes(s);
-                ms.WriteByte((byte)(0x40 | utf8.Length));
-                ms.Write(utf8);
-            }
-
-            ms.WriteByte(0xE6);
-            WriteStr("node_count");
-            ms.Write([0xC1, 0x01]);
-            WriteStr("record_size");
-            ms.Write([0xA1, 0x18]);
-            WriteStr("ip_version");
-            ms.Write([0xA1, 0x06]);
-            WriteStr("binary_format_major_version");
-            ms.Write([0xA1, 0x02]);
-            WriteStr("binary_format_minor_version");
-            ms.Write([0xA0]);
-            WriteStr("database_type");
-            WriteStr(dbType);
-            return ms.ToArray();
-        }
-
-        var countryMmdb = BuildMmdb("GeoLite2-Country");
-        var asnMmdb = BuildMmdb("GeoLite2-ASN");
+        var countryMmdb = BuildMinimalMmdb("GeoLite2-Country");
+        var asnMmdb = BuildMinimalMmdb("GeoLite2-ASN");
         byte[] geoIpDat =
         [
             0x0A, 0x10,
@@ -928,7 +903,7 @@ public sealed class MihomoControlTests : IDisposable
         Assert.False(rootFiles.Exists(SwitchBoard.Root.Storage.StagedAssetPromoter.VerificationReceiptPath(rootLayout, geoSiteAsset)));
 
         // 3. Re-planting a stale engine/home/geosite.dat while engine/geodata/geosite.dat holds goRe2IncompatibleGeoSite
-        //    MUST fail both VerifyActiveConfigAssets() and StartEngineProcess() closed and purge engine/home/geosite.dat.
+        //    MUST fail both VerifyActiveConfigAssetsAsync() and StartEngineProcessAsync() closed and purge engine/home/geosite.dat.
         var revisions = new SwitchBoard.Root.Storage.RevisionStore(rootLayout, rootFiles);
         var clock = TimeProvider.System;
         var geoSiteCfg = NetworkConfiguration.Create(
@@ -949,11 +924,11 @@ public sealed class MihomoControlTests : IDisposable
         revisions.SaveOutcome(new SwitchBoard.Root.Storage.RevisionOutcomeRecord(1, 0, 1, "Committed", clock.GetUtcNow()));
 
         rootFiles.PlaceFileAtomically(rootLayout.EngineHomeDir + "/geosite.dat", geoSiteDat);
-        Assert.IsType<BusinessRuleError>(runtime.VerifyActiveConfigAssets().Error);
+        Assert.IsType<BusinessRuleError>((await runtime.VerifyActiveConfigAssetsAsync()).Error);
         Assert.False(rootFiles.Exists(rootLayout.EngineHomeDir + "/geosite.dat"));
 
         rootFiles.PlaceFileAtomically(rootLayout.EngineHomeDir + "/geosite.dat", geoSiteDat);
-        Assert.IsType<BusinessRuleError>(runtime.StartEngineProcess(engine, generation: 1).Error);
+        Assert.IsType<BusinessRuleError>((await runtime.StartEngineProcessAsync(engine, generation: 1)).Error);
         Assert.False(rootFiles.Exists(rootLayout.EngineHomeDir + "/geosite.dat"));
 
         // 4. Engine-upgrade invalidation: valid geosite.dat with a receipt bound to an older engine digest triggers
@@ -961,20 +936,20 @@ public sealed class MihomoControlTests : IDisposable
         rootFiles.PlaceFileAtomically(rootLayout.EngineGeodataDir + "/geosite.dat", geoSiteDat);
         SwitchBoard.Root.Storage.StagedAssetPromoter.WriteVerificationReceipt(
             rootLayout, rootFiles, geoSiteAsset, Sha256Hex(geoSiteDat), new string('f', 64));
-        var refreshed = runtime.VerifyActiveConfigAssets(expectedRevision: 1, allowPendingTransition: false);
+        var refreshed = await runtime.VerifyActiveConfigAssetsAsync(expectedRevision: 1, allowPendingTransition: false);
         Assert.True(refreshed.IsSuccess, refreshed.IsFailure ? refreshed.Error.Message : null);
         Assert.True(SwitchBoard.Root.Storage.StagedAssetPromoter.HasValidVerificationReceipt(
             rootLayout, rootFiles, geoSiteAsset, Sha256Hex(geoSiteDat), engine.Sha256Hex));
 
-        // 5. Pending revision ambiguity on StartEngineProcess: applying candidate rev 2 while active.yaml is
+        // 5. Pending revision ambiguity on StartEngineProcessAsync: applying candidate rev 2 while active.yaml is
         //    displaced back to committed rev 1 MUST fail closed; unapproved Pending records MUST also fail closed.
         revisions.SaveOutcome(new SwitchBoard.Root.Storage.RevisionOutcomeRecord(
             1, 0, 2, "Pending", clock.GetUtcNow(), InFlightRevision: 2, IsRollback: false));
         Assert.IsType<SecurityViolationError>(
-            runtime.StartEngineProcess(engine, generation: 1, expectedRevision: 2, allowPendingTransition: true).Error);
+            (await runtime.StartEngineProcessAsync(engine, generation: 1, expectedRevision: 2, allowPendingTransition: true)).Error);
         Assert.IsType<SecurityViolationError>(
-            runtime.StartEngineProcess(engine, generation: 1, expectedRevision: 1, allowPendingTransition: false).Error);
-        Assert.IsType<SecurityViolationError>(runtime.StartEngineProcess(engine, generation: 1).Error);
+            (await runtime.StartEngineProcessAsync(engine, generation: 1, expectedRevision: 1, allowPendingTransition: false)).Error);
+        Assert.IsType<SecurityViolationError>((await runtime.StartEngineProcessAsync(engine, generation: 1)).Error);
         revisions.SaveOutcome(new SwitchBoard.Root.Storage.RevisionOutcomeRecord(1, 0, 1, "Committed", clock.GetUtcNow()));
 
         // 6. Complete geodata cleanup on every provider-promotion failure path + case-insensitive APFS preservation:
@@ -1178,20 +1153,601 @@ public sealed class MihomoControlTests : IDisposable
             clock).Value;
     }
 
+    [Theory]
+    [InlineData(0x3FF, 0u, 0u, false)]
+    [InlineData(0x43FF, 0u, 0u, false)]
+    [InlineData(0x3FF, 501u, 501u, false)]
+    [InlineData(0x1FD, 0u, 0u, false)]
+    [InlineData(0x41FD, 0u, 0u, false)]
+    [InlineData(0x1FD, 501u, 501u, false)]
+    [InlineData(0x1EF, 0u, 0u, false)]
+    [InlineData(0x1C0, 0u, 0u, true)]
+    [InlineData(0x41C0, 0u, 0u, true)]
+    [InlineData(0x1C0, 501u, 501u, true)]
+    [InlineData(0x1ED, 0u, 0u, true)]
+    [InlineData(0x41ED, 0u, 0u, true)]
+    [InlineData(0x1ED, 501u, 501u, true)]
+    [InlineData(0x1C0, 501u, 0u, false)]
+    [InlineData(0x1C0, 0u, 501u, false)]
+    [InlineData(0x1ED, 501u, 0u, false)]
+    [InlineData(0x1ED, 0u, 501u, false)]
+    public void ParentDirectoryStatusRejectsUnsafeModesAndMismatchedOwnersAndAcceptsPrivateOrSafeModes(
+        ushort mode, uint owner, uint expectedOwner, bool expected)
+    {
+        Assert.Equal(expected, EngineFiles.IsSafeParentDirectoryStatus(mode, owner, expectedOwner));
+    }
+
+    [Fact]
+    public void CheckParentsForOwnerRejectsStickyWorldWritableGroupWritableAndMismatchedOwnerAndAcceptsSafeChain()
+    {
+        using var sandbox = new RootTestDirectory();
+        var selfUid = DarwinNative.GetEffectiveUid();
+        Assert.False(EngineFiles.IsRootProcess());
+
+        // /private/tmp is 01777 (sticky world-writable) and /tmp is a symlink; both must fail in root mode.
+        Assert.Throws<IOException>(() => EngineFiles.CheckParentsForOwner("/private/tmp/probe.yaml", 0));
+        Assert.Throws<IOException>(() => EngineFiles.CheckParentsForOwner("/tmp/probe.yaml", 0));
+
+        // Group-writable 0775 parent directory must be rejected non-tautologically even when owned by the current user.
+        var groupWritableDir = Path.Combine(sandbox.Path, "group-writable");
+        Directory.CreateDirectory(groupWritableDir);
+        File.SetUnixFileMode(
+            groupWritableDir,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        Assert.Throws<IOException>(() => EngineFiles.CreatePrivateScratchDirectory(groupWritableDir, "validate-"));
+        Assert.Empty(Directory.GetDirectories(groupWritableDir, "validate-*"));
+        Assert.Throws<IOException>(() => EngineFiles.CheckParentsForOwner(Path.Combine(groupWritableDir, "probe.yaml"), 0));
+
+        // Verify OpenChecked's GroupWrite (0x10) rejection non-tautologically on disk: 0644 is accepted while 0664 is rejected.
+        var nonGroupWritableFile = Path.Combine(sandbox.Path, "mode-0644.txt");
+        File.WriteAllText(nonGroupWritableFile, "ok");
+        File.SetUnixFileMode(
+            nonGroupWritableFile,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite |
+            UnixFileMode.GroupRead |
+            UnixFileMode.OtherRead);
+        using (var readable = EngineFiles.OpenRegular(nonGroupWritableFile, 64, privateFile: false))
+        {
+            Assert.Equal(2, readable.Length);
+        }
+
+        var groupWritableFile = Path.Combine(sandbox.Path, "mode-0664.txt");
+        File.WriteAllText(groupWritableFile, "no");
+        File.SetUnixFileMode(
+            groupWritableFile,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite |
+            UnixFileMode.GroupRead | UnixFileMode.GroupWrite |
+            UnixFileMode.OtherRead);
+        Assert.Throws<IOException>(() => EngineFiles.OpenRegular(groupWritableFile, 64, privateFile: false));
+
+        // Private 0700 directory owned by test account must be rejected when checking for root owner (mismatched owner).
+        var privateDir = Path.Combine(sandbox.Path, "private-parent");
+        Directory.CreateDirectory(privateDir, EngineFiles.PrivateDirectory);
+        Assert.Throws<IOException>(() => EngineFiles.CheckParentsForOwner(Path.Combine(privateDir, "probe.yaml"), 0));
+
+        // Safe root-owned 0755 chains (including 0755 root:admin /Library/Application Support) pass for expectedOwner=0 and fail for mismatched owner.
+        EngineFiles.CheckParentsForOwner("/usr/bin/probe.yaml", 0);
+        EngineFiles.CheckParentsForOwner("/private/var/empty/probe.yaml", 0);
+        EngineFiles.CheckParentsForOwner("/Library/Application Support/probe.yaml", 0);
+        Assert.Throws<IOException>(() => EngineFiles.CheckParentsForOwner("/usr/bin/probe.yaml", selfUid));
+        Assert.Throws<IOException>(() => EngineFiles.CheckParentsForOwner("/Library/Application Support/probe.yaml", selfUid));
+
+        // Prefix validation and safe private scratch creation.
+        Assert.Throws<ArgumentException>(() => EngineFiles.CreatePrivateScratchDirectory(privateDir, ""));
+        Assert.Throws<ArgumentException>(() => EngineFiles.CreatePrivateScratchDirectory(privateDir, "../escape"));
+        Assert.Throws<ArgumentException>(() => EngineFiles.CreatePrivateScratchDirectory(privateDir, "a/b"));
+        Assert.Throws<ArgumentException>(() => EngineFiles.CreatePrivateScratchDirectory(privateDir, "bad prefix"));
+
+        var created = EngineFiles.CreatePrivateScratchDirectory(privateDir, "validate-");
+        try
+        {
+            Assert.Equal(privateDir, Path.GetDirectoryName(created));
+            Assert.StartsWith(privateDir + "/validate-", created, StringComparison.Ordinal);
+            Assert.Equal(EngineFiles.PrivateDirectory, File.GetUnixFileMode(created));
+        }
+        finally
+        {
+            if (Directory.Exists(created))
+            {
+                Directory.Delete(created, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task OfflineValidatorWithScratchParentUsesPrivateScratchRejectsUnsafeParentsAndDeletesScratch()
+    {
+        using var sandbox = new RootTestDirectory();
+        var scratchParent = Path.Combine(sandbox.Path, "engine");
+        Directory.CreateDirectory(scratchParent, EngineFiles.PrivateDirectory);
+        var providersDir = Path.Combine(sandbox.Path, "providers");
+        var geodataDir = Path.Combine(sandbox.Path, "geodata");
+        Directory.CreateDirectory(providersDir, EngineFiles.PrivateDirectory);
+        Directory.CreateDirectory(geodataDir, EngineFiles.PrivateDirectory);
+        var configPath = Path.Combine(sandbox.Path, "staged.yaml");
+        await File.WriteAllTextAsync(configPath, StrategyTwo);
+        File.SetUnixFileMode(configPath, EngineFiles.PrivateFile);
+
+        var okEngine = await CompileStubEngineAsync(sandbox.Path, "stub-ok", scratchParent + "/validate-", exitCode: 0);
+        var rejectEngine = await CompileStubEngineAsync(sandbox.Path, "stub-reject", scratchParent + "/validate-", exitCode: 1);
+
+        var physicalTempRoot = Path.TrimEndingDirectorySeparator(
+            EngineFiles.PhysicalPath(Path.TrimEndingDirectorySeparator(Path.GetTempPath())));
+
+        // Valid run: stages validate-* directly inside scratchParent (never Path.GetTempPath()) and deletes it.
+        var okClock = new ValidationClock(scratchParent, "validate-*");
+        var okResult = await new MihomoOfflineValidator(okClock, scratchParent)
+            .ValidateAsync(okEngine, configPath, providersDir, geodataDir);
+        Assert.True(okResult.IsSuccess, okResult.IsFailure ? okResult.Error.Message : null);
+        Assert.True(okClock.Started);
+        var okHome = Assert.Single(okClock.CreatedHomes);
+        Assert.Equal(scratchParent, Path.GetDirectoryName(okHome));
+        Assert.StartsWith(scratchParent + "/validate-", okHome, StringComparison.Ordinal);
+        Assert.NotEqual(physicalTempRoot, Path.GetDirectoryName(okHome));
+        Assert.False(Directory.Exists(okHome));
+        Assert.Empty(Directory.GetDirectories(scratchParent, "validate-*"));
+
+        // Rejected run: still stages validate-* inside scratchParent and deletes it unconditionally.
+        var rejectClock = new ValidationClock(scratchParent, "validate-*");
+        var rejectResult = await new MihomoOfflineValidator(rejectClock, scratchParent)
+            .ValidateAsync(rejectEngine, configPath, providersDir, geodataDir);
+        Assert.IsType<ValidationFailedError>(rejectResult.Error);
+        Assert.True(rejectClock.Started);
+        var rejectHome = Assert.Single(rejectClock.CreatedHomes);
+        Assert.Equal(scratchParent, Path.GetDirectoryName(rejectHome));
+        Assert.StartsWith(scratchParent + "/validate-", rejectHome, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(rejectHome));
+        Assert.Empty(Directory.GetDirectories(scratchParent, "validate-*"));
+
+        // Symlinked scratchParentDirectory is refused before creating any validate-* directory.
+        var symlinkTarget = Path.Combine(sandbox.Path, "real-parent");
+        Directory.CreateDirectory(symlinkTarget, EngineFiles.PrivateDirectory);
+        var symlinkParent = Path.Combine(sandbox.Path, "link-parent");
+        File.CreateSymbolicLink(symlinkParent, symlinkTarget);
+        var linkClock = new ValidationClock(symlinkTarget, "validate-*");
+        var linkResult = await new MihomoOfflineValidator(linkClock, symlinkParent)
+            .ValidateAsync(okEngine, configPath, providersDir, geodataDir);
+        Assert.IsType<UnavailableError>(linkResult.Error);
+        Assert.False(linkClock.Started);
+        Assert.Empty(Directory.GetDirectories(symlinkTarget, "validate-*"));
+
+        // Non-private (0755) scratchParentDirectory is refused before creating any validate-* directory.
+        var publicParent = Path.Combine(sandbox.Path, "public-parent");
+        Directory.CreateDirectory(publicParent);
+        File.SetUnixFileMode(
+            publicParent,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        var publicClock = new ValidationClock(publicParent, "validate-*");
+        var publicResult = await new MihomoOfflineValidator(publicClock, publicParent)
+            .ValidateAsync(okEngine, configPath, providersDir, geodataDir);
+        Assert.IsType<UnavailableError>(publicResult.Error);
+        Assert.False(publicClock.Started);
+        Assert.Empty(Directory.GetDirectories(publicParent, "validate-*"));
+    }
+
+    [Fact]
+    public async Task ValidateStagedGeodataOfflineUsesEngineDirAndLeavesZeroScratchOnValidAndRejectedAssets()
+    {
+        using var sandbox = new RootTestDirectory();
+        var rootLayout = new RootLayout(sandbox.Path);
+        var rootFiles = sandbox.Files;
+        var countryMmdb = BuildMinimalMmdb("GeoLite2-Country");
+
+        var okEngine = await CompileStubEngineAsync(
+            sandbox.Path, "geo-stub-ok", rootLayout.EngineDir + "/validate-", exitCode: 0, expectedAssetFileName: "Country.mmdb");
+        var rejectEngine = await CompileStubEngineAsync(
+            sandbox.Path, "geo-stub-reject", rootLayout.EngineDir + "/validate-", exitCode: 1, expectedAssetFileName: "Country.mmdb");
+
+        var physicalTempRoot = Path.TrimEndingDirectorySeparator(
+            EngineFiles.PhysicalPath(Path.TrimEndingDirectorySeparator(Path.GetTempPath())));
+
+        // Valid asset: ensures EngineDir (previously absent), stages geoval-* and validate-* inside EngineDir, cleans both up.
+        Assert.False(Directory.Exists(rootLayout.EngineDir));
+        var validClock = new ValidationClock(rootLayout.EngineDir, "validate-*");
+        using var validRuntime = new MacRootRuntimeServices(rootLayout, rootFiles, validClock, okEngine);
+        var validResult = await validRuntime.ValidateStagedGeodataOfflineAsync(
+            GeodataKind.CountryMmdb, countryMmdb, CancellationToken.None);
+        Assert.True(validResult.IsSuccess, validResult.IsFailure ? validResult.Error.Message : null);
+        Assert.Equal(okEngine.Sha256Hex, validResult.Value);
+        Assert.True(validClock.Started);
+        var validHome = Assert.Single(validClock.CreatedHomes);
+        var validGeoval = Assert.Single(validClock.CreatedGeovalDirs);
+        Assert.Equal(rootLayout.EngineDir, Path.GetDirectoryName(validHome));
+        Assert.Equal(rootLayout.EngineDir, Path.GetDirectoryName(validGeoval));
+        Assert.NotEqual(physicalTempRoot, Path.GetDirectoryName(validHome));
+        Assert.NotEqual(physicalTempRoot, Path.GetDirectoryName(validGeoval));
+        Assert.Contains("country.mmdb", validClock.ObservedGeovalFiles);
+        Assert.Contains("probe.yaml", validClock.ObservedGeovalFiles);
+        Assert.False(Directory.Exists(validHome));
+        Assert.False(Directory.Exists(validGeoval));
+        Assert.Empty(Directory.GetDirectories(rootLayout.EngineDir, "geoval-*"));
+        Assert.Empty(Directory.GetDirectories(rootLayout.EngineDir, "validate-*"));
+
+        // Rejected asset (engine rejects): still uses EngineDir and leaves zero geoval-* or validate-* directories.
+        var rejectClock = new ValidationClock(rootLayout.EngineDir, "validate-*");
+        using var rejectRuntime = new MacRootRuntimeServices(rootLayout, rootFiles, rejectClock, rejectEngine);
+        var rejectResult = await rejectRuntime.ValidateStagedGeodataOfflineAsync(
+            GeodataKind.CountryMmdb, countryMmdb, CancellationToken.None);
+        Assert.IsType<SecurityViolationError>(rejectResult.Error);
+        Assert.True(rejectClock.Started);
+        var rejectHome = Assert.Single(rejectClock.CreatedHomes);
+        var rejectGeoval = Assert.Single(rejectClock.CreatedGeovalDirs);
+        Assert.Equal(rootLayout.EngineDir, Path.GetDirectoryName(rejectHome));
+        Assert.Equal(rootLayout.EngineDir, Path.GetDirectoryName(rejectGeoval));
+        Assert.False(Directory.Exists(rejectHome));
+        Assert.False(Directory.Exists(rejectGeoval));
+        Assert.Empty(Directory.GetDirectories(rootLayout.EngineDir, "geoval-*"));
+        Assert.Empty(Directory.GetDirectories(rootLayout.EngineDir, "validate-*"));
+
+        // Rejected asset (corrupt bytes before engine start): leaves zero geoval-* or validate-* directories.
+        var corruptResult = await validRuntime.ValidateStagedGeodataOfflineAsync(
+            GeodataKind.GeoSite, "corrupt-not-protobuf"u8.ToArray(), CancellationToken.None);
+        Assert.IsType<SecurityViolationError>(corruptResult.Error);
+        Assert.Empty(Directory.GetDirectories(rootLayout.EngineDir, "geoval-*"));
+        Assert.Empty(Directory.GetDirectories(rootLayout.EngineDir, "validate-*"));
+
+        // ValidateConfigOfflineAsync repairs drifted EngineDir permissions to 0700 and leaves zero validate-* directories.
+        File.SetUnixFileMode(
+            rootLayout.EngineDir,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        var cfgEngine = await CompileStubEngineAsync(sandbox.Path, "cfg-stub-ok", rootLayout.EngineDir + "/validate-", exitCode: 0);
+        var cfgPath = Path.Combine(sandbox.Path, "offline-cfg.yaml");
+        await File.WriteAllTextAsync(cfgPath, StrategyTwo);
+        File.SetUnixFileMode(cfgPath, EngineFiles.PrivateFile);
+        var cfgClock = new ValidationClock(rootLayout.EngineDir, "validate-*");
+        using var cfgRuntime = new MacRootRuntimeServices(rootLayout, rootFiles, cfgClock, cfgEngine);
+        var cfgResult = await cfgRuntime.ValidateConfigOfflineAsync(
+            cfgEngine, cfgPath, rootLayout.EngineProvidersDir, rootLayout.EngineGeodataDir, CancellationToken.None);
+        Assert.True(cfgResult.IsSuccess, cfgResult.IsFailure ? cfgResult.Error.Message : null);
+        Assert.Equal(EngineFiles.PrivateDirectory, File.GetUnixFileMode(rootLayout.EngineDir));
+        Assert.True(cfgClock.Started);
+        Assert.Empty(Directory.GetDirectories(rootLayout.EngineDir, "validate-*"));
+    }
+
+    [Fact]
+    public async Task StartEngineProcessAsyncAbortsPromptlyWhenCancelledDuringPrepareAssetsWithoutSpawningEngine()
+    {
+        using var sandbox = new RootTestDirectory();
+        var rootLayout = new RootLayout(sandbox.Path);
+        var rootFiles = sandbox.Files;
+        var countryMmdb = BuildMinimalMmdb("GeoLite2-Country");
+        var liveSpawnMarker = Path.Combine(sandbox.Path, "live-engine-spawned");
+        var slowEngine = await CompileCancellableStubEngineAsync(sandbox.Path, "slow-stub", liveSpawnMarker);
+
+        var revisions = new SwitchBoard.Root.Storage.RevisionStore(rootLayout, rootFiles);
+        var clock = TimeProvider.System;
+        var cfg = NetworkConfiguration.Create(
+            TrafficSettings.Create(TrafficMode.SystemProxy, GuardMode.Off, GuardFaultPolicy.HoldUntilUnseal, TimeSpan.FromSeconds(30), false).Value,
+            BasicEngineSettings.CreateDefault(),
+            EngineProfileSettings.CreateDefault(),
+            TunnelSettings.Create(false, TunnelStack.System, false, false, true, false, 9000, GuardRoutePolicy.DefaultDnsHijackEndpoints, [], [], true).Value,
+            DnsSettings.CreateDefault(),
+            SnifferSettings.CreateDefault(),
+            [], [], [], [],
+            [LeafRoutingRule.Create(RuleKind.GeoIp, "CN", ProxyName.Direct).Value, LeafRoutingRule.CreateMatch(ProxyName.Direct).Value],
+            clock).Value;
+        var snapshot = SwitchBoard.Network.Internal.Configuration.CanonicalConfigJsonCodec.Serialize(cfg);
+        var compiled = new MihomoConfigCompiler().Compile(cfg, new Dictionary<SecretReference, string>()).Value;
+        var candidate = revisions.CompileCandidate(snapshot, null, compiled.PayloadSha256Hex, previous: null).Value;
+        Assert.True(revisions.WriteStaged(1, candidate).IsSuccess);
+        revisions.SwapActive(1);
+        revisions.SaveOutcome(new SwitchBoard.Root.Storage.RevisionOutcomeRecord(1, 0, 1, "Committed", clock.GetUtcNow()));
+
+        // Install country.mmdb with a stale home copy and stale receipt bound to an old engine digest so PrepareAssetsAsync must invoke offline validation.
+        var countryAsset = MihomoGeodataCatalog.Find(GeodataKind.CountryMmdb)!.Value;
+        var countryDigest = Convert.ToHexStringLower(SHA256.HashData(countryMmdb));
+        var staleReceiptPath = SwitchBoard.Root.Storage.StagedAssetPromoter.VerificationReceiptPath(rootLayout, countryAsset);
+        rootFiles.EnsureDirectory(rootLayout.EngineGeodataDir);
+        rootFiles.EnsureDirectory(rootLayout.EngineHomeDir);
+        rootFiles.PlaceFileAtomically(rootLayout.EngineGeodataDir + "/country.mmdb", countryMmdb);
+        rootFiles.PlaceFileAtomically(rootLayout.EngineHomeDir + "/Country.mmdb", countryMmdb);
+        SwitchBoard.Root.Storage.StagedAssetPromoter.WriteVerificationReceipt(
+            rootLayout, rootFiles, countryAsset, countryDigest, new string('a', 64));
+        Assert.True(rootFiles.Exists(staleReceiptPath));
+
+        var enteredValidation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var spyClock = new ValidationClock(rootLayout.EngineDir, "validate-*", () => enteredValidation.TrySetResult());
+        using var runtime = new MacRootRuntimeServices(rootLayout, rootFiles, spyClock, slowEngine);
+        using var cts = new CancellationTokenSource();
+
+        var startTask = runtime.StartEngineProcessAsync(
+            slowEngine, generation: 1, expectedRevision: 1, allowPendingTransition: false, cts.Token).AsTask();
+
+        await enteredValidation.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await startTask.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.True(spyClock.Started);
+        Assert.False(File.Exists(liveSpawnMarker));
+        Assert.False(File.Exists(rootLayout.EngineDir + "/launch.yaml"));
+        Assert.Empty(Directory.GetDirectories(rootLayout.EngineDir, "geoval-*"));
+        Assert.Empty(Directory.GetDirectories(rootLayout.EngineDir, "validate-*"));
+        Assert.False(rootFiles.Exists(staleReceiptPath));
+        Assert.False(rootFiles.Exists(rootLayout.EngineHomeDir + "/Country.mmdb"));
+        Assert.True(rootFiles.Exists(rootLayout.EngineGeodataDir + "/country.mmdb"));
+    }
+
+    [Fact]
+    public async Task InstallProviderAsyncCancelledMidRecheckPurgesStaleHomeAndReceiptWhilePreservingCanonicalSource()
+    {
+        using var sandbox = new RootTestDirectory();
+        var rootLayout = new RootLayout(sandbox.Path);
+        var rootFiles = sandbox.Files;
+        var promoter = new SwitchBoard.Root.Storage.StagedAssetPromoter(rootLayout, rootFiles);
+        var countryMmdb = BuildMinimalMmdb("GeoLite2-Country");
+        var countryAsset = MihomoGeodataCatalog.Find(GeodataKind.CountryMmdb)!.Value;
+        var countryDigest = Convert.ToHexStringLower(SHA256.HashData(countryMmdb));
+        var staleReceiptPath = SwitchBoard.Root.Storage.StagedAssetPromoter.VerificationReceiptPath(rootLayout, countryAsset);
+        var oldEngineDigest = new string('a', 64);
+        var currentEngineDigest = new string('b', 64);
+
+        rootFiles.EnsureDirectory(rootLayout.EngineGeodataDir);
+        rootFiles.EnsureDirectory(rootLayout.EngineHomeDir);
+        rootFiles.PlaceFileAtomically(rootLayout.EngineGeodataDir + "/country.mmdb", countryMmdb);
+        rootFiles.PlaceFileAtomically(rootLayout.EngineHomeDir + "/Country.mmdb", countryMmdb);
+        SwitchBoard.Root.Storage.StagedAssetPromoter.WriteVerificationReceipt(
+            rootLayout, rootFiles, countryAsset, countryDigest, oldEngineDigest);
+        Assert.True(rootFiles.Exists(staleReceiptPath));
+
+        var ruleProviderBytes = "payload:\n  - \"GEOIP,CN\"\n"u8.ToArray();
+        var stagedProviderPath = Path.Combine(sandbox.Path, "staged-geo-cancel.yaml");
+        await File.WriteAllBytesAsync(stagedProviderPath, ruleProviderBytes);
+        File.SetUnixFileMode(stagedProviderPath, EngineFiles.PrivateFile);
+
+        using var cts = new CancellationTokenSource();
+        var verifierInvoked = false;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await promoter.InstallProviderAsync(
+                "rule",
+                "geo-cancel.yaml",
+                stagedProviderPath,
+                Convert.ToHexStringLower(SHA256.HashData(ruleProviderBytes)),
+                authoritativeActiveRevision: 0,
+                offlineVerifyGeodata: (kind, _, token) =>
+                {
+                    verifierInvoked = true;
+                    Assert.Equal(GeodataKind.CountryMmdb, kind);
+                    cts.Cancel();
+                    token.ThrowIfCancellationRequested();
+                    return ValueTask.FromResult<Result<string?>>(currentEngineDigest);
+                },
+                resolveCurrentEngineDigest: () => Result.Success<string?>(currentEngineDigest),
+                ct: cts.Token));
+
+        Assert.True(verifierInvoked);
+        Assert.False(rootFiles.Exists(rootLayout.EngineHomeDir + "/Country.mmdb"));
+        Assert.False(rootFiles.Exists(staleReceiptPath));
+        Assert.True(rootFiles.Exists(rootLayout.EngineGeodataDir + "/country.mmdb"));
+        Assert.False(rootFiles.Exists(rootLayout.RuleProvidersDir + "/geo-cancel.yaml"));
+    }
+
+    private static async Task<EngineExecutable> CompileCancellableStubEngineAsync(
+        string directory,
+        string name,
+        string liveSpawnMarkerPath)
+    {
+        var outputPath = Path.Combine(directory, name);
+        var escapedMarker = liveSpawnMarkerPath.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+        var source = $$"""
+            #include <stdio.h>
+            #include <string.h>
+            #include <unistd.h>
+
+            int main(int argc, char **argv)
+            {
+                for (int i = 1; i < argc; ++i)
+                {
+                    if (strcmp(argv[i], "-t") == 0)
+                    {
+                        sleep(30);
+                        return 0;
+                    }
+                }
+
+                FILE *marker = fopen("{{escapedMarker}}", "wb");
+                if (marker)
+                {
+                    fputs("spawned", marker);
+                    fclose(marker);
+                }
+
+                return 0;
+            }
+            """;
+
+        var start = new ProcessStartInfo("/usr/bin/clang")
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add("-x");
+        start.ArgumentList.Add("c");
+        start.ArgumentList.Add("-");
+        start.ArgumentList.Add("-o");
+        start.ArgumentList.Add(outputPath);
+
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start /usr/bin/clang.");
+        await process.StandardInput.WriteAsync(source);
+        process.StandardInput.Close();
+        var stderr = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.True(process.ExitCode == 0, $"clang failed (exit {process.ExitCode}): {stderr}");
+
+        File.SetUnixFileMode(outputPath, EngineFiles.PrivateDirectory);
+        var bytes = await File.ReadAllBytesAsync(outputPath);
+        return new EngineExecutable(outputPath, Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length);
+    }
+
+    private static byte[] BuildMinimalMmdb(string dbType)
+    {
+        using var ms = new MemoryStream();
+        ms.Write([0x00, 0x00, 0x01, 0x00, 0x00, 0x01]);
+        ms.Write(new byte[16]);
+        ms.Write([0xAB, 0xCD, 0xEF, .. "MaxMind.com"u8]);
+        void WriteStr(string s)
+        {
+            var utf8 = Encoding.UTF8.GetBytes(s);
+            ms.WriteByte((byte)(0x40 | utf8.Length));
+            ms.Write(utf8);
+        }
+
+        ms.WriteByte(0xE6);
+        WriteStr("node_count");
+        ms.Write([0xC1, 0x01]);
+        WriteStr("record_size");
+        ms.Write([0xA1, 0x18]);
+        WriteStr("ip_version");
+        ms.Write([0xA1, 0x06]);
+        WriteStr("binary_format_major_version");
+        ms.Write([0xA1, 0x02]);
+        WriteStr("binary_format_minor_version");
+        ms.Write([0xA0]);
+        WriteStr("database_type");
+        WriteStr(dbType);
+        return ms.ToArray();
+    }
+
+    private static async Task<EngineExecutable> CompileStubEngineAsync(
+        string directory,
+        string name,
+        string expectedHomePrefix,
+        int exitCode,
+        string? expectedAssetFileName = null)
+    {
+        var outputPath = Path.Combine(directory, name);
+        var escapedPrefix = expectedHomePrefix.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+        var escapedAsset = (expectedAssetFileName ?? string.Empty).Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
+        var source = $$"""
+            #include <stdio.h>
+            #include <stdlib.h>
+            #include <string.h>
+
+            int main(int argc, char **argv)
+            {
+                if (argc != 6 || strcmp(argv[1], "-d") != 0 || strcmp(argv[3], "-t") != 0 || strcmp(argv[4], "-f") != 0)
+                {
+                    return 2;
+                }
+
+                const char *home = getenv("HOME");
+                if (!home || strcmp(home, argv[2]) != 0)
+                {
+                    return 3;
+                }
+
+                const char *prefix = "{{escapedPrefix}}";
+                if (strncmp(home, prefix, strlen(prefix)) != 0)
+                {
+                    return 4;
+                }
+
+                FILE *cfg = fopen(argv[5], "rb");
+                if (!cfg)
+                {
+                    return 5;
+                }
+                fclose(cfg);
+
+                const char *expectedAsset = "{{escapedAsset}}";
+                if (expectedAsset[0] != '\0')
+                {
+                    char assetPath[4096];
+                    snprintf(assetPath, sizeof(assetPath), "%s/%s", home, expectedAsset);
+                    FILE *asset = fopen(assetPath, "rb");
+                    if (!asset)
+                    {
+                        return 6;
+                    }
+                    fclose(asset);
+                }
+
+                char cachePath[4096];
+                snprintf(cachePath, sizeof(cachePath), "%s/cache.db", home);
+                FILE *cache = fopen(cachePath, "wb");
+                if (!cache)
+                {
+                    return 7;
+                }
+                fputs("synthetic", cache);
+                fclose(cache);
+
+                return {{exitCode}};
+            }
+            """;
+
+        var start = new ProcessStartInfo("/usr/bin/clang")
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add("-x");
+        start.ArgumentList.Add("c");
+        start.ArgumentList.Add("-");
+        start.ArgumentList.Add("-o");
+        start.ArgumentList.Add(outputPath);
+
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start /usr/bin/clang.");
+        await process.StandardInput.WriteAsync(source);
+        process.StandardInput.Close();
+        var stderr = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.True(process.ExitCode == 0, $"clang failed (exit {process.ExitCode}): {stderr}");
+
+        File.SetUnixFileMode(outputPath, EngineFiles.PrivateDirectory);
+        var bytes = await File.ReadAllBytesAsync(outputPath);
+        return new EngineExecutable(outputPath, Convert.ToHexStringLower(SHA256.HashData(bytes)), bytes.Length);
+    }
+
     // The validator arms its deadline after staging and immediately before Process.Start.
     // Observe its temporary home at that point, while even a fast validation still owns it.
     private sealed class ValidationClock : TimeProvider
     {
-        private readonly string[] _before = Homes();
+        private readonly string _directory;
+        private readonly string _pattern;
+        private readonly Action? _onCreateTimer;
+        private readonly string[] _before;
+        private readonly string[] _geovalBefore;
+
+        public ValidationClock(string? directory = null, string pattern = "switchboard-validation-*", Action? onCreateTimer = null)
+        {
+            _directory = directory ?? Path.GetTempPath();
+            _pattern = pattern;
+            _onCreateTimer = onCreateTimer;
+            _before = Existing(_directory, _pattern);
+            _geovalBefore = Existing(_directory, "geoval-*");
+        }
+
         public bool Started { get; private set; }
         public string[] CreatedHomes { get; private set; } = [];
+        public string[] CreatedGeovalDirs { get; private set; } = [];
+        public string[] ObservedGeovalFiles { get; private set; } = [];
 
-        private static string[] Homes() => Directory.GetDirectories(Path.GetTempPath(), "switchboard-validation-*");
+        private static string[] Existing(string directory, string pattern) =>
+            Directory.Exists(directory) ? Directory.GetDirectories(directory, pattern) : [];
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             Started = true;
-            CreatedHomes = Homes().Except(_before).ToArray();
+            CreatedHomes = Existing(_directory, _pattern).Except(_before).ToArray();
+            CreatedGeovalDirs = Existing(_directory, "geoval-*").Except(_geovalBefore).ToArray();
+            ObservedGeovalFiles = CreatedGeovalDirs
+                .SelectMany(static dir => Directory.GetFiles(dir).Select(Path.GetFileName))
+                .Where(static name => name is not null)
+                .Select(static name => name!)
+                .ToArray();
+            _onCreateTimer?.Invoke();
             return base.CreateTimer(callback, state, dueTime, period);
         }
     }

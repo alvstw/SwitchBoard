@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
+using Microsoft.Win32.SafeHandles;
 
 namespace SwitchBoard.Installer.System;
 
@@ -210,6 +211,34 @@ internal static partial class Native
 
         var namePtr = Marshal.ReadIntPtr(entry, 0);
         return namePtr == 0 ? null : Marshal.PtrToStringUTF8(namePtr);
+    }
+
+    [LibraryImport(SystemLibrary, EntryPoint = "pread", SetLastError = true)]
+    private static partial nint PReadRaw(SafeFileHandle file, ref byte buffer, nuint count, long offset);
+
+    internal static int ReadAt(SafeFileHandle file, Span<byte> buffer, long offset)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        if (buffer.IsEmpty)
+        {
+            return 0;
+        }
+
+        const int interrupted = 4;
+        while (true)
+        {
+            var result = PReadRaw(file, ref MemoryMarshal.GetReference(buffer), (nuint)buffer.Length, offset);
+            if (result >= 0)
+            {
+                return (int)result;
+            }
+
+            var error = Marshal.GetLastPInvokeError();
+            if (error != interrupted)
+            {
+                throw new IOException($"Filesystem operation refused (errno {error}).");
+            }
+        }
     }
 
     // Darwin arm64 puts the variadic mode on the stack, x64 passes it in the fourth register.

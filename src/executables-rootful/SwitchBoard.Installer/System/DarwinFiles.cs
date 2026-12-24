@@ -497,7 +497,7 @@ public abstract class DarwinFiles
         return Status(file).IsRegularFile;
     }
 
-    private static byte[] ReadBounded(SafeFileHandle file, int maxBytes)
+    internal static byte[] ReadBounded(SafeFileHandle file, int maxBytes)
     {
         var status = Status(file);
         if (!status.IsRegularFile || status.Links != 1 || status.Size < 0 || status.Size > maxBytes)
@@ -509,7 +509,7 @@ public abstract class DarwinFiles
         var offset = 0;
         while (offset < bytes.Length)
         {
-            var count = RandomAccess.Read(file, bytes.AsSpan(offset), offset);
+            var count = Native.ReadAt(file, bytes.AsSpan(offset), offset);
             if (count == 0)
             {
                 throw new EndOfStreamException();
@@ -518,7 +518,7 @@ public abstract class DarwinFiles
             offset += count;
         }
 
-        if (RandomAccess.GetLength(file) != offset)
+        if (Status(file).Size != offset)
         {
             throw new IOException("The input changed while being read.");
         }
@@ -1647,12 +1647,11 @@ public abstract class DarwinFiles
             throw new IOException($"Refusing to remove dashboard file '{relPath}' outside signed asset size bounds.");
         }
 
-        if (!IsSandbox && isExecutable && !HasNativeMachOExecutableHeader(file))
-        {
-            throw new IOException($"Refusing to remove non-Mach-O binary '{relPath}'.");
-        }
-
-        var actualDigest = HashOpenFile(file, status.Size, MaxBytesForRecordedFile(relPath, isTemp: false));
+        var requireNativeMachOError = !IsSandbox && isExecutable
+            ? $"Refusing to remove non-Mach-O binary '{relPath}'."
+            : null;
+        var actualDigest = HashOpenFile(
+            file, status.Size, MaxBytesForRecordedFile(relPath, isTemp: false), requireNativeMachOError);
         if (expectedSha256Hex is null || !string.Equals(actualDigest, expectedSha256Hex, StringComparison.Ordinal))
         {
             throw new IOException($"Refusing to remove file '{relPath}' whose digest does not match the installer record.");
@@ -1674,30 +1673,55 @@ public abstract class DarwinFiles
         : relPath.StartsWith("dashboard/", StringComparison.Ordinal) ? BundleManifest.MaxAssetBytes
         : 256 * 1024 * 1024;
 
-    private static string HashOpenFile(SafeFileHandle file, long expectedSize, int maxBytes)
+    internal static string HashOpenFile(
+        SafeFileHandle file, long expectedSize, int maxBytes, string? requireNativeMachOError = null)
     {
         if (expectedSize < 0 || expectedSize > maxBytes)
         {
             throw new IOException("Release file exceeds the expected bounded size.");
         }
 
+        if (requireNativeMachOError is not null && expectedSize < 32)
+        {
+            throw new IOException(requireNativeMachOError);
+        }
+
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var buffer = new byte[(int)Math.Min(expectedSize, 65536)];
+        Span<byte> header = stackalloc byte[32];
+        var headerRead = 0;
+        var headerChecked = requireNativeMachOError is null;
         long offset = 0;
         while (offset < expectedSize)
         {
             var toRead = (int)Math.Min(buffer.Length, expectedSize - offset);
-            var count = RandomAccess.Read(file, buffer.AsSpan(0, toRead), offset);
+            var count = Native.ReadAt(file, buffer.AsSpan(0, toRead), offset);
             if (count == 0)
             {
                 throw new IOException("Release file shrank while hashing.");
+            }
+
+            if (!headerChecked)
+            {
+                var copy = Math.Min(count, header.Length - headerRead);
+                buffer.AsSpan(0, copy).CopyTo(header[headerRead..]);
+                headerRead += copy;
+                if (headerRead == header.Length)
+                {
+                    if (!IsNativeMachOExecutableHeader(header))
+                    {
+                        throw new IOException(requireNativeMachOError!);
+                    }
+
+                    headerChecked = true;
+                }
             }
 
             hasher.AppendData(buffer, 0, count);
             offset += count;
         }
 
-        if (RandomAccess.GetLength(file) != offset)
+        if (Status(file).Size != offset)
         {
             throw new IOException("Release file changed size while hashing.");
         }
@@ -1926,19 +1950,11 @@ public abstract class DarwinFiles
         (requiredMode is null || (status.Mode & 0xFFF) == requiredMode.Value) &&
         (IsSandbox || (status.Owner == 0 && status.Group == 0 && (status.Mode & 0x12) == 0));
 
-    private static bool HasNativeMachOExecutableHeader(SafeFileHandle file)
+    internal static bool IsNativeMachOExecutableHeader(ReadOnlySpan<byte> header)
     {
-        Span<byte> header = stackalloc byte[32];
-        var read = 0;
-        while (read < header.Length)
+        if (header.Length < 32)
         {
-            var count = RandomAccess.Read(file, header[read..], read);
-            if (count == 0)
-            {
-                return false;
-            }
-
-            read += count;
+            return false;
         }
 
         var expectedCpu = RuntimeInformation.ProcessArchitecture switch
@@ -2185,12 +2201,11 @@ public abstract class DarwinFiles
             throw new IOException($"Refusing to accept '{relPath}' with unexpected ownership or permissions.");
         }
 
-        if (!IsSandbox && isEngineOverride && !HasNativeMachOExecutableHeader(fileHandle))
-        {
-            throw new IOException($"Refusing to accept non-Mach-O engine override '{relPath}'.");
-        }
-
-        var actualDigest = HashOpenFile(fileHandle, fileStatus.Size, isEngineOverride ? 256 * 1024 * 1024 : 65536);
+        var requireNativeMachOError = !IsSandbox && isEngineOverride
+            ? $"Refusing to accept non-Mach-O engine override '{relPath}'."
+            : null;
+        var actualDigest = HashOpenFile(
+            fileHandle, fileStatus.Size, isEngineOverride ? 256 * 1024 * 1024 : 65536, requireNativeMachOError);
         if (!string.Equals(actualDigest, expectedSha256Hex, StringComparison.Ordinal))
         {
             throw new IOException($"Refusing to accept '{relPath}' because its content no longer matches the recorded digest.");

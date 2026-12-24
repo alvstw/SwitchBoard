@@ -8,7 +8,7 @@ SwitchBoard is a local macOS management service for teams and individuals who ne
 - **Mac security posture:** Continuously read 18 built-in macOS security protections without requiring administrator privileges, reporting clear status summaries and noting any item that could not be read.
 - **Tampering detection:** Track 8 critical macOS system areas against an operator-approved baseline verified against a root-owned checkpoint so unexpected changes surface quickly.
 - **Role-based access and auditability:** Separate read-only observers (`Observe`), day-to-day operators (`Operate`), and administrators (`Administer`). Every control action is recorded in a tamper-evident audit trail that can be verified on demand.
-- **Safe updates and clean recovery:** Signed release feeds notify you when verified updates are available, and `switchboard update download` fetches and checks the single release archive without `sudo`. Built-in safeguards protect connectivity without editing macOS firewall files, and `switchboard unseal` restores normal network access immediately even if the web service is unavailable.
+- **Safe updates and clean recovery:** Signed release feeds notify you when verified updates are available, and `switchboard upgrade` downloads and checks the release archive as your normal user before invoking the installed installer via `sudo`. Built-in safeguards protect connectivity without editing macOS firewall files, and `switchboard unseal` restores normal network access immediately even if the web service is unavailable.
 
 ## How SwitchBoard protects your Mac
 
@@ -27,6 +27,8 @@ Run as your normal macOS user (not with `sudo`; administrator password is reques
 # Install the latest alpha release (or omit '--channel alpha' for Stable once released):
 curl -fsSL https://alvstw.github.io/SwitchBoard-releases/install.sh | sh -s -- --channel alpha
 ```
+
+Re-running the same command on an already-installed Mac upgrades in place, and once installed you can update directly with `switchboard upgrade`.
 
 ### Offline or manual install
 

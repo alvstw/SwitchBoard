@@ -176,7 +176,7 @@ internal sealed class DoctorRunner(
             if (dto.UpdateEligible && CliOutput.IsSingleLine(dto.AvailableVersion))
             {
                 return new DoctorCheckDto("updates", "Warn",
-                    $"Update available: {dto.AvailableVersion} ({dto.Channel}). Run 'switchboard update download'.");
+                    $"Update available: {dto.AvailableVersion} ({dto.Channel}). Run 'switchboard upgrade'.");
             }
 
             if (dto.LastError is not null && CliOutput.IsSingleLine(dto.LastError))

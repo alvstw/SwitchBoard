@@ -485,6 +485,7 @@ public sealed class InstallerOrchestrator
             switch (step)
             {
                 case InstallStepKind.VerifySignedReleaseManifest:
+                    _staging.EnsureDefaultSourcePresentIfOmitted(options, operation == InstallOperation.Upgrade);
                     if (externalSource is not null &&
                         _system.ExternalPathOverlapsDirectory(_layout.ReleasesDir, externalSource))
                     {
@@ -2575,6 +2576,32 @@ public sealed class InstallerOrchestrator
             lines.Add(options.TrustSystemCa
                 ? "System TLS trust enabled for switchboard.localhost. Next: run 'switchboard ui' or 'switchboard doctor'."
                 : "Next: run 'switchboard ui' as your desktop user (sets up browser trust automatically) or 'switchboard doctor'.");
+        }
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    internal string FormatUpgradeSummary(InstallerOptions options)
+    {
+        var state = _store.ReadReleaseState();
+        var policy = _store.ReadUpdatePolicy();
+        var lines = new List<string>(3);
+        if (state is not null)
+        {
+            var transition = state.Previous is { } previous
+                ? $"{previous.Version} -> {state.Current.Version}"
+                : state.Current.Version;
+            var channelText = policy is null ? "" : $" ({policy.Channel})";
+            lines.Add($"Upgraded SwitchBoard {transition}{channelText}.");
+        }
+
+        if (!_system.IsSandbox)
+        {
+            lines.Add("Services: com.switchboard.root (running), com.switchboard.daemon (running, HTTPS verified).");
+            if (options.TrustSystemCa)
+            {
+                lines.Add("System TLS trust enabled for switchboard.localhost.");
+            }
         }
 
         return string.Join(Environment.NewLine, lines);

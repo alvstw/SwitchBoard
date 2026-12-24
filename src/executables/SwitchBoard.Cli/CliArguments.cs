@@ -17,6 +17,7 @@ internal enum LocalCommandKind
     UntrustCa = 2,
     Doctor = 3,
     UpdateDownload = 4,
+    Upgrade = 5,
 }
 
 internal sealed class CliArguments
@@ -29,6 +30,11 @@ internal sealed class CliArguments
     }
 
     private const IpcSocketKind Root = IpcSocketKind.RootLocal;
+    private const string UpgradeOptions =
+        "[--channel Stable|Beta|Alpha] [--output DIR] [--download-only] [--keep-archive] [--trust-system-ca] [--reset-engine-binary] [--non-interactive]";
+    private const string UpgradeDescription = "Download, verify, and apply the latest signed SwitchBoard release.";
+    private const string DownloadOptions = "[--channel Stable|Beta|Alpha] [--output DIR]";
+    private const string DownloadDescription = "Download and verify a signed release archive for upgrade.";
     private static readonly Command[] Commands =
     [
         new("status", EngineGetStatus),
@@ -39,8 +45,9 @@ internal sealed class CliArguments
             Description: "Trust the CA for switchboard.localhost in your login keychain."),
         new("untrust-ca", null, Local: LocalCommandKind.UntrustCa,
             Description: "Remove the SwitchBoard CA and its trust settings for your account."),
-        new("update download", null, Options: "[--channel Stable|Beta|Alpha] [--output DIR]", Local: LocalCommandKind.UpdateDownload,
-            Description: "Download and verify a signed release archive for upgrade."),
+        new("upgrade", null, Options: UpgradeOptions, Local: LocalCommandKind.Upgrade, Description: UpgradeDescription),
+        new("update apply", null, Options: UpgradeOptions, Local: LocalCommandKind.Upgrade, Description: UpgradeDescription),
+        new("update download", null, Options: DownloadOptions, Local: LocalCommandKind.UpdateDownload, Description: DownloadDescription),
         new("unseal", GuardUnseal, Socket: Root),
         new("root status", RootGetStatus, Socket: Root),
         new("root engine restart", EngineRestart, Socket: Root),
@@ -84,8 +91,8 @@ internal sealed class CliArguments
         new("platform audit verify", AuditVerify),
         new("platform update status", UpdateGetStatus),
         new("platform update check", UpdateCheck),
-        new("platform update download", null, Options: "[--channel Stable|Beta|Alpha] [--output DIR]", Local: LocalCommandKind.UpdateDownload,
-            Description: "Download and verify a signed release archive for upgrade."),
+        new("platform update apply", null, Options: UpgradeOptions, Local: LocalCommandKind.Upgrade, Description: UpgradeDescription),
+        new("platform update download", null, Options: DownloadOptions, Local: LocalCommandKind.UpdateDownload, Description: DownloadDescription),
     ];
 
     private readonly Dictionary<string, string> _options = new(StringComparer.Ordinal);
@@ -102,6 +109,11 @@ internal sealed class CliArguments
     internal bool NoTrust => _options.ContainsKey("--no-trust");
     internal bool StartAfterApply => _options.ContainsKey("--start");
     internal bool HasSeenDigest => _options.ContainsKey("--seen-digest");
+    internal bool DownloadOnly => _options.ContainsKey("--download-only");
+    internal bool KeepArchive => _options.ContainsKey("--keep-archive");
+    internal bool TrustSystemCa => _options.ContainsKey("--trust-system-ca");
+    internal bool ResetEngineBinary => _options.ContainsKey("--reset-engine-binary");
+    internal bool NonInteractive => _options.ContainsKey("--non-interactive");
     internal int Port { get; private set; } = 7780;
     internal string? Help { get; private set; }
     internal string? SandboxRoot { get; private set; }
@@ -130,7 +142,8 @@ internal sealed class CliArguments
             // Only geodata fetch takes a pinned asset version. Elsewhere --version is global.
             var pin = name == "--version" && words is ["network", "geodata", "fetch", ..] &&
                 i + 1 < args.Length && !args[i + 1].StartsWith('-');
-            if (pin || name is not ("--json" or "--help" or "--no-open" or "--no-trust" or "--version" or "--apply" or "--start"))
+            if (pin || name is not ("--json" or "--help" or "--no-open" or "--no-trust" or "--version" or "--apply" or "--start" or
+                "--download-only" or "--keep-archive" or "--trust-system-ca" or "--reset-engine-binary" or "--non-interactive"))
             {
                 if (name is not ("--sandbox-root" or "--port" or "--revision" or "--expected-revision" or
                     "--summary" or "--limit" or "--sha256" or "--version" or "--permission" or
@@ -197,8 +210,21 @@ internal sealed class CliArguments
                 return new InvalidValueError("Use --port 1..65535.");
             Port = (int)(port ?? Port);
         }
-        else if (LocalCommand == LocalCommandKind.UpdateDownload)
+        else if (LocalCommand is LocalCommandKind.UpdateDownload or LocalCommandKind.Upgrade)
         {
+            if (LocalCommand == LocalCommandKind.Upgrade)
+            {
+                if (Json && !DownloadOnly)
+                {
+                    return new InvalidValueError("Use --json with --download-only (interactive sudo upgrades cannot emit JSON).");
+                }
+
+                if (DownloadOnly && (TrustSystemCa || ResetEngineBinary || NonInteractive))
+                {
+                    return new InvalidValueError("Do not combine --download-only with installer flags (--trust-system-ca, --reset-engine-binary, --non-interactive).");
+                }
+            }
+
             if (_options.TryGetValue("--channel", out var channelText))
             {
                 if (!Named<ReleaseChannel>(channelText, out var channel))
@@ -217,7 +243,7 @@ internal sealed class CliArguments
 
     internal static bool IsDigest(string? text) => text is { Length: 64 } && text.All(char.IsAsciiHexDigit);
 
-    private static bool Named<T>(string value, out T parsed) where T : struct, Enum =>
+    internal static bool Named<T>(string value, out T parsed) where T : struct, Enum =>
         Enum.TryParse(value, true, out parsed) && string.Equals(Enum.GetName(parsed), value, StringComparison.OrdinalIgnoreCase);
 
     private bool Number(string key, long min, long max, out long? value)

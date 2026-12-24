@@ -1,7 +1,7 @@
-using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 using SwitchBoard.Kernel;
+using static SwitchBoard.Cli.CliDarwinNative;
 
 namespace SwitchBoard.Cli;
 
@@ -11,29 +11,21 @@ internal static class ConfigInput
         SafeTextFile.Read(file, "Configuration", 4 * 1024 * 1024);
 }
 
-internal static partial class SafeTextFile
+internal static class SafeTextFile
 {
-    private const int NonBlocking = 0x4, CloseOnExec = 0x01000000, NoFollowAnywhere = 0x20000000;
-    private const string LibSystem = "/usr/lib/libSystem.B.dylib";
-
     // SECURITY INVARIANT: open without following links, then inspect and read the same
     // regular file descriptor. A growing input must neither bypass the cap nor be truncated.
     internal static Result<string> Read(string file, string label, int maxBytes)
     {
-        var path = Path.GetFullPath(file);
-        if (path.StartsWith("/tmp/", StringComparison.Ordinal) || path.StartsWith("/var/", StringComparison.Ordinal))
-            path = "/private" + path;
-
-        using var handle = new SafeFileHandle(Open(path, NonBlocking | CloseOnExec | NoFollowAnywhere), ownsHandle: true);
+        var path = ExpandKnownAlias(Path.GetFullPath(file));
+        using var handle = new SafeFileHandle(Open(path, OpenNonBlocking | OpenCloseOnExec | OpenNoFollowAnywhere), ownsHandle: true);
         if (handle.IsInvalid)
         {
             var name = char.ToLowerInvariant(label[0]) + label[1..];
             return new InvalidValueError($"Cannot open {name} file. Use a readable file without symlinks.");
         }
 
-        var result = RuntimeInformation.ProcessArchitecture == Architecture.X64
-            ? StatusIntel(handle, out var stat) : Status(handle, out stat);
-        if (result != 0 || (stat.Mode & 0xf000) != 0x8000)
+        if (Fstat(handle, out var stat) != 0 || (stat.Mode & KindMask) != RegularKind)
             return new InvalidValueError($"{label} input must be a regular file.");
         if (stat.Size < 0 || stat.Size > maxBytes)
         {
@@ -57,21 +49,4 @@ internal static partial class SafeTextFile
             return new InvalidValueError($"{label} file must contain UTF-8 text.");
         }
     }
-
-    // Darwin sys/stat.h, 64-bit inode layout on both supported architectures.
-    [StructLayout(LayoutKind.Explicit, Size = 144)]
-    private struct FileStatus
-    {
-        [FieldOffset(4)] internal ushort Mode;
-        [FieldOffset(96)] internal long Size;
-    }
-
-    [LibraryImport(LibSystem, EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8)]
-    private static partial int Open(string path, int flags);
-
-    [LibraryImport(LibSystem, EntryPoint = "fstat")]
-    private static partial int Status(SafeFileHandle file, out FileStatus status);
-
-    [LibraryImport(LibSystem, EntryPoint = "fstat$INODE64")]
-    private static partial int StatusIntel(SafeFileHandle file, out FileStatus status);
 }

@@ -61,6 +61,7 @@ public sealed class RootBoundaryBlindSpotTests
             #include <stddef.h>
             #include <stdint.h>
             #include <dirent.h>
+            #include <errno.h>
             #include <fcntl.h>
             #include <grp.h>
             #include <ifaddrs.h>
@@ -77,6 +78,7 @@ public sealed class RootBoundaryBlindSpotTests
             #include <sys/syslog.h>
             #include <sys/ucred.h>
             #include <sys/un.h>
+            #include <unistd.h>
             #include <CoreFoundation/CoreFoundation.h>
 
             // struct stat (64-bit inode layout used by fstat/lstat/fstatat on arm64 and $INODE64 on x86_64)
@@ -91,7 +93,18 @@ public sealed class RootBoundaryBlindSpotTests
             _Static_assert(S_IFMT == 0xF000, "S_IFMT");
             _Static_assert(S_IFREG == 0x8000, "S_IFREG");
             _Static_assert(S_IFDIR == 0x4000, "S_IFDIR");
+            _Static_assert(S_IFLNK == 0xA000, "S_IFLNK");
             _Static_assert(S_IFSOCK == 0xC000, "S_IFSOCK");
+            _Static_assert(S_IWGRP == 0020, "S_IWGRP");
+            _Static_assert(S_IWOTH == 0002, "S_IWOTH");
+            _Static_assert(S_IXUSR == 0100, "S_IXUSR");
+            _Static_assert(S_ISUID == 04000, "S_ISUID");
+            _Static_assert(S_ISGID == 02000, "S_ISGID");
+            _Static_assert(ENOENT == 2, "ENOENT");
+            _Static_assert(EINTR == 4, "EINTR");
+            _Static_assert(sizeof(off_t) == 8, "sizeof(off_t)");
+            _Static_assert(sizeof(size_t) == 8, "sizeof(size_t)");
+            _Static_assert(sizeof(ssize_t) == 8, "sizeof(ssize_t)");
 
             // open / openat / flock / *at flags
             _Static_assert(O_RDONLY == 0x0, "O_RDONLY");

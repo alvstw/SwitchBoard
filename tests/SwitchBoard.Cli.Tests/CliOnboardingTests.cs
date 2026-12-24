@@ -80,7 +80,7 @@ public sealed class CliOnboardingTests
         Assert.Contains("[WARN] ca-trust", text);
         Assert.Contains("[WARN] tampering", text);
         Assert.Contains("[WARN] updates", text);
-        Assert.Contains("switchboard update download", text);
+        Assert.Contains("switchboard upgrade", text);
         Assert.Contains("Overall: healthy", text);
 
         var json = (await CliResult.RunAsync(app, "--sandbox-root", dir.Root, "--json", "doctor", "--port", host.BoundHttpsPort.ToString())).Json();

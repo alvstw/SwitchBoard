@@ -193,17 +193,22 @@ switchboard platform audit verify
 
 Confirm `chainValid: true` and `anchorMatched: true`.
 
-### Check for and download signed updates
+### Check for and apply signed updates
 
-Check cached status, query the signed release channel, or download and verify the latest release archive without `sudo`:
+Check cached status, query the signed release channel, or upgrade in one command without running the download as `root`:
 
 ```sh
 switchboard platform update status
 switchboard platform update check
-switchboard update download
+switchboard upgrade
 ```
 
-`switchboard update download` verifies the signed channel feed and archive SHA-256, saves the archive under `~/.cache/switchboard/updates/` (or `--output DIR`), displays the release summary, and prints the exact `sudo switchboard-installer upgrade <zip>` command to apply it.
+`switchboard upgrade` downloads and verifies the signed channel feed, archive SHA-256, and inner bundle manifest as your normal user (reusing a valid cached `.zip` when present), prints the version transition and checksum, hands off directly to the installed root-owned `switchboard-installer` via `sudo`, and deletes the cached archive once the upgrade succeeds. Pass `--keep-archive` to keep the `.zip`, `--download-only` to download without installing (also supports `--json`), or use `switchboard update download` when preparing an archive for a separate administrator account:
+
+```sh
+switchboard update download
+sudo switchboard-installer upgrade <printed-zip-path>
+```
 
 Adjust update channel (`Stable`, `Beta`, `Alpha`) or mode (`Disabled`, `NotifyOnly`, `DownloadAndNotify`, `AutoApply`) with `sudo`:
 

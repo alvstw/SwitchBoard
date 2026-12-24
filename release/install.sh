@@ -3,6 +3,7 @@ set -eu
 
 FEED_BASE="https://alvstw.github.io/SwitchBoard-releases"
 DOWNLOAD_PREFIX="https://github.com/alvstw/SwitchBoard-releases/releases/download/"
+INSTALL_BASE="/Library/Application Support/SwitchBoard"
 PINNED_KEY_ID="sb-rel-2026-01"
 PINNED_PUBLIC_KEY_PEM='-----BEGIN PUBLIC KEY-----
 MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEMJXSt7tseXwVAQMxLlNx1HCigwOiQ7XH
@@ -16,7 +17,9 @@ Usage: install.sh [--channel stable|beta|alpha] [--operator USER]... [--trust-sy
 
 Downloads the latest signed SwitchBoard release archive for this Mac as your
 normal user, verifies its ECDSA P-384 channel signature and SHA-256 digests,
-and runs sudo switchboard-installer install.
+and runs sudo switchboard-installer install (or upgrade if SwitchBoard is
+already installed). --operator applies only to fresh installs; use
+'sudo switchboard-installer ops add USER' on an existing installation.
 EOF
 }
 
@@ -107,6 +110,27 @@ verify_channel_freshness() {
 }
 # --- end channel-verification ---
 
+# --- begin install-action ---
+detect_install_action() {
+	base_dir="$1"
+	current_link="${base_dir}/current"
+
+	if [ -L "$current_link" ]; then
+		if [ ! -d "$current_link" ]; then
+			fail "Detected an incomplete SwitchBoard installation (${current_link} target is missing). Run 'sudo switchboard-installer repair' or 'sudo switchboard-installer uninstall'."
+		fi
+		printf 'upgrade\n'
+		return 0
+	fi
+
+	if [ -e "$current_link" ]; then
+		fail "Unexpected non-symlink entry at ${current_link}. Inspect ${base_dir} before continuing."
+	fi
+
+	printf 'install\n'
+}
+# --- end install-action ---
+
 if [ "$(/usr/bin/id -u)" -eq 0 ]; then
 	fail "Run this script as your normal macOS user, not with sudo. It invokes sudo only for the verified installer."
 fi
@@ -137,10 +161,10 @@ while [ "$#" -gt 0 ]; do
 		--operator)
 			[ "$#" -ge 2 ] || fail "Provide a username for --operator."
 			case "$2" in
-				""|-*|*[![:alnum:]._-]*)
-					fail "Invalid operator username '$2'."
-					;;
+				""|-*) fail "Invalid operator username '$2'." ;;
 			esac
+			printf '%s\n' "$2" | LC_ALL=C /usr/bin/grep -Eq '^[A-Za-z0-9._-]+$' ||
+				fail "Invalid operator username '$2'."
 			if [ -z "$operators" ]; then
 				operators="$2"
 			else
@@ -157,6 +181,11 @@ while [ "$#" -gt 0 ]; do
 			;;
 	esac
 done
+
+action="$(detect_install_action "$INSTALL_BASE")"
+if [ "$action" = "upgrade" ] && [ -n "$operators" ]; then
+	fail "--operator is only supported during a fresh install. To add operators to an existing installation, run: sudo switchboard-installer ops add <USER>"
+fi
 
 arch="$(/usr/bin/uname -m)"
 case "$arch" in
@@ -261,16 +290,31 @@ printf '%s  %s\n' "$installer_sha" "$installer_bin" | /usr/bin/shasum -a 256 -c 
 
 # Build installer arguments safely without eval; switchboard-installer independently verifies
 # the archive's ECDSA P-384 signature against its compiled-in public key before making changes.
-set -- install "$zip_path"
+set -- "$action" "$zip_path"
 if [ "$trust_system_ca" -eq 1 ]; then
 	set -- "$@" --trust-system-ca
 fi
-OLD_IFS="${IFS:-}"
-IFS=' '
-for op in $operators; do
-	set -- "$@" --operator "$op"
-done
-IFS="$OLD_IFS"
+if [ "$action" = "install" ]; then
+	if [ -n "${IFS+x}" ]; then
+		old_ifs="$IFS"
+		had_ifs=1
+	else
+		had_ifs=0
+	fi
+	IFS=' '
+	for op in $operators; do
+		set -- "$@" --operator "$op"
+	done
+	if [ "$had_ifs" -eq 1 ]; then
+		IFS="$old_ifs"
+	else
+		unset IFS
+	fi
+fi
 
-printf 'Starting verified SwitchBoard %s installer (administrator password required)...\n' "$version"
-/usr/bin/sudo "$installer_bin" "$@"
+if [ "$action" = "upgrade" ]; then
+	printf 'Existing SwitchBoard installation detected; upgrading to %s (administrator password required)...\n' "$version"
+else
+	printf 'Starting verified SwitchBoard %s installer (administrator password required)...\n' "$version"
+fi
+/usr/bin/sudo -- "$installer_bin" "$@"

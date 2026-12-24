@@ -19,6 +19,8 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
     private readonly TextReader? _stdin;
     private readonly Func<string, TextWriter, CancellationToken, Task<int>>? _browserOpener;
     private readonly Func<TextWriter, bool>? _isInteractive;
+    private readonly Func<string?, Result<VerifiedInstaller>>? _installerResolver;
+    private readonly Func<string?, string, IReadOnlyList<string>, CancellationToken, Task<int>>? _upgradeExecutor;
 
     internal SwitchBoardCliApp(IIpcTransport? transport, TimeProvider? clock, UserKeychainTrustOperations caTrust)
         : this(transport, clock) => _caTrust = caTrust;
@@ -31,7 +33,9 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
         HttpsHealthProbe? httpsProbe = null,
         TextReader? stdin = null,
         Func<string, TextWriter, CancellationToken, Task<int>>? browserOpener = null,
-        Func<TextWriter, bool>? isInteractive = null)
+        Func<TextWriter, bool>? isInteractive = null,
+        Func<string?, Result<VerifiedInstaller>>? installerResolver = null,
+        Func<string?, string, IReadOnlyList<string>, CancellationToken, Task<int>>? upgradeExecutor = null)
         : this(transport, clock)
     {
         _caTrust = caTrust;
@@ -40,6 +44,8 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
         _stdin = stdin;
         _browserOpener = browserOpener;
         _isInteractive = isInteractive;
+        _installerResolver = installerResolver;
+        _upgradeExecutor = upgradeExecutor;
     }
 
     public async Task<int> RunAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken ct = default)
@@ -73,6 +79,8 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
                         await RunDoctorAsync(input, stdout, ct),
                     LocalCommandKind.UpdateDownload =>
                         await RunUpdateDownloadAsync(input, stdout, stderr, ct),
+                    LocalCommandKind.Upgrade =>
+                        await RunUpgradeAsync(input, stdout, stderr, ct),
                     _ => Fail("Unknown local command.", 2),
                 };
             }
@@ -137,10 +145,20 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
         return report.Healthy ? 0 : 1;
     }
 
-    private async Task<int> RunUpdateDownloadAsync(CliArguments input, TextWriter stdout, TextWriter stderr, CancellationToken ct)
+    private sealed record UpdateContext(
+        ReleaseChannel? RequestedOrSubscribedChannel,
+        string FeedBaseUrl,
+        ReleaseVersion? InstalledVersion,
+        ReleaseChannel? SubscribedChannel,
+        UpdateMode ConfiguredMode);
+
+    private async Task<UpdateContext> QueryUpdateContextAsync(CliArguments input, CancellationToken ct)
     {
-        var channel = input.RequestedChannel ?? ReleaseChannel.Stable;
+        ReleaseChannel? channel = input.RequestedChannel;
         var feedBaseUrl = PinnedReleaseTrust.DefaultFeedBaseUrl;
+        ReleaseVersion? installedVersion = null;
+        ReleaseChannel? subscribedChannel = null;
+        var configuredMode = UpdateMode.DownloadAndNotify;
 
         var statusReply = await SendAsync(input.SandboxRoot, IpcSocketKind.DaemonControl, IpcCommandKind.UpdateGetStatus, "{}", ct);
         if (statusReply.IsSuccess)
@@ -150,16 +168,26 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
                 var status = JsonSerializer.Deserialize(statusReply.Value, CliJsonContext.Default.UpdateStatusDto);
                 if (status is not null)
                 {
-                    if (input.RequestedChannel is null &&
-                        Enum.TryParse<ReleaseChannel>(status.Channel, true, out var configuredChannel) &&
-                        Enum.IsDefined(configuredChannel))
+                    if (CliArguments.Named<ReleaseChannel>(status.Channel, out var configuredChannel))
                     {
-                        channel = configuredChannel;
+                        subscribedChannel = configuredChannel;
+                        channel ??= configuredChannel;
                     }
 
                     if (!string.IsNullOrWhiteSpace(status.FeedBaseUrl))
                     {
                         feedBaseUrl = status.FeedBaseUrl;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(status.CurrentVersion) &&
+                        ReleaseVersion.Parse(status.CurrentVersion).TryGetValue(out var parsedVersion))
+                    {
+                        installedVersion = parsedVersion;
+                    }
+
+                    if (CliArguments.Named<UpdateMode>(status.Mode, out var parsedMode))
+                    {
+                        configuredMode = parsedMode;
                     }
                 }
             }
@@ -169,8 +197,15 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
             }
         }
 
+        return new UpdateContext(channel, feedBaseUrl, installedVersion, subscribedChannel, configuredMode);
+    }
+
+    private async Task<int> RunUpdateDownloadAsync(CliArguments input, TextWriter stdout, TextWriter stderr, CancellationToken ct)
+    {
+        var context = await QueryUpdateContextAsync(input, ct);
+        var channel = context.RequestedOrSubscribedChannel ?? ReleaseChannel.Stable;
         var downloader = _updateDownloader ?? UpdateDownloader.ForCurrentUser();
-        var result = await downloader.DownloadAsync(channel, feedBaseUrl, input.OutputDirectory, _clock, ct);
+        var result = await downloader.DownloadAsync(channel, context.FeedBaseUrl, input.OutputDirectory, _clock, ct);
         if (result.TryGetError(out var error))
         {
             stderr.WriteLine(error.Message);
@@ -179,6 +214,102 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
 
         stdout.WriteLine(CliOutput.UpdateDownloadResult(result.Value, input.Json));
         return 0;
+    }
+
+    // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS, INV-INSTALLER-ISOLATED.
+    // Downloads and cryptographically verifies the release archive as the unprivileged user,
+    // then hands off only the verified .zip path to the already-installed, root-owned
+    // switchboard-installer via /usr/bin/sudo with '--' and a fixed ArgumentList.
+    private async Task<int> RunUpgradeAsync(CliArguments input, TextWriter stdout, TextWriter stderr, CancellationToken ct)
+    {
+        var downloader = _updateDownloader ?? UpdateDownloader.ForCurrentUser();
+        if (downloader.IsRoot)
+        {
+            stderr.WriteLine("Run switchboard upgrade as your normal macOS user, not with sudo.");
+            return 1;
+        }
+
+        VerifiedInstaller? verifiedInstaller = null;
+        if (!input.DownloadOnly)
+        {
+            var resolved = (_installerResolver ?? InstalledInstaller.ResolveAndVerify)(input.SandboxRoot);
+            if (resolved.TryGetError(out var installerError))
+            {
+                stderr.WriteLine(installerError.Message);
+                return 1;
+            }
+
+            verifiedInstaller = resolved.Value;
+        }
+
+        var context = await QueryUpdateContextAsync(input, ct);
+        var installedVersion = verifiedInstaller?.Version ?? context.InstalledVersion;
+        var channel = context.RequestedOrSubscribedChannel ?? installedVersion?.NaturalChannel ?? ReleaseChannel.Stable;
+        UpgradeTarget? upgradeTarget = !input.DownloadOnly && installedVersion is not null
+            ? new UpgradeTarget(installedVersion, context.SubscribedChannel, context.ConfiguredMode)
+            : null;
+
+        var preparedResult = await downloader.PrepareUpgradeAsync(
+            channel, context.FeedBaseUrl, input.OutputDirectory, upgradeTarget, _clock, ct);
+        if (preparedResult.TryGetError(out var prepError))
+        {
+            stderr.WriteLine(prepError.Message);
+            return 1;
+        }
+
+        if (preparedResult.Value is PreparedUpgrade.UpToDate upToDate)
+        {
+            stdout.WriteLine(CliOutput.UpgradeUpToDate(upToDate));
+            return 0;
+        }
+
+        var ready = (PreparedUpgrade.Ready)preparedResult.Value;
+        if (input.DownloadOnly)
+        {
+            stdout.WriteLine(CliOutput.UpdateDownloadResult(ready.Download, input.Json));
+            return 0;
+        }
+
+        return await ExecuteVerifiedUpgradeAsync(input, verifiedInstaller!, ready, CliDarwinNative.GetEffectiveUid(), stdout, stderr, ct);
+    }
+
+    private async Task<int> ExecuteVerifiedUpgradeAsync(
+        CliArguments input,
+        VerifiedInstaller verifiedInstaller,
+        PreparedUpgrade.Ready ready,
+        uint expectedUid,
+        TextWriter stdout,
+        TextWriter stderr,
+        CancellationToken ct)
+    {
+        var download = ready.Download;
+        stdout.WriteLine(CliOutput.UpgradeBanner(ready, isSandbox: input.SandboxRoot is not null));
+        stdout.Flush();
+
+        var installerArgs = new List<string>(5) { "upgrade", download.FilePath };
+        if (input.TrustSystemCa) installerArgs.Add("--trust-system-ca");
+        if (input.ResetEngineBinary) installerArgs.Add("--reset-engine-binary");
+        if (input.NonInteractive) installerArgs.Add("--non-interactive");
+
+        var executor = _upgradeExecutor ?? InstalledInstaller.RunUpgradeProcessAsync;
+        var exitCode = await executor(input.SandboxRoot, verifiedInstaller.Path, installerArgs, ct);
+        if (exitCode == 0)
+        {
+            if (!input.KeepArchive)
+            {
+                VerifiedArchiveCache.DeleteVerifiedArchiveNoFollow(download.FilePath, ready.Identity, expectedUid);
+            }
+
+            return 0;
+        }
+
+        var extraFlags = installerArgs.Count > 2 ? " " + string.Join(' ', installerArgs.Skip(2)) : "";
+        var statusNote = exitCode > 0 ? $" (exit code {exitCode})" : "";
+        stderr.WriteLine($"Upgrade did not complete{statusNote}. The verified archive was kept at:");
+        stderr.WriteLine($"  {download.FilePath}");
+        stderr.WriteLine("To retry or complete the upgrade from an administrator account, run:");
+        stderr.WriteLine($"  {download.UpgradeCommand}{extraFlags}");
+        return exitCode > 0 ? exitCode : 1;
     }
 
     private async Task EnsureUiCaTrustAsync(CliArguments input, TextWriter stdout, TextWriter stderr, CancellationToken ct)

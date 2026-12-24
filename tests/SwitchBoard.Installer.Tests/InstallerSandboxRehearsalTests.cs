@@ -652,7 +652,8 @@ public sealed class InstallerSandboxRehearsalTests
         s.AssertSelection("1.0.0", EngineBinarySource.Bundled);
         Assert.False(File.Exists(s.Release("1.0.0") + "/engine/override-" + pin));
         s.Cli(0, "engine", "set-binary", path, "--sha256", pin);
-        s.Cli(0, "upgrade", "--release-version", "1.1.0", "--reset-engine-binary");
+        Assert.Equal("Upgraded SwitchBoard 1.0.0 -> 1.1.0 (Beta).",
+            s.Cli(0, "upgrade", "--release-version", "1.1.0", "--reset-engine-binary"));
         s.AssertSelection("1.1.0", EngineBinarySource.Bundled);
         Assert.Equal(InstallerOrchestrator.Preserved, s.Cli(0, "uninstall"));
     });
@@ -704,6 +705,125 @@ public sealed class InstallerSandboxRehearsalTests
         Assert.Null(InstallerOrchestrator.DefaultPolicyFor(isSandbox: true, now).FeedBaseUrl);
         Assert.Equal(ReleaseChannel.Beta, InstallerOrchestrator.DefaultPolicyFor(isSandbox: true, now, ReleaseChannel.Beta).Channel);
     }
+
+    [Fact]
+    public void LiveInstallAndUpgradeWithoutBundleManifestFailCleanlyWithExitCodeTwo() => Rehearse(s =>
+    {
+        var missingBase = Path.Combine(s.Layout.RootPrefix, "installed-bin-parent", "bin");
+        Directory.CreateDirectory(missingBase);
+        var bundleBase = Path.Combine(s.Layout.RootPrefix, "bundle", "bin");
+        Directory.CreateDirectory(bundleBase);
+        File.WriteAllText(Path.Combine(s.Layout.RootPrefix, "bundle", BundleManifest.FileName), "{}");
+
+        var live = new LiveTrustRehearsalSystem(s.Layout.RootPrefix);
+        Assert.Null(Program.MissingLiveSourceMessage("upgrade", isSandbox: true, isPlan: false, sourcePath: null,
+            live.IsExternalRegularFile, missingBase));
+        Assert.Null(Program.MissingLiveSourceMessage("upgrade", isSandbox: false, isPlan: true, sourcePath: null,
+            live.IsExternalRegularFile, missingBase));
+        Assert.Null(Program.MissingLiveSourceMessage("upgrade", isSandbox: false, isPlan: false, sourcePath: "/tmp/x.zip",
+            live.IsExternalRegularFile, missingBase));
+        Assert.Null(Program.MissingLiveSourceMessage("upgrade", isSandbox: false, isPlan: false, sourcePath: null,
+            live.IsExternalRegularFile, bundleBase));
+
+        var stdout = Console.Out;
+        var stderr = Console.Error;
+        try
+        {
+            using var errUpgrade = new StringWriter();
+            using var outUpgrade = new StringWriter();
+            Console.SetOut(outUpgrade);
+            Console.SetError(errUpgrade);
+            Assert.Equal(2, Program.Run(["upgrade"], _ => live, missingBase));
+            Assert.Equal(ReleaseStaging.MissingSourceMessage(isUpgrade: true) + Environment.NewLine, errUpgrade.ToString());
+            Assert.Empty(outUpgrade.ToString());
+
+            using var errInstall = new StringWriter();
+            using var outInstall = new StringWriter();
+            Console.SetOut(outInstall);
+            Console.SetError(errInstall);
+            Assert.Equal(2, Program.Run(["install"], _ => live, missingBase));
+            Assert.Equal(ReleaseStaging.MissingSourceMessage(isUpgrade: false) + Environment.NewLine, errInstall.ToString());
+            Assert.Empty(outInstall.ToString());
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+        }
+
+        Assert.Empty(live.Operations);
+
+        // Orchestrator path also returns InvalidValueError instead of overlap/errno-2 when called directly.
+        s.Install();
+        var liveAfterInstall = new LiveTrustRehearsalSystem(s.Layout.RootPrefix);
+        var orchestratorError = new InstallerOrchestrator(liveAfterInstall, Clock).Upgrade(new(SourcePath: null)).Error;
+        Assert.IsType<InvalidValueError>(orchestratorError);
+        Assert.Equal("VerifySignedReleaseManifest: " + ReleaseStaging.MissingSourceMessage(isUpgrade: true),
+            orchestratorError.Message);
+    });
+
+    [Fact]
+    public void UpgradeSummaryReportsTransitionChannelServicesAndToleratesReadbackFailure() => Rehearse(s =>
+    {
+        s.Install();
+        Success(s.Installer.UpdatePolicySet(ReleaseChannel.Alpha, UpdateMode.DownloadAndNotify));
+        Success(s.Installer.Upgrade(new(Version: "1.1.0")));
+
+        var live = new LiveTrustRehearsalSystem(s.Layout.RootPrefix);
+        var liveInstaller = new InstallerOrchestrator(live, Clock);
+        var summaryDefault = liveInstaller.FormatUpgradeSummary(new(TrustSystemCa: false));
+        Assert.Equal(
+            "Upgraded SwitchBoard 1.0.0 -> 1.1.0 (Alpha)." + Environment.NewLine +
+            "Services: com.switchboard.root (running), com.switchboard.daemon (running, HTTPS verified).",
+            summaryDefault);
+
+        var summaryTrust = liveInstaller.FormatUpgradeSummary(new(TrustSystemCa: true));
+        Assert.Equal(
+            summaryDefault + Environment.NewLine + "System TLS trust enabled for switchboard.localhost.",
+            summaryTrust);
+
+        // Summary readback failure after committed upgrade must not turn exit code non-zero.
+        var failSummary = false;
+        var sawCommit = false;
+        s.Files.BeforePlaceFileAction = path =>
+        {
+            if (path.EndsWith("/state/release-state.json", StringComparison.Ordinal))
+            {
+                sawCommit = true;
+            }
+        };
+        s.Files.BeforeReadFileAction = path =>
+        {
+            if (failSummary && sawCommit && path.EndsWith("/state/update-policy.json", StringComparison.Ordinal))
+            {
+                throw new IOException("Simulated summary readback failure.");
+            }
+        };
+        failSummary = true;
+        var stdout = Console.Out;
+        var stderr = Console.Error;
+        string cliOutput;
+        string cliError;
+        try
+        {
+            using var capturedOut = new StringWriter();
+            using var capturedErr = new StringWriter();
+            Console.SetOut(capturedOut);
+            Console.SetError(capturedErr);
+            Assert.Equal(0, Program.Run(["upgrade", "--sandbox-root", s.Layout.RootPrefix, "--release-version", "1.2.0"], _ => s.Files));
+            cliOutput = capturedOut.ToString();
+            cliError = capturedErr.ToString();
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+        }
+
+        Assert.Empty(cliOutput);
+        Assert.Empty(cliError);
+        Assert.Equal("1.2.0", s.State.Current.Version);
+    });
 
     [Fact]
     public void RepairRecreatesMissingSandboxPolicyWithoutEnablingTheFeed() => Rehearse(s =>

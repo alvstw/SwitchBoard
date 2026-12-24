@@ -18,7 +18,7 @@ Run as your normal macOS user (not with `sudo`). The script detects your Mac arc
 curl -fsSL https://alvstw.github.io/SwitchBoard-releases/install.sh | sh -s -- --channel alpha
 ```
 
-Pass `--operator <user>` (repeatable) if you want to specify operator accounts explicitly, or `--trust-system-ca` to trust the local dashboard certificate for all accounts on this Mac. When `--operator` is omitted, SwitchBoard automatically authorizes both your `sudo` user and the active macOS desktop user.
+Pass `--operator <user>` (repeatable) if you want to specify operator accounts explicitly during a fresh install, or `--trust-system-ca` to trust the local dashboard certificate for all accounts on this Mac. When `--operator` is omitted, SwitchBoard automatically authorizes both your `sudo` user and the active macOS desktop user. Re-running `install.sh` on an already-installed Mac automatically runs `upgrade` instead of `install` (and refuses `--operator`; use `sudo switchboard-installer ops add <user>` after installing).
 
 ## Option 2: Offline or manual install (single archive)
 
@@ -80,12 +80,32 @@ Continue to [OPERATING.md](OPERATING.md) to import your network configuration an
 
 ### Upgrade
 
-Download and verify the latest archive for your subscribed update channel without `sudo`, then apply it directly from the `.zip` file:
+Run `switchboard upgrade` as your normal macOS user (not with `sudo`). It downloads and verifies the latest signed release archive for your subscribed update channel (or reuses an already verified cached archive), shows the version transition and checksum, invokes macOS authentication for the already-installed root-owned `switchboard-installer`, and cleans up the archive after a successful upgrade:
+
+```sh
+switchboard upgrade
+```
+
+Useful options: `--channel Stable|Beta|Alpha`, `--output DIR`, `--keep-archive`, `--download-only`, `--trust-system-ca`, `--reset-engine-binary`, and `--non-interactive`.
+
+To upgrade from a non-admin desktop account or apply a downloaded archive manually, run:
 
 ```sh
 switchboard update download
 sudo switchboard-installer upgrade <printed-zip-path>
 ```
+
+Running bare `sudo switchboard-installer upgrade` without a path does not download updates; run `switchboard upgrade` as your normal user, or pass a verified `.zip` path explicitly.
+
+Re-running the online `install.sh` command above detects the existing installation, verifies the new archive, and runs the new release's `switchboard-installer` directly in upgrade mode (it refuses `--operator`; add operators after install with `sudo switchboard-installer ops add <user>`).
+
+> **Upgrading from `1.0.0-alpha.9` or `1.0.0-alpha.10`:** Because the `switchboard-installer` bundled in those versions fails live release pruning and hashing with `Release file shrank while hashing`, upgrade to `1.0.0-alpha.11` or later either by re-running the online `install.sh` command above or by unpacking the new archive and running its bundled installer directly:
+>
+> ```sh
+> sudo ./switchboard-<VERSION>-<RID>/bin/switchboard-installer upgrade ./switchboard-<VERSION>-<RID>.zip
+> ```
+>
+> Once `1.0.0-alpha.11` or later is installed, use `switchboard upgrade` for future releases.
 
 Before cutover, the installer verifies the archive's signature against its compiled-in key and validates your active network configuration offline against the new engine inside a zero-network sandbox. If validation or health checks fail, SwitchBoard automatically restores the previous version.
 

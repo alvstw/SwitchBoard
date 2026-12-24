@@ -1,4 +1,7 @@
+using System.ComponentModel;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
 using SwitchBoard.Installer.Fsm;
 using SwitchBoard.Installer.Layout;
 using SwitchBoard.Installer.Operations;
@@ -24,7 +27,8 @@ internal static class Program
           --help | --version
 
         PATH may be a signed release .zip archive or an unpacked bundle directory.
-        When omitted on live installs or upgrades, switchboard-installer uses its own bundle directory.
+        When omitted on live install or upgrade, switchboard-installer uses its own bundle directory if present.
+        Otherwise run 'switchboard upgrade' as your normal user, or pass PATH explicitly.
         When --operator is omitted on a live install, SUDO_USER and the active macOS desktop user are authorized.
         System trust is opt-in (--trust-system-ca); otherwise 'switchboard ui' sets up per-user browser trust.
         A sandbox without a release path uses inert files. Plan makes no changes.
@@ -61,7 +65,7 @@ internal static class Program
         }
     }
 
-    private static int Run(string[] args)
+    internal static int Run(string[] args, Func<string?, ISystem>? systemFactory = null, string? baseDirectory = null)
     {
         var words = new List<string>();
         var flags = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -97,7 +101,10 @@ internal static class Program
             }
         }
 
-        ISystem system = flags.Remove("--sandbox-root", out var root) ? new SandboxSystem(root) : new MacSystem();
+        var hasSandbox = flags.Remove("--sandbox-root", out var root);
+        ISystem system = systemFactory is not null
+            ? systemFactory(hasSandbox ? root : null)
+            : hasSandbox ? new SandboxSystem(root!) : new MacSystem();
         var plan = words.FirstOrDefault() == "plan";
         if (plan)
         {
@@ -150,6 +157,14 @@ internal static class Program
             throw new ArgumentException();
         }
 
+        if (words.Count == 1 &&
+            MissingLiveSourceMessage(command, system.IsSandbox, plan, sourcePath, system.IsExternalRegularFile,
+                baseDirectory ?? AppContext.BaseDirectory) is { } missingSource)
+        {
+            Console.Error.WriteLine(missingSource);
+            return 2;
+        }
+
         var installer = new InstallerOrchestrator(system, TimeProvider.System);
         if (plan)
         {
@@ -163,8 +178,8 @@ internal static class Program
 
         return words switch
         {
-            ["install"] => FinishInstall(installer, options),
-            ["upgrade"] => Finish(installer.Upgrade(options)),
+            ["install"] => FinishWithSummary(() => installer.Install(options), () => installer.FormatInstallSummary(options)),
+            ["upgrade"] => FinishWithSummary(() => installer.Upgrade(options), () => installer.FormatUpgradeSummary(options)),
             ["repair"] => Finish(installer.Repair(options)),
             ["rollback"] => Finish(installer.Rollback(options)),
             ["uninstall"] => Finish(installer.Uninstall(options), InstallerOrchestrator.Preserved),
@@ -184,9 +199,9 @@ internal static class Program
         string? Take(string name) => flags.Remove(name, out var value) ? value : null;
     }
 
-    private static int FinishInstall(InstallerOrchestrator installer, InstallerOptions options)
+    private static int FinishWithSummary(Func<UnitResult> action, Func<string> formatSummary)
     {
-        var result = installer.Install(options);
+        var result = action();
         if (result.IsFailure)
         {
             return Finish(result);
@@ -195,14 +210,34 @@ internal static class Program
         string? summary = null;
         try
         {
-            summary = installer.FormatInstallSummary(options);
+            summary = formatSummary();
         }
-        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or InstallerFailure)
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or
+            InstallerFailure or JsonException or Win32Exception or OperationCanceledException or
+            TimeoutException or InvalidOperationException or ArgumentException or CryptographicException)
         {
-            // Never turn a committed installation into a non-zero exit because of summary display readback.
+            // Never turn a committed install or upgrade into a non-zero exit because of summary display readback.
         }
 
         return Finish(result, string.IsNullOrEmpty(summary) ? null : summary);
+    }
+
+    internal static string? MissingLiveSourceMessage(
+        string command,
+        bool isSandbox,
+        bool isPlan,
+        string? sourcePath,
+        Func<string, bool> isRegularFile,
+        string baseDirectory)
+    {
+        if (isSandbox || isPlan || sourcePath is not null || command is not ("install" or "upgrade"))
+        {
+            return null;
+        }
+
+        return ReleaseStaging.HasDefaultBundleManifest(isRegularFile, baseDirectory)
+            ? null
+            : ReleaseStaging.MissingSourceMessage(isUpgrade: command == "upgrade");
     }
 
     internal static IReadOnlyList<string> InstallOperators(

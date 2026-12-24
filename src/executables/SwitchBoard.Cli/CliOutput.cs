@@ -12,8 +12,24 @@ internal static class CliOutput
 {
     private const string StoreWarning = "Store it now: it is not shown again.";
 
-    internal static bool IsSingleLine(string? text) =>
-        !string.IsNullOrWhiteSpace(text) && !text.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029');
+    internal static bool IsSingleLine(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
+                or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     internal static string TrustResult(UserCaTrustResultDto result, bool json) => json
         ? JsonSerializer.Serialize(result, CliJsonContext.Default.UserCaTrustResultDto)
@@ -54,18 +70,44 @@ internal static class CliOutput
             return JsonSerializer.Serialize(result, CliJsonContext.Default.UpdateDownloadResultDto);
         }
 
-        var sizeMiB = (result.ZipSizeBytes / (1024.0 * 1024.0)).ToString("F2", CultureInfo.InvariantCulture);
         var lines = new StringBuilder();
         lines.AppendLine($"Verified SwitchBoard {result.Version} ({result.Channel}, {result.RuntimeIdentifier})");
-        lines.AppendLine($"Archive: {result.FilePath} ({sizeMiB} MiB)");
+        AppendVerifiedArchiveDetails(lines, result);
+        lines.Append($"Next: {result.UpgradeCommand}");
+        return lines.ToString();
+    }
+
+    internal static string UpgradeUpToDate(PreparedUpgrade.UpToDate prepared) =>
+        string.Equals(prepared.InstalledVersion, prepared.TargetVersion, StringComparison.Ordinal)
+            ? $"SwitchBoard {prepared.InstalledVersion} is already up to date ({prepared.Channel})."
+            : $"SwitchBoard {prepared.InstalledVersion} is already up to date ({prepared.Channel} latest: {prepared.TargetVersion}).";
+
+    internal static string UpgradeBanner(PreparedUpgrade.Ready prepared, bool isSandbox)
+    {
+        var download = prepared.Download;
+        var transition = string.IsNullOrWhiteSpace(prepared.InstalledVersion)
+            ? $"-> {download.Version}"
+            : $"{prepared.InstalledVersion} -> {download.Version}";
+        var cacheNote = prepared.ReusedCachedArchive ? "verified cached" : "verified";
+        var lines = new StringBuilder();
+        lines.AppendLine($"Upgrading SwitchBoard {transition} ({download.Channel}, {download.RuntimeIdentifier})");
+        AppendVerifiedArchiveDetails(lines, download, cacheNote);
+        lines.Append(isSandbox
+            ? "Starting verified SwitchBoard installer in sandbox..."
+            : "Administrator password required to run the verified installer...");
+        return lines.ToString();
+    }
+
+    private static void AppendVerifiedArchiveDetails(StringBuilder lines, UpdateDownloadResultDto result, string? cacheNote = null)
+    {
+        var sizeMiB = (result.ZipSizeBytes / (1024.0 * 1024.0)).ToString("F2", CultureInfo.InvariantCulture);
+        var suffix = cacheNote is null ? "" : $", {cacheNote}";
+        lines.AppendLine($"Archive: {result.FilePath} ({sizeMiB} MiB{suffix})");
         lines.AppendLine($"SHA-256: {result.ZipSha256Hex}");
         if (!string.IsNullOrWhiteSpace(result.ReleaseNotesSummary))
         {
             lines.AppendLine($"Notes: {result.ReleaseNotesSummary}");
         }
-
-        lines.Append($"Next: {result.UpgradeCommand}");
-        return lines.ToString();
     }
 
     internal static string TamperingReview(MachineTamperingDto scan)

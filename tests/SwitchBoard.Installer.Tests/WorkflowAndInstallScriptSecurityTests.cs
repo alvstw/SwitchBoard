@@ -297,6 +297,95 @@ public sealed partial class WorkflowAndInstallScriptSecurityTests
         }
     }
 
+    [Fact]
+    public async Task InstallScriptDetectsUpgradeModeRefusesOperatorsOnUpgradeAndPassesHardenedSudoInvocation()
+    {
+        var root = FindRepositoryRoot();
+        var scriptPath = Path.Combine(root, "release/install.sh");
+        var script = File.ReadAllText(scriptPath).Replace("\r\n", "\n", StringComparison.Ordinal);
+
+        const string beginMarker = "# --- begin install-action ---";
+        const string endMarker = "# --- end install-action ---";
+        var start = script.IndexOf(beginMarker, StringComparison.Ordinal);
+        var end = script.IndexOf(endMarker, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var actionSnippet = script[start..(end + endMarker.Length)];
+
+        var (helpCode, helpOut, helpErr) = await RunShellAsync("/bin/sh", scriptPath, "--help");
+        Assert.True(helpCode == 0, $"install.sh --help failed: {helpErr}");
+        Assert.Contains("upgrade", helpOut, StringComparison.Ordinal);
+        Assert.Contains("ops add", helpOut, StringComparison.Ordinal);
+
+        Assert.Contains("INSTALL_BASE=\"/Library/Application Support/SwitchBoard\"", script, StringComparison.Ordinal);
+        Assert.Contains("[ \"$action\" = \"upgrade\" ] && [ -n \"$operators\" ]", script, StringComparison.Ordinal);
+        Assert.Contains("sudo switchboard-installer ops add", script, StringComparison.Ordinal);
+        Assert.Contains("set -- \"$action\" \"$zip_path\"", script, StringComparison.Ordinal);
+        Assert.Contains("if [ \"$action\" = \"install\" ]; then", script, StringComparison.Ordinal);
+        Assert.Contains("/usr/bin/sudo -- \"$installer_bin\" \"$@\"", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("\neval ", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("\teval ", script, StringComparison.Ordinal);
+
+        var tempDir = Directory.CreateTempSubdirectory("sb-install-action-").FullName;
+        try
+        {
+            var harnessPath = Path.Combine(tempDir, "harness.sh");
+            var harness = $$"""
+                #!/bin/sh
+                set -eu
+                fail() {
+                  printf '%s\n' "$1" >&2
+                  exit 1
+                }
+                {{actionSnippet}}
+                detect_install_action "$1"
+                """;
+            File.WriteAllText(harnessPath, harness.Replace("\r\n", "\n", StringComparison.Ordinal));
+
+            // 1. Missing base directory -> install
+            var missingBase = Path.Combine(tempDir, "missing");
+            var (missingCode, missingOut, missingErr) = await RunShellAsync("/bin/sh", harnessPath, missingBase);
+            Assert.True(missingCode == 0, missingErr);
+            Assert.Equal("install\n", missingOut);
+
+            // 2. Existing base directory without 'current' -> install
+            var emptyBase = Path.Combine(tempDir, "empty");
+            Directory.CreateDirectory(emptyBase);
+            var (emptyCode, emptyOut, emptyErr) = await RunShellAsync("/bin/sh", harnessPath, emptyBase);
+            Assert.True(emptyCode == 0, emptyErr);
+            Assert.Equal("install\n", emptyOut);
+
+            // 3. Valid 'current' symlink pointing at a release directory -> upgrade
+            var installedBase = Path.Combine(tempDir, "installed");
+            var releaseDir = Path.Combine(installedBase, "releases", "1.0.0-alpha.9");
+            Directory.CreateDirectory(releaseDir);
+            File.CreateSymbolicLink(Path.Combine(installedBase, "current"), releaseDir);
+            var (upgradeCode, upgradeOut, upgradeErr) = await RunShellAsync("/bin/sh", harnessPath, installedBase);
+            Assert.True(upgradeCode == 0, upgradeErr);
+            Assert.Equal("upgrade\n", upgradeOut);
+
+            // 4. Dangling 'current' symlink -> fail closed with repair/uninstall guidance
+            var danglingBase = Path.Combine(tempDir, "dangling");
+            Directory.CreateDirectory(danglingBase);
+            File.CreateSymbolicLink(Path.Combine(danglingBase, "current"), Path.Combine(danglingBase, "releases", "missing"));
+            var (danglingCode, _, danglingErr) = await RunShellAsync("/bin/sh", harnessPath, danglingBase);
+            Assert.NotEqual(0, danglingCode);
+            Assert.Contains("repair", danglingErr, StringComparison.Ordinal);
+            Assert.Contains("uninstall", danglingErr, StringComparison.Ordinal);
+
+            // 5. Non-symlink 'current' entry -> fail closed
+            var regularBase = Path.Combine(tempDir, "regular");
+            Directory.CreateDirectory(regularBase);
+            File.WriteAllText(Path.Combine(regularBase, "current"), "not-a-link");
+            var (regularCode, _, regularErr) = await RunShellAsync("/bin/sh", harnessPath, regularBase);
+            Assert.NotEqual(0, regularCode);
+            Assert.Contains("Unexpected non-symlink entry", regularErr, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     private static async Task<(int ExitCode, string Stdout, string Stderr)> RunShellAsync(string fileName, params string[] args)
     {
         var start = new ProcessStartInfo(fileName)

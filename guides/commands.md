@@ -28,10 +28,11 @@ Always ensure lock files remain clean (`dotnet restore SwitchBoard.slnx --locked
 - `switchboard-installer plan [install|upgrade|repair|rollback|uninstall]`
 - `switchboard-installer --sandbox-root DIR install [ZIP_OR_DIR]` / `uninstall`: zero-host-effect rehearsal inside `DIR`.
 - `sudo switchboard-installer install [ZIP_OR_DIR] [--operator USER]... [--trust-system-ca]` (defaults to own bundle directory when path is omitted; auto-detects `SUDO_USER` + active console user when `--operator` is omitted).
-- `sudo switchboard-installer upgrade [ZIP_OR_DIR] [--trust-system-ca] [--reset-engine-binary]`
+- `sudo switchboard-installer upgrade [ZIP_OR_DIR] [--trust-system-ca] [--reset-engine-binary]` (when invoked from `/usr/local/bin/switchboard-installer` without a path, exits `2` and points to `switchboard upgrade`)
 - `sudo switchboard-installer repair | rollback | uninstall`
 - `switchboard doctor [--port N]`
 - `switchboard ui [--no-open] [--no-trust] [--port N]`
+- `switchboard upgrade [--channel Stable|Beta|Alpha] [--output DIR] [--download-only] [--keep-archive] [--trust-system-ca] [--reset-engine-binary] [--non-interactive]` (aliases: `switchboard update apply`, `switchboard platform update apply`)
 - `switchboard update download [--channel Stable|Beta|Alpha] [--output DIR]`
 - `switchboard network config import FILE [--apply] [--start] [--summary TEXT] [--expected-revision N]`
 - `switchboard machine tampering approve [--seen-digest HEX]`

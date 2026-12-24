@@ -117,6 +117,34 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
 
     internal string? ExternalSourcePath(InstallerOptions options) => Synthetic(options) ? null : Source(options);
 
+    internal static string MissingSourceMessage(bool isUpgrade) => isUpgrade
+        ? "Missing release archive or bundle path. Run 'switchboard upgrade' as your normal user, or pass a verified .zip path: sudo switchboard-installer upgrade <PATH>."
+        : "Missing release archive or bundle path. Run install from an unpacked SwitchBoard release bundle, or pass a verified .zip path: sudo switchboard-installer install <PATH>.";
+
+    internal static bool HasDefaultBundleManifest(ISystem system, string baseDirectory) =>
+        HasDefaultBundleManifest(system.IsExternalRegularFile, baseDirectory);
+
+    internal static bool HasDefaultBundleManifest(Func<string, bool> isRegularFile, string baseDirectory)
+    {
+        try
+        {
+            var defaultDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(baseDirectory, "..")));
+            return isRegularFile(Path.Combine(defaultDir, BundleManifest.FileName));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    internal void EnsureDefaultSourcePresentIfOmitted(InstallerOptions options, bool isUpgrade)
+    {
+        if (!Synthetic(options) && options.SourcePath is null && !HasDefaultBundleManifest(system, AppContext.BaseDirectory))
+        {
+            throw new InstallerFailure(new InvalidValueError(MissingSourceMessage(isUpgrade)));
+        }
+    }
+
     private bool Synthetic(InstallerOptions options) => system.IsSandbox && options.SourcePath is null;
 
     private static string Source(InstallerOptions options) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(

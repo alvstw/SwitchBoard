@@ -479,6 +479,27 @@ public sealed class MediumSecurityHardeningTests
 
             Assert.Equal(0, supervisor.RestartCalls);
             Assert.Contains("network.audit.degraded", events.Published);
+
+            // 4. Mode changes keep HealthPhase synchronized with RecoveryMode even when audit append fails.
+            var offMonitor = new NetworkMonitorHost(policies, transitions, events, supervisor, obs, obs, obs, clock, audit: failingAudit);
+            var offPolicy = (await policies.LoadAsync()).Value!;
+            Assert.True(offPolicy.ChangeMode(RecoveryMode.Off, clock).IsSuccess);
+            Assert.True((await policies.SaveAsync(offPolicy)).IsSuccess);
+            Assert.True((await offMonitor.InitializeAsync()).IsSuccess);
+            Assert.Equal(nameof(HealthPhase.Off), (await offMonitor.GetSnapshotAsync()).Value.HealthPhase);
+
+            var watchFailedAudit = await offMonitor.ChangePolicyAsync(RecoveryMode.Watch, "uid:501", CancellationToken.None);
+            Assert.IsType<UnavailableError>(watchFailedAudit.Error);
+            var afterWatch = (await offMonitor.GetSnapshotAsync()).Value;
+            Assert.Equal(RecoveryMode.Watch, afterWatch.Mode);
+            Assert.Equal(nameof(HealthPhase.Probing), afterWatch.HealthPhase);
+
+            var offFailedAudit = await offMonitor.ChangePolicyAsync(RecoveryMode.Off, "uid:501", CancellationToken.None);
+            Assert.IsType<UnavailableError>(offFailedAudit.Error);
+            var afterOff = (await offMonitor.GetSnapshotAsync()).Value;
+            Assert.Equal(RecoveryMode.Off, afterOff.Mode);
+            Assert.Equal(nameof(HealthPhase.Off), afterOff.HealthPhase);
+            Assert.Empty(afterOff.Probes);
         }
         finally
         {

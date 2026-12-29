@@ -135,6 +135,17 @@ public sealed class CliImportApplyTests
         Assert.Equal(1, shown.GetProperty("activeRevision").GetInt64());
     }
 
+    [Fact]
+    public async Task ApplyWithStartSucceedsWhenRealCoordinatorLeavesEngineRunning()
+    {
+        await using var sandbox = await CliSandbox.StartAsync(new SyntheticEngine());
+        var path = WriteConfig(sandbox.Layout.RootPrefix, Legacy);
+        var result = await sandbox.RunAsync("network", "config", "import", path, "--apply", "--start");
+        var output = result.Success();
+        Assert.Contains("Committed", output, StringComparison.Ordinal);
+        Assert.Contains("Engine running.", output, StringComparison.Ordinal);
+    }
+
     private static string WriteConfig(string root, string yaml)
     {
         var path = Path.Combine(root, "synthetic.yaml");

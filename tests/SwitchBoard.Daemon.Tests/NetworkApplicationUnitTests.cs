@@ -87,6 +87,7 @@ public sealed class NetworkApplicationUnitTests : IDisposable
         var state = await PollAsync();
         Assert.Equal(RecoveryMode.Off, state.Mode);
         Assert.Equal(nameof(RecoveryPhase.Disabled), state.Phase);
+        Assert.Equal(nameof(HealthPhase.Off), state.HealthPhase);
         Assert.Empty(state.Probes);
         Assert.Empty(_supervisor.Calls);
         Assert.Equal(0, _observations.DirectCalls);
@@ -99,6 +100,45 @@ public sealed class NetworkApplicationUnitTests : IDisposable
         Assert.True((await _monitor.PollRoutesOnceAsync()).IsSuccess);
         Assert.Equal(2, _observations.Surveys);
         Assert.Empty(_supervisor.Calls);
+    }
+
+    [Fact]
+    public async Task OffStaysOffAcrossPlannedOpsAndModeTogglesSuppressInFlightMutations()
+    {
+        await InitializeAsync(RecoveryMode.Off);
+        Assert.Equal(nameof(HealthPhase.Off), (await _monitor.GetSnapshotAsync()).Value.HealthPhase);
+
+        var plannedWhileOff = await _monitor.PlannedAsync<bool>(false, async ct =>
+        {
+            Assert.Equal(nameof(HealthPhase.Off), (await _monitor.GetSnapshotAsync(ct)).Value.HealthPhase);
+            return true;
+        }, CancellationToken.None);
+        Assert.True(plannedWhileOff.Value);
+        Assert.Equal(nameof(HealthPhase.Off), (await _monitor.GetSnapshotAsync()).Value.HealthPhase);
+
+        // Off -> Watch -> Healthy -> Off clears probe readings and returns HealthPhase to Off.
+        Assert.True((await _connectivity.SetRecoveryModeAsync(new(RecoveryMode.Watch, _context))).IsSuccess);
+        Assert.Equal(nameof(HealthPhase.Probing), (await _monitor.GetSnapshotAsync()).Value.HealthPhase);
+        var healthy = await PollAsync();
+        Assert.Equal(nameof(HealthPhase.Healthy), healthy.HealthPhase);
+        Assert.NotEmpty(healthy.Probes);
+        var turnedOff = (await _connectivity.SetRecoveryModeAsync(new(RecoveryMode.Off, _context))).Value;
+        Assert.Equal(nameof(HealthPhase.Off), turnedOff.HealthPhase);
+        Assert.Empty(turnedOff.Probes);
+
+        // Switching Off -> Auto during an active PlannedAsync keeps probes suppressed until the planned op finishes.
+        var duringPlanned = await _monitor.PlannedAsync<bool>(false, async ct =>
+        {
+            Assert.True((await _connectivity.SetRecoveryModeAsync(new(RecoveryMode.Auto, _context))).IsSuccess);
+            Assert.Equal(nameof(HealthPhase.SuppressedForPlannedOp), (await _monitor.GetSnapshotAsync(ct)).Value.HealthPhase);
+            var callsBefore = _observations.DirectCalls;
+            Assert.True((await _monitor.PollHealthOnceAsync(ct)).IsSuccess);
+            Assert.Equal(callsBefore, _observations.DirectCalls);
+            return true;
+        }, CancellationToken.None);
+        Assert.True(duringPlanned.Value);
+        Assert.Equal(nameof(HealthPhase.Probing), (await _monitor.GetSnapshotAsync()).Value.HealthPhase);
+        Assert.Equal(nameof(HealthPhase.Healthy), (await PollAsync()).HealthPhase);
     }
 
     [Fact]

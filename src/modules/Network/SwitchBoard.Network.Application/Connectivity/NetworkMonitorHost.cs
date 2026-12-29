@@ -37,6 +37,7 @@ public sealed class NetworkMonitorHost(
     private long _surveyStamp;
     private RouteSurveySnapshot? _cached;
     private bool _tripUnsaved;
+    private long? _activePlannedOperation;
     private long? _observedGeneration;
     private long _policyGeneration;
     private RecoveryPolicy Policy => _policy ?? throw new InvalidOperationException("Monitor was not initialized.");
@@ -74,7 +75,9 @@ public sealed class NetworkMonitorHost(
             _tripUnsaved = false;
         }
         return _health.Phase == HealthPhase.Uninitialized
-            ? await HealthAsync(new StartNetworkMonitoring(), ct) : UnitResult.Success();
+            ? await HealthAsync(_recovery.Mode == RecoveryMode.Off
+                ? new StopNetworkMonitoring() : new StartNetworkMonitoring(), ct)
+            : UnitResult.Success();
     }
 
     public async ValueTask<Result<RecoveryStatusDto>> GetSnapshotAsync(CancellationToken cancellationToken = default)
@@ -122,9 +125,28 @@ public sealed class NetworkMonitorHost(
                 change = new RecoveryCircuitResetRequested(actor);
             }
 
+            var previousMode = _recovery.Mode;
             var result = await RecoveryAsync(change, ct, next);
+            if (result.IsSuccess || _recovery.Mode != previousMode)
+            {
+                _policyGeneration++;
+            }
+            if (_recovery.Mode == RecoveryMode.Off && _health.Phase != HealthPhase.Off)
+            {
+                var stopped = await HealthAsync(new StopNetworkMonitoring(), CancellationToken.None);
+                if (result.IsSuccess && stopped.IsFailure) return stopped.Error;
+            }
+            else if (_recovery.Mode != RecoveryMode.Off && _health.Phase is HealthPhase.Uninitialized or HealthPhase.Off)
+            {
+                var started = await HealthAsync(new StartNetworkMonitoring(), CancellationToken.None);
+                if (_activePlannedOperation is { } activeOp)
+                {
+                    var suppressed = await HealthAsync(new PlannedOperationStarted(activeOp), CancellationToken.None);
+                    if (result.IsSuccess && suppressed.IsFailure) return suppressed.Error;
+                }
+                if (result.IsSuccess && started.IsFailure) return started.Error;
+            }
             if (result.IsFailure) return result.Error;
-            _policyGeneration++;
             Publish("network.recovery", $"Recovery is {_recovery.Phase}.");
             return Snapshot();
         }
@@ -153,13 +175,17 @@ public sealed class NetworkMonitorHost(
                 var ready = await InitializeLockedAsync(ct);
                 if (ready.IsFailure) return ready.Error;
                 id = ++_operation;
+                _activePlannedOperation = id;
                 if (configuration)
                 {
                     var locked = await RecoveryAsync(new ConfigMutationLockChanged(true), ct);
                     if (locked.IsFailure) return locked.Error;
                 }
-                var started = await HealthAsync(new PlannedOperationStarted(id), ct);
-                if (started.IsFailure) return started.Error;
+                if (_recovery.Mode != RecoveryMode.Off && _health.Phase is not (HealthPhase.Uninitialized or HealthPhase.Off))
+                {
+                    var started = await HealthAsync(new PlannedOperationStarted(id), ct);
+                    if (started.IsFailure) return started.Error;
+                }
             }
             finally { _state.Release(); }
 
@@ -182,6 +208,7 @@ public sealed class NetworkMonitorHost(
         {
             try
             {
+                if (_activePlannedOperation == id) _activePlannedOperation = null;
                 if (_health.ActivePlannedOperationId == id)
                 {
                     var ended = await HealthAsync(new PlannedOperationEnded(id, _health.EngineGeneration), CancellationToken.None);
@@ -258,7 +285,9 @@ public sealed class NetworkMonitorHost(
             try
             {
                 var ready = await InitializeLockedAsync(cancellationToken);
-                if (ready.IsFailure || _recovery.Mode == RecoveryMode.Off || _health.ActivePlannedOperationId.HasValue)
+                if (ready.IsFailure || _recovery.Mode == RecoveryMode.Off
+                    || _health.Phase is HealthPhase.Off or HealthPhase.Uninitialized
+                    || _health.ActivePlannedOperationId.HasValue || _activePlannedOperation.HasValue)
                     return ready;
                 generation = _health.NetworkGeneration;
                 policyGeneration = _policyGeneration;
@@ -293,7 +322,9 @@ public sealed class NetworkMonitorHost(
             try
             {
                 if (generation != _health.NetworkGeneration || _health.ActivePlannedOperationId.HasValue
-                    || _policyGeneration != policyGeneration || _recovery.Mode == RecoveryMode.Off) return UnitResult.Success();
+                    || _activePlannedOperation.HasValue || _policyGeneration != policyGeneration
+                    || _recovery.Mode == RecoveryMode.Off || _health.Phase is HealthPhase.Off or HealthPhase.Uninitialized)
+                    return UnitResult.Success();
 
                 // A process change outside a local planned operation invalidates old failure streaks too.
                 if (status.IsSuccess) _observedGeneration ??= status.Value.EngineGeneration;

@@ -454,6 +454,33 @@ public sealed class SwitchBoardCliApp(IIpcTransport? transport = null, TimeProvi
             return 1;
         }
 
+        var statusReply = await SendAsync(input.SandboxRoot, IpcSocketKind.DaemonControl, IpcCommandKind.EngineGetStatus, "{}", ct);
+        var alreadyRunning = false;
+        if (statusReply.IsSuccess)
+        {
+            try
+            {
+                var status = JsonSerializer.Deserialize(statusReply.Value, CliJsonContext.Default.NetworkStatusDto);
+                alreadyRunning = status is not null && status.SupervisorReachable
+                    && string.Equals(status.EnginePhase, "Running", StringComparison.Ordinal);
+            }
+            catch (JsonException)
+            {
+                alreadyRunning = false;
+            }
+        }
+
+        if (alreadyRunning)
+        {
+            var runningCode = await CliOutput.WriteAsync(input, applyPayload, stdout, stderr, ct, _browserOpener, _isInteractive);
+            if (runningCode == 0 && !input.Json)
+            {
+                stdout.WriteLine("Engine running.");
+            }
+
+            return runningCode;
+        }
+
         var started = await SendAsync(input.SandboxRoot, IpcSocketKind.DaemonControl, IpcCommandKind.EngineStart, "{}", ct);
         if (started.TryGetError(out var startError))
         {

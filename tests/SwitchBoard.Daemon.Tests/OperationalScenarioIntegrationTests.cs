@@ -84,6 +84,15 @@ public sealed class OperationalScenarioIntegrationTests
         using var disk = new Sandbox();
         await using var app = await disk.StartAsync();
         var admin = await app.IssueAsync(Administer);
+        var freshStatus = await app.JsonAsync(Get, "/v1/network/status", admin);
+        Assert.Equal(0, freshStatus.GetProperty("activeRevision").GetInt64());
+        Assert.Equal("Off", freshStatus.GetProperty("healthPhase").GetString());
+        foreach (var action in new[] { "/start", "/reload", "/restart" })
+        {
+            var refused = await app.JsonAsync(Post, Engine + action, admin, expected: Conflict);
+            Assert.Equal("Conflict", refused.GetProperty("code").GetString());
+            Assert.Contains("No active configuration", refused.GetProperty("message").GetString(), StringComparison.Ordinal);
+        }
         await app.JsonAsync(Get, Routing + "/map", admin, expected: NotFound);
         var snapshot = await ImportAsync(app, admin);
         var changes = Changes(snapshot, Tokyo, Singapore);

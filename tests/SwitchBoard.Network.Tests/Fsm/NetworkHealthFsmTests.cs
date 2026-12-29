@@ -14,6 +14,7 @@ public sealed class NetworkHealthFsmTests
         HealthEvent[] allEvents =
         [
             new StartNetworkMonitoring(),
+            new StopNetworkMonitoring(),
             new PassiveSignalReceived(PassiveNetworkSignal.NetworkPathChanged),
             new MachineWoke(),
             new PlannedOperationStarted(OperationId: 1),
@@ -366,5 +367,55 @@ public sealed class NetworkHealthFsmTests
         // Failure at >= 10s sustained -> TunnelDown.
         s = NetworkHealthFsm.Step(s, new ProbeSampled(ProbeKind.TunnelDevice, ProbeOutcome.Down), T0 with { MonotonicNow = TimeSpan.FromSeconds(11) }).NextState;
         Assert.Equal(HealthPhase.TunnelDown, s.Phase);
+    }
+
+    [Fact]
+    public void OffPhase_ClearsProbesAndRejectsMonitoringEventsUntilRestarted()
+    {
+        var off = NetworkHealthFsm.Step(HealthState.Initial, new StopNetworkMonitoring(), T0);
+        Assert.True(off.Accepted);
+        Assert.Equal(HealthPhase.Off, off.NextState.Phase);
+        Assert.Empty(off.Effects);
+        Assert.Equal(1L, off.NextState.NetworkGeneration);
+
+        // Off rejects probe, passive, wake, planned-op, and duplicate stop events cleanly.
+        HealthEvent[] ignoredInOff =
+        [
+            new StopNetworkMonitoring(),
+            new PassiveSignalReceived(PassiveNetworkSignal.NetworkPathChanged),
+            new MachineWoke(),
+            new PlannedOperationStarted(1),
+            new ProbeSampled(ProbeKind.DirectPath, ProbeOutcome.Up),
+        ];
+        foreach (var evt in ignoredInOff)
+        {
+            var rejected = NetworkHealthFsm.Step(off.NextState, evt, T0);
+            Assert.False(rejected.Accepted);
+            Assert.Equal(off.NextState, rejected.NextState);
+            Assert.Empty(rejected.Effects);
+        }
+
+        // Start from Off moves to Probing with a bumped generation, reaches Healthy, then Stop clears probes back to Off.
+        var probing = NetworkHealthFsm.Step(off.NextState, new StartNetworkMonitoring(), T0);
+        Assert.True(probing.Accepted);
+        Assert.Equal(HealthPhase.Probing, probing.NextState.Phase);
+        Assert.Equal(2L, probing.NextState.NetworkGeneration);
+        Assert.Contains(probing.Effects, static e => e is RunActiveProbesEffect);
+
+        var healthy = NetworkHealthFsm.Step(probing.NextState, new ProbeSampled(ProbeKind.DirectPath, ProbeOutcome.Up), T0).NextState;
+        Assert.Equal(HealthPhase.Healthy, healthy.Phase);
+        Assert.NotEmpty(healthy.Probes);
+
+        var stopped = NetworkHealthFsm.Step(healthy, new StopNetworkMonitoring(), T0);
+        Assert.True(stopped.Accepted);
+        Assert.Equal(HealthPhase.Off, stopped.NextState.Phase);
+        Assert.Equal(3L, stopped.NextState.NetworkGeneration);
+        Assert.Empty(stopped.NextState.Probes);
+        Assert.Null(stopped.NextState.SettlingUntilMonotonic);
+        Assert.Null(stopped.NextState.FaultStartedMonotonic);
+        Assert.Null(stopped.NextState.ActivePlannedOperationId);
+        Assert.Null(stopped.NextState.DiagnosisDetail);
+        Assert.False(stopped.NextState.DirectConfirmedSinceFault);
+        Assert.Empty(stopped.Effects);
     }
 }

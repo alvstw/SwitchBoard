@@ -45,13 +45,13 @@ switchboard network config import ~/switchboard-legacy-backup/config.yaml
 
 Confirm that the preview reports `valid: true` and review any warnings, stripped keys, or extracted credential counts.
 
-2. Import, validate offline in a zero-network sandbox, commit Revision 1, and start the engine in one step (add `--summary` if you want a custom description):
+2. Import, validate offline in a zero-network sandbox, start the engine, live-verify, and commit Revision 1 in one step (add `--summary` if you want a custom description):
 
 ```sh
 switchboard network config import ~/switchboard-legacy-backup/config.yaml --apply --start
 ```
 
-Omit `--start` if you want to commit the configuration without starting the engine immediately.
+Applying a revision always starts or reloads the engine and live-verifies it before committing; `--start` confirms the engine is running afterward and starts it if it is stopped.
 
 3. Verify the active revision summary:
 

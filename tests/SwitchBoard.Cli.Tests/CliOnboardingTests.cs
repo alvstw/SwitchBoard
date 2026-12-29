@@ -355,20 +355,33 @@ public sealed class CliOnboardingTests
         var configPath = Path.Combine(dir.Root, "legacy.yaml");
         File.WriteAllText(configPath, "mode: rule\nrules:\n  - MATCH,DIRECT\n");
 
+        var runningTransport = new ScriptedTransport(req => req.Command switch
+        {
+            ConfigImportApply => """{"operationId":"019aa718-d000-7000-8000-000000000999","candidateRevision":1,"activeRevision":1,"outcome":"Committed","requiresRestart":false,"detail":null,"warnings":[]}""",
+            EngineGetStatus => """{"enginePhase":"Running","revisionPhase":"Committed","guardPhase":"Open","activeRevision":1,"previousGoodRevision":0,"enginePid":123,"droppedPacketCount":0,"engineGeneration":1,"faultKind":"None","healthPhase":"Off","recoveryMode":"Off","recoveryPhase":"Disabled","circuitTripped":false,"trafficMode":null,"guardMode":null,"supervisorReachable":true,"engineVersion":null}""",
+            _ => throw new InvalidOperationException($"Unexpected command {req.Command}"),
+        });
+        var runningApp = new SwitchBoardCliApp(runningTransport, Clock);
+        var running = await CliResult.RunAsync(runningApp, "network", "config", "import", configPath, "--apply", "--start");
+        Assert.Contains("Engine running.", running.Success());
+        Assert.Equal([ConfigImportApply, EngineGetStatus], runningTransport.Calls.Select(c => c.Request.Command).ToArray());
+
         var okTransport = new ScriptedTransport(req => req.Command switch
         {
             ConfigImportApply => """{"operationId":"019aa718-d000-7000-8000-000000000999","candidateRevision":1,"activeRevision":1,"outcome":"Committed","requiresRestart":false,"detail":null,"warnings":[]}""",
+            EngineGetStatus => """{"enginePhase":"Stopped","revisionPhase":"Committed","guardPhase":"Open","activeRevision":1,"previousGoodRevision":0,"enginePid":null,"droppedPacketCount":0,"engineGeneration":1,"faultKind":"None","healthPhase":"Off","recoveryMode":"Off","recoveryPhase":"Disabled","circuitTripped":false,"trafficMode":null,"guardMode":null,"supervisorReachable":true,"engineVersion":null}""",
             EngineStart => "{}",
             _ => throw new InvalidOperationException(),
         });
         var okApp = new SwitchBoardCliApp(okTransport, Clock);
         var ok = await CliResult.RunAsync(okApp, "network", "config", "import", configPath, "--apply", "--start");
         Assert.Contains("Engine started.", ok.Success());
-        Assert.Equal([ConfigImportApply, EngineStart], okTransport.Calls.Select(c => c.Request.Command).ToArray());
+        Assert.Equal([ConfigImportApply, EngineGetStatus, EngineStart], okTransport.Calls.Select(c => c.Request.Command).ToArray());
 
         var startFailTransport = new ScriptedTransport(req => req.Command switch
         {
             ConfigImportApply => """{"operationId":"019aa718-d000-7000-8000-000000000999","candidateRevision":1,"activeRevision":1,"outcome":"Committed","requiresRestart":false,"detail":null,"warnings":[]}""",
+            EngineGetStatus => """{"enginePhase":"Stopped","revisionPhase":"Committed","guardPhase":"Open","activeRevision":1,"previousGoodRevision":0,"enginePid":null,"droppedPacketCount":0,"engineGeneration":1,"faultKind":"None","healthPhase":"Off","recoveryMode":"Off","recoveryPhase":"Disabled","circuitTripped":false,"trafficMode":null,"guardMode":null,"supervisorReachable":true,"engineVersion":null}""",
             EngineStart => null,
             _ => throw new InvalidOperationException(),
         }, errorForNull: new(ErrorCode.Unavailable, "Engine failed to start."));
@@ -377,7 +390,7 @@ public sealed class CliOnboardingTests
         Assert.Equal(1, fail.ExitCode);
         Assert.Contains("Configuration was imported and applied, but the engine failed to start", fail.Error);
 
-        // Non-Committed outcomes must never send EngineStart and must exit 1.
+        // Non-Committed outcomes must never send EngineGetStatus or EngineStart and must exit 1.
         foreach (var nonCommitted in new[]
         {
             """{"operationId":"019aa718-d000-7000-8000-000000000999","candidateRevision":1,"activeRevision":0,"outcome":"RollbackFailed","requiresRestart":false,"detail":"rollback error","warnings":[]}""",

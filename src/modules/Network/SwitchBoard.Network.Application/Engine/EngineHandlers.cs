@@ -74,25 +74,34 @@ public sealed class EngineHandlers(
     }
 
     public ValueTask<UnitResult> StartAsync(StartEngineCommand command, CancellationToken cancellationToken = default) =>
-        LifecycleAsync(supervisor.StartEngineAsync, "Engine started.", cancellationToken);
+        LifecycleAsync(supervisor.StartEngineAsync, "Engine started.", cancellationToken, requireActiveConfig: true, action: "starting");
 
     public ValueTask<UnitResult> StopAsync(StopEngineCommand command, CancellationToken cancellationToken = default) =>
         LifecycleAsync(supervisor.StopEngineAsync, "Engine stopped.", cancellationToken);
 
     public ValueTask<UnitResult> ReloadAsync(ReloadEngineCommand command, CancellationToken cancellationToken = default) =>
-        LifecycleAsync(supervisor.ReloadEngineAsync, "Engine reloaded.", cancellationToken);
+        LifecycleAsync(supervisor.ReloadEngineAsync, "Engine reloaded.", cancellationToken, requireActiveConfig: true, action: "reloading");
 
     public ValueTask<UnitResult> RestartAsync(RestartEngineCommand command, CancellationToken cancellationToken = default) =>
-        LifecycleAsync(supervisor.RestartEngineAsync, "Engine restarted.", cancellationToken);
+        LifecycleAsync(supervisor.RestartEngineAsync, "Engine restarted.", cancellationToken, requireActiveConfig: true, action: "restarting");
 
     public ValueTask<UnitResult> UnsealGuardAsync(UnsealGuardCommand command, CancellationToken cancellationToken = default) =>
         LifecycleAsync(supervisor.UnsealIdempotentlyAsync, "Guard unsealed.", cancellationToken);
 
     private async ValueTask<UnitResult> LifecycleAsync(
-        Func<CancellationToken, ValueTask<UnitResult>> execute, string summary, CancellationToken ct)
+        Func<CancellationToken, ValueTask<UnitResult>> execute, string summary, CancellationToken ct,
+        bool requireActiveConfig = false, string action = "operating")
     {
         var result = await monitor.PlannedAsync<bool>(false, async token =>
         {
+            if (requireActiveConfig)
+            {
+                var config = await configuration.GetConfigAsync(new(AccessPermission.Observe), token);
+                if (config.IsFailure) return config.Error;
+                if (config.Value.ActiveRevision is not > 0)
+                    return new ConflictError($"No active configuration. Import and apply a configuration before {action} the engine.");
+            }
+
             var response = await execute(token);
             if (response.IsFailure) return response.Error;
             events.Publish(new("network.engine", AccessPermission.Observe, clock.GetUtcNow(), summary));

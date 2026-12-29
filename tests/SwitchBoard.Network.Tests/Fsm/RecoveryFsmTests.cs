@@ -76,6 +76,7 @@ public sealed class RecoveryFsmTests
             HealthPhase.SuppressedForPlannedOp,
             HealthPhase.Healthy,
             HealthPhase.Probing,
+            HealthPhase.Off,
         ];
 
         foreach (var diagnosis in nonActionable)

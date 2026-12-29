@@ -15,6 +15,7 @@ public enum HealthPhase
     ExitUnhealthy = 9,
     RouteLeakDetected = 10,
     SuppressedForPlannedOp = 11,
+    Off = 12,
 }
 
 public enum PassiveNetworkSignal
@@ -82,6 +83,7 @@ public sealed record HealthState(
 public abstract record HealthEvent;
 
 public sealed record StartNetworkMonitoring : HealthEvent;
+public sealed record StopNetworkMonitoring : HealthEvent;
 public sealed record PassiveSignalReceived(PassiveNetworkSignal Signal) : HealthEvent;
 public sealed record MachineWoke : HealthEvent;
 public sealed record PlannedOperationStarted(long OperationId) : HealthEvent;
@@ -134,7 +136,41 @@ public static class NetworkHealthFsm
                 clock,
                 [new RunActiveProbesEffect()]),
 
-            (not HealthPhase.Uninitialized and not HealthPhase.SuppressedForPlannedOp, PlannedOperationStarted started)
+            (HealthPhase.Off, StartNetworkMonitoring) => Accept(
+                state with
+                {
+                    Phase = HealthPhase.Probing,
+                    SettlingUntilMonotonic = null,
+                    Probes = new Dictionary<ProbeKind, ProbeHysteresisState>(),
+                    DirectConfirmedSinceFault = false,
+                    FaultStartedMonotonic = null,
+                    DiagnosisDetail = null,
+                    NetworkGeneration = state.NetworkGeneration + 1,
+                    ActivePlannedOperationId = null,
+                },
+                fromName,
+                eventName,
+                clock,
+                [new RunActiveProbesEffect()]),
+
+            (not HealthPhase.Off, StopNetworkMonitoring) => Accept(
+                state with
+                {
+                    Phase = HealthPhase.Off,
+                    SettlingUntilMonotonic = null,
+                    Probes = new Dictionary<ProbeKind, ProbeHysteresisState>(),
+                    DirectConfirmedSinceFault = false,
+                    FaultStartedMonotonic = null,
+                    DiagnosisDetail = null,
+                    NetworkGeneration = state.NetworkGeneration + 1,
+                    ActivePlannedOperationId = null,
+                },
+                fromName,
+                eventName,
+                clock,
+                []),
+
+            (not HealthPhase.Uninitialized and not HealthPhase.Off and not HealthPhase.SuppressedForPlannedOp, PlannedOperationStarted started)
                 when started.OperationId > 0 => Accept(
                 state with
                 {
@@ -195,7 +231,7 @@ public static class NetworkHealthFsm
             // SECURITY INVARIANT: INV-PASSIVE-TRIGGER-ONLY
             // Passive network signals (NetworkPathChanged, DnsChanged, DhcpChanged) never jump to fault states;
             // they bump NetworkGeneration, clear stale direct-path confirmation, and request active probing only.
-            (not HealthPhase.Uninitialized and not HealthPhase.SuppressedForPlannedOp, PassiveSignalReceived signal)
+            (not HealthPhase.Uninitialized and not HealthPhase.Off and not HealthPhase.SuppressedForPlannedOp, PassiveSignalReceived signal)
                 when Enum.IsDefined(signal.Signal) => Accept(
                 state with
                 {
@@ -211,7 +247,7 @@ public static class NetworkHealthFsm
 
             // SECURITY INVARIANT: INV-PASSIVE-TRIGGER-ONLY & INV-FSM-MONOTONIC
             // MachineWoke bumps NetworkGeneration, clears probe streaks, and starts a 15-second monotonic settling window.
-            (not HealthPhase.Uninitialized and not HealthPhase.SuppressedForPlannedOp, MachineWoke) => Accept(
+            (not HealthPhase.Uninitialized and not HealthPhase.Off and not HealthPhase.SuppressedForPlannedOp, MachineWoke) => Accept(
                 state with
                 {
                     Phase = HealthPhase.Probing,
@@ -227,7 +263,7 @@ public static class NetworkHealthFsm
                 clock,
                 [new RunActiveProbesEffect()]),
 
-            (not HealthPhase.Uninitialized and not HealthPhase.SuppressedForPlannedOp, ProbeSampled sample)
+            (not HealthPhase.Uninitialized and not HealthPhase.Off and not HealthPhase.SuppressedForPlannedOp, ProbeSampled sample)
                 when Enum.IsDefined(sample.Probe) && Enum.IsDefined(sample.Outcome) =>
                 HandleProbeSample(state, sample, fromName, eventName, clock),
 
@@ -437,6 +473,7 @@ public static class NetworkHealthFsm
         }
 
         var wasFaulted = currentPhase is not (HealthPhase.Uninitialized
+            or HealthPhase.Off
             or HealthPhase.Probing
             or HealthPhase.Healthy
             or HealthPhase.SuppressedForPlannedOp);

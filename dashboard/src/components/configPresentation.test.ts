@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { canonicalEnums as e, type ConfigSnapshot, type SecretChangeDto } from '../api.ts'
+import { canonicalEnums as e, type ConfigSnapshot, type ProxyGroupSummaryDto, type SecretChangeDto } from '../api.ts'
 import { createItemId, createMatcher, validPayload, validSecretChangesForConfig } from './configEditorModel.ts'
 import { withProtocol } from './configEditorSchema.ts'
 import {
-  buildOverrideRuleForInput, decodeExitSecretDraft, decodeProviderSecretUrl, encodeExitSecret, encodeProviderSecretUrl,
-  essentialExitOptionKeys, exitCredentialKind, formatRuleLine, formatRulesBulk, friendlyRuleKind,
-  groupCandidatesForLiveGroup, groupExitsByProtocol, groupExitsByProxyGroup, insertRuleAboveFallback,
-  parseRuleLine, parseRulesBulk, parseSmartRuleInput, proxyGroupKindHint, reconcileImportedSnapshot,
-  renderReadableYaml, reorderOrderedRule, replaceFallbackTarget, requiresRestartHint, resolveLiveTarget,
-  splitFallbackRule, summarizeDifferences,
+  buildOverrideRuleForInput, collectPingableExitNames, decodeExitSecretDraft, decodeProviderSecretUrl,
+  encodeExitSecret, encodeProviderSecretUrl, essentialExitOptionKeys, exitCredentialKind, filterGroupCandidates,
+  filterLiveGroups, formatLatencyLabel, formatRuleLine, formatRulesBulk, friendlyRuleKind, getEngineStartState, getLiveRailEmptyMessages,
+  getOverviewTrafficLabel, groupCandidatesForLiveGroup,
+  groupExitsByProtocol, groupExitsByProxyGroup, insertRuleAboveFallback, parseRuleLine, parseRulesBulk,
+  parseSmartRuleInput, proxyGroupKindHint, reconcileImportedSnapshot, renderReadableYaml, reorderOrderedRule,
+  replaceFallbackTarget, requiresRestartHint, resolveLiveTarget, splitFallbackRule, summarizeDifferences,
 } from './configPresentation.ts'
 
 function sampleConfig(): ConfigSnapshot {
@@ -567,4 +568,94 @@ void test('smart rule and override parsers handle URL ports, IPv6 brackets, CIDR
     assert.equal(parsed.ok, false, `expected failure for ${bad}`)
     assert.equal(buildOverrideRuleForInput(bad, 'Proxy'), null, `expected null override for ${bad}`)
   }
+})
+
+void test('collectPingableExitNames deduplicates exits and excludes groups and built-ins', () => {
+  const allGroupNames = new Set(['ProtonVPN', 'Backup'])
+  const candidates = [
+    'ProtonVPN', 'HK-WG-01', 'DIRECT', 'direct', 'JP-VLESS-02', 'REJECT', 'reject', 'Backup', 'HK-WG-01',
+  ]
+  assert.deepEqual(collectPingableExitNames(candidates, allGroupNames), ['HK-WG-01', 'JP-VLESS-02'])
+  assert.deepEqual(collectPingableExitNames(['DIRECT', 'REJECT', 'ProtonVPN'], allGroupNames), [])
+})
+
+void test('filterLiveGroups matches group headers, member names, and exit endpoints', () => {
+  const cfg = sampleConfig()
+  const exitsByName = new Map(cfg.exits.map(x => [x.name, x]))
+  const groups: ProxyGroupSummaryDto[] = [
+    {
+      id: 'g-1', name: 'ProtonVPN-SG', selectedProxy: 'HK-WG-01', candidates: ['HK-WG-01', 'JP-VLESS-02'],
+      selectionSource: 'Observed', resolvedExit: 'HK-WG-01', resolutionStatus: 'Resolved', kind: 'Fallback',
+    },
+    {
+      id: 'g-2', name: 'Primary', selectedProxy: 'DIRECT', candidates: ['DIRECT', 'JP-VLESS-02'],
+      selectionSource: 'Observed', resolvedExit: 'DIRECT', resolutionStatus: 'Resolved', kind: 'Select',
+    },
+  ]
+
+  const all = filterLiveGroups(groups, '   ', exitsByName)
+  assert.deepEqual(all.map(r => [r.group.id, r.candidates, r.matchedByMember]), [
+    ['g-1', ['HK-WG-01', 'JP-VLESS-02'], false],
+    ['g-2', ['DIRECT', 'JP-VLESS-02'], false],
+  ])
+
+  const byHeader = filterLiveGroups(groups, 'fallback', exitsByName)
+  assert.deepEqual(byHeader.map(r => [r.group.id, r.candidates, r.matchedByMember]), [
+    ['g-1', ['HK-WG-01', 'JP-VLESS-02'], false],
+  ])
+
+  const byMember = filterLiveGroups(groups, 'vless', exitsByName)
+  assert.deepEqual(byMember.map(r => [r.group.id, r.candidates, r.matchedByMember]), [
+    ['g-1', ['JP-VLESS-02'], true],
+    ['g-2', ['JP-VLESS-02'], true],
+  ])
+
+  const byEndpoint = filterLiveGroups(groups, '203.0.113.10:51820', exitsByName)
+  assert.deepEqual(byEndpoint.map(r => [r.group.id, r.candidates, r.matchedByMember]), [
+    ['g-1', ['HK-WG-01'], true],
+  ])
+
+  assert.deepEqual(filterLiveGroups(groups, 'nonexistent-node', exitsByName), [])
+  assert.deepEqual(filterGroupCandidates(['HK-WG-01', 'JP-VLESS-02', 'DIRECT'], 'vless', exitsByName), ['JP-VLESS-02'])
+  assert.deepEqual(filterGroupCandidates(['HK-WG-01', 'JP-VLESS-02', 'DIRECT'], '203.0.113.10', exitsByName), ['HK-WG-01'])
+  assert.deepEqual(filterGroupCandidates(['HK-WG-01', 'JP-VLESS-02', 'DIRECT'], 'select', exitsByName), [])
+})
+
+void test('formatLatencyLabel formats errors and durations consistently', () => {
+  assert.equal(formatLatencyLabel('error'), 'failed')
+  assert.equal(formatLatencyLabel(42), '42 ms')
+})
+
+void test('fresh-install helpers disable engine start without config and keep empty-state copy accurate', () => {
+  assert.deepEqual(getEngineStartState({ supervisorReachable: false, enginePhase: 'Stopped', activeRevision: 1 }), {
+    canStart: false, reason: 'Supervisor is unreachable',
+  })
+  assert.deepEqual(getEngineStartState({ supervisorReachable: true, enginePhase: 'Stopped', activeRevision: 0 }), {
+    canStart: false, reason: 'Import or build a configuration first',
+  })
+  assert.deepEqual(getEngineStartState({ supervisorReachable: true, enginePhase: 'Starting', activeRevision: 1 }), {
+    canStart: false, reason: 'Engine is Starting',
+  })
+  assert.deepEqual(getEngineStartState({ supervisorReachable: true, enginePhase: 'Stopped', activeRevision: 1 }), {
+    canStart: true,
+  })
+
+  assert.deepEqual(getLiveRailEmptyMessages({ hasConfig: false, canReadDetail: true }), {
+    groups: 'No configuration applied yet. Build or import Revision 1 to configure proxy groups.',
+    yaml: 'No configuration applied yet. Build or import a configuration to preview policy YAML.',
+  })
+  assert.deepEqual(getLiveRailEmptyMessages({ hasConfig: true, canReadDetail: true }), {
+    groups: 'No live proxy groups reported. Start the engine to switch exits live.',
+    yaml: 'The active snapshot is unavailable. Refresh the page.',
+  })
+  assert.deepEqual(getLiveRailEmptyMessages({ hasConfig: false, canReadDetail: false }), {
+    groups: 'No configuration applied yet. Build or import Revision 1 to configure proxy groups.',
+    yaml: 'Configuration detail requires Administer.',
+  })
+
+  assert.equal(getOverviewTrafficLabel('Tun', 0), 'Tunnel')
+  assert.equal(getOverviewTrafficLabel('SystemProxy', 1), 'System proxy')
+  assert.equal(getOverviewTrafficLabel(null, 0), 'Not configured')
+  assert.equal(getOverviewTrafficLabel(null, 1), 'Traffic mode unavailable')
+  assert.equal(getOverviewTrafficLabel(null, undefined), 'Traffic mode unavailable')
 })

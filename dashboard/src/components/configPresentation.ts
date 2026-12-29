@@ -1,7 +1,8 @@
 import {
   canonicalEnums as e, type ConfigSnapshot, type ExitFields, type GroupFields, type MatcherFields,
-  type ProxyGroupSummaryDto, type RuleFields, type SecretChangeDto,
+  type NetworkStatusDto, type ProxyGroupSummaryDto, type RuleFields, type SecretChangeDto,
 } from '../api.ts'
+import { engineLabels } from '../lib/address.ts'
 import { createMatcher, describeMatcher, enumLabel, type Difference } from './configEditorModel.ts'
 
 export type ExitCredentialKind = 'password' | 'uuid' | 'wireguard'
@@ -852,7 +853,7 @@ export function essentialExitOptionKeys(protocol: ExitFields['protocol']): reado
 }
 
 const groupKindHints: Record<GroupFields['kind'], { label: string; hint: string }> = {
-  [e.ProxyGroupKind.Select]: { label: 'Manual pick', hint: 'Choose which exit to use from the Proxy Groups rail.' },
+  [e.ProxyGroupKind.Select]: { label: 'Manual pick', hint: 'Choose which exit to use from Live Exits.' },
   [e.ProxyGroupKind.UrlTest]: { label: 'Fastest exit', hint: 'Automatically selects the lowest-latency exit.' },
   [e.ProxyGroupKind.Fallback]: { label: 'Automatic failover', hint: 'Uses the first healthy exit in order.' },
   [e.ProxyGroupKind.LoadBalance]: { label: 'Load balance', hint: 'Distributes connections across exits.' },
@@ -897,4 +898,105 @@ export function requiresRestartHint(previous: ConfigSnapshot | null, next: Confi
     return true
   }
   return false
+}
+
+export function collectPingableExitNames(
+  candidates: readonly string[],
+  allGroupNames: ReadonlySet<string>,
+): string[] {
+  const names = new Set<string>()
+  for (const candidate of candidates) {
+    const upper = candidate.toUpperCase()
+    if (!allGroupNames.has(candidate) && upper !== 'DIRECT' && upper !== 'REJECT') {
+      names.add(candidate)
+    }
+  }
+  return Array.from(names)
+}
+
+export interface FilteredLiveGroup {
+  group: ProxyGroupSummaryDto
+  candidates: readonly string[]
+  matchedByMember: boolean
+}
+
+export function filterGroupCandidates(
+  candidates: readonly string[],
+  query: string,
+  exitsByName: ReadonlyMap<string, ExitFields>,
+): readonly string[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return candidates
+  return candidates.filter(candidate => {
+    if (candidate.toLowerCase().includes(q)) return true
+    const exit = exitsByName.get(candidate)
+    return exit ? `${exit.server}:${String(exit.port)}`.toLowerCase().includes(q) : false
+  })
+}
+
+export function filterLiveGroups(
+  groups: readonly ProxyGroupSummaryDto[],
+  query: string,
+  exitsByName: ReadonlyMap<string, ExitFields>,
+): FilteredLiveGroup[] {
+  const q = query.trim().toLowerCase()
+  if (!q) {
+    return groups.map(group => ({ group, candidates: group.candidates, matchedByMember: false }))
+  }
+
+  const results: FilteredLiveGroup[] = []
+  for (const group of groups) {
+    const activeExit = group.resolvedExit ?? group.selectedProxy
+    const headerMatches = group.name.toLowerCase().includes(q)
+      || group.kind.toLowerCase().includes(q)
+      || activeExit.toLowerCase().includes(q)
+    if (headerMatches) {
+      results.push({ group, candidates: group.candidates, matchedByMember: false })
+      continue
+    }
+
+    const matchingCandidates = filterGroupCandidates(group.candidates, q, exitsByName)
+    if (matchingCandidates.length > 0) {
+      results.push({ group, candidates: matchingCandidates, matchedByMember: true })
+    }
+  }
+  return results
+}
+
+export function formatLatencyLabel(ms: number | 'error'): string {
+  return ms === 'error' ? 'failed' : `${String(ms)} ms`
+}
+
+export function getEngineStartState(
+  status: Pick<NetworkStatusDto, 'supervisorReachable' | 'enginePhase' | 'activeRevision'>,
+): { canStart: boolean; reason?: string } {
+  if (!status.supervisorReachable) return { canStart: false, reason: 'Supervisor is unreachable' }
+  if (status.activeRevision <= 0) return { canStart: false, reason: 'Import or build a configuration first' }
+  if (status.enginePhase !== 'Stopped') return { canStart: false, reason: 'Engine is ' + engineLabels[status.enginePhase] }
+  return { canStart: true }
+}
+
+export function getLiveRailEmptyMessages(input: {
+  hasConfig: boolean
+  canReadDetail: boolean
+}): { groups: string; yaml: string } {
+  return {
+    groups: input.hasConfig
+      ? 'No live proxy groups reported. Start the engine to switch exits live.'
+      : 'No configuration applied yet. Build or import Revision 1 to configure proxy groups.',
+    yaml: !input.canReadDetail
+      ? 'Configuration detail requires Administer.'
+      : input.hasConfig
+        ? 'The active snapshot is unavailable. Refresh the page.'
+        : 'No configuration applied yet. Build or import a configuration to preview policy YAML.',
+  }
+}
+
+export function getOverviewTrafficLabel(
+  traffic: NetworkStatusDto['trafficMode'],
+  activeRevision: number | undefined,
+): string {
+  if (traffic === 'Tun') return 'Tunnel'
+  if (traffic === 'SystemProxy') return 'System proxy'
+  return activeRevision === 0 ? 'Not configured' : 'Traffic mode unavailable'
 }

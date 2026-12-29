@@ -1,15 +1,15 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   canonicalEnums as e, type ApiResult, type ApplyConfigRequest, type ConfigSnapshot, type ExitFields,
-  type GroupFields, type MatcherFields, type NetworkConfigSummaryDto, type ProxyGroupSummaryDto,
-  type SecretChangeDto, type SecretOwnerKind, type ValidationResponse,
+  type GroupFields, type MatcherFields, type MaterializedAssetDto, type NetworkConfigSummaryDto,
+  type ProxyGroupSummaryDto, type SecretChangeDto, type ValidationResponse,
 } from '../api.ts'
 import { useSession } from '../frame/SessionContext.tsx'
 import { hasCapability } from '../lib/permissions.ts'
+import type { StagedSetupDraft } from '../pages/types.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Card } from '../ui/Card.tsx'
-import { CliHint } from '../ui/CliHint.tsx'
 import { ConfirmDialog } from '../ui/ConfirmDialog.tsx'
 import { Dialog } from '../ui/Dialog.tsx'
 import { RefusalBanner } from '../ui/RefusalBanner.tsx'
@@ -20,137 +20,21 @@ import {
 } from './configEditorModel.ts'
 import { limits, maxDepth, parseSnapshot, withProtocol } from './configEditorSchema.ts'
 import {
-  decodeExitSecretDraft, decodeProviderSecretUrl, encodeExitSecret, encodeProviderSecretUrl,
-  essentialExitOptionKeys, exitCredentialKind, groupExitsByProtocol, groupExitsByProxyGroup,
-  proxyGroupKindHint, reconcileImportedSnapshot, requiresRestartHint, summarizeDifferences,
+  Choice, EditExit, ExitCredential, Fields, formBoxClass as box, formFieldClass as field, Ordered,
+  ProviderCredential,
+} from './configFormFields.tsx'
+import {
+  groupExitsByProtocol, groupExitsByProxyGroup, proxyGroupKindHint, reconcileImportedSnapshot,
+  requiresRestartHint, summarizeDifferences,
 } from './configPresentation.ts'
-import { LiveExitRail } from './LiveExitRail.tsx'
+import { FirstConfigSetup } from './FirstConfigSetup.tsx'
+import { LiveExitsMatrix, LiveExitsRibbon, PolicyYamlView, useLiveRoutingControls } from './LiveExitsPanel.tsx'
 import { RuleRoutingWorkspace } from './RuleRoutingWorkspace.tsx'
 
 const emptyChanges: SecretChangeDto[] = []
-const grid = 'grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3'
-const box = 'min-w-0 space-y-3 rounded-xl border border-line bg-raised p-4'
-const field = 'flex min-w-0 flex-col gap-1 text-sm'
+const emptyAssets: MaterializedAssetDto[] = []
 const listenerFields = ['proxyPort', 'httpPort', 'socksPort', 'allowLan', 'bindAddress', 'interfaceName']
 const fakeFields = ['syntheticIpPool', 'syntheticIpBypassPatterns']
-const names: Record<string, string> = {
-  proxyPort: 'Proxy port (0 disables)', httpPort: 'HTTP port', socksPort: 'SOCKS port', allowLan: 'Allow LAN access',
-  guardFaultReleaseTimeout: 'Fault release timeout (s)', ipv6: 'IPv6', blockIpv6WhenEngineIpv6Disabled: 'Block IPv6 when Engine IPv6 is off',
-  tcpConcurrent: 'Concurrent TCP', dnsHijack: 'DNS interception', mtu: 'MTU', endpointIndependentNat: 'Endpoint-independent NAT',
-  geoIp: 'Geographic IP filter', geoIpCode: 'Country code', ipCidr: 'IP prefixes', syntheticIpPool: 'Synthetic IP pool',
-  syntheticIpBypassPatterns: 'Bypass patterns', defaultNameservers: 'Bootstrap resolver IPs', proxyServerNameservers: 'Proxy server resolvers',
-  nameservers: 'Resolvers', fallback: 'Fallback resolvers', healthCheckUrl: 'Health check URL', healthCheckIntervalSeconds: 'Check interval (s)',
-  healthCheckTimeoutMs: 'Check timeout (ms)', refreshIntervalSeconds: 'Refresh interval (s)', keepAliveIntervalSeconds: 'Keep-alive interval (s)',
-  sni: 'SNI', alpn: 'ALPN', tls: 'TLS', udp: 'UDP', ip: 'IP address', wsPath: 'WebSocket path', wsHost: 'WebSocket host',
-  skipCertVerify: 'Skip certificate verification', grpcServiceName: 'gRPC service name', alterId: 'Alter ID',
-  reduceRtt: 'Reduce RTT', udpRelayMode: 'UDP relay mode', obfs: 'Obfuscation', publicKey: 'Public key',
-  server: 'Server host', parsePureIp: 'Parse plain IP', forceDnsMapping: 'Force DNS mapping',
-  persistentKeepalive: 'Persistent keepalive (s)', remoteDnsResolve: 'Remote DNS resolution',
-  dns: 'Tunnel DNS servers', allowedIps: 'Allowed CIDRs', excludeFromAutoProbe: 'Exclude from auto probe',
-}
-function title(key: string) {
-  return names[key] ?? key.charAt(0).toUpperCase() + key.slice(1).replace(/[A-Z]/g, c => ' ' + c.toLowerCase())
-}
-
-type Choices = Record<string, number>
-function Choice<N extends number>({ label, values, value, change, exclude = [], formatOption }: {
-  label: string; values: Record<string, N>; value: N; change: (value: N) => void; exclude?: number[]
-  formatOption?: (key: string, n: N) => string
-}) {
-  return <label className={field}>{label}
-    <select value={value} onChange={event => {
-      const next = Object.values(values).find(v => v === Number(event.target.value))
-      if (next !== undefined) change(next)
-    }}>
-      {Object.entries(values).filter(([, n]) => !exclude.includes(n)).map(([key, n]) =>
-        <option key={key} value={n}>
-          {formatOption ? formatOption(key, n) : (key === 'Tun' ? 'Tunnel' : key === 'SystemProxy' ? 'System proxy' : key === 'GuardTunnel' ? 'Guard tunnel' : key)}
-        </option>)}
-    </select>
-  </label>
-}
-
-function Order({ index, length, change, remove }: {
-  index: number; length: number; change: (to: number) => void; remove?: () => void
-}) {
-  return <div className="actions">
-    <Button aria-label="Move up" disabled={index === 0} onClick={() => { change(index - 1) }}>↑</Button>
-    <Button aria-label="Move down" disabled={index === length - 1} onClick={() => { change(index + 1) }}>↓</Button>
-    {remove && <Button variant="ghost" onClick={remove}>Remove</Button>}
-  </div>
-}
-
-function Ordered({ label, rows, change, choices }: {
-  label: string; rows: string[]; change: (rows: string[]) => void; choices?: string[]
-}) {
-  return <fieldset className="col-span-full min-w-0 space-y-2">
-    <legend className="mb-2 text-sm">{label} · {rows.length}</legend>
-    {rows.map((row, i) => <div className="actions" key={i}>
-      <input className="min-w-0 grow" aria-label={label + ' ' + String(i + 1)} value={row}
-        onChange={ev => { change(rows.with(i, ev.target.value)) }} />
-      <Order index={i} length={rows.length} change={to => { change(move(rows, i, to)) }} remove={() => { change(rows.toSpliced(i, 1)) }} />
-    </div>)}
-    {choices ? <select aria-label={'Add ' + label} value="" onChange={ev => { change([...rows, ev.target.value]) }}>
-      <option value="">Add {label}</option>
-      {choices.filter(Boolean).map((name, i) => <option key={i} disabled={rows.includes(name)}>{name}</option>)}
-    </select> : <Button onClick={() => { change([...rows, '']) }}>+ Add row</Button>}
-  </fieldset>
-}
-
-const numeric = new Set(['httpPort', 'socksPort', 'refreshIntervalSeconds', 'healthCheckIntervalSeconds', 'healthCheckTimeoutMs', 'persistentKeepalive'])
-const bounds: Record<string, [number, number]> = {
-  proxyPort: [0, 65535], httpPort: [1, 65535], socksPort: [1, 65535], port: [1, 65535],
-  healthCheckTimeoutMs: [500, 30000], mtu: [1280, 9000], persistentKeepalive: [1, 65535],
-}
-
-function Fields<T extends object>({ value, change, enums = {}, omit = [], only, nullable = [] }: {
-  value: T; change: (value: T) => void; enums?: Record<string, Choices>; omit?: string[]; only?: string[]; nullable?: readonly string[]
-}) {
-  const entries = Object.entries(value) as [string, unknown][]
-  return <div className={grid}>{entries.map(([key, item]) => {
-    if (['id', 'hasSecret'].includes(key) || omit.includes(key) || (only && !only.includes(key))) return null
-    const set = (next: unknown) => { change({ ...value, [key]: next }) }
-    const label = title(key)
-    const choices = enums[key]
-    if (choices && typeof item === 'number') return <Choice key={key} values={choices} label={label} value={item} change={set} />
-    if (typeof item === 'boolean') return <label className="actions py-2" key={key}>
-      <input type="checkbox" checked={item} onChange={ev => { set(ev.target.checked) }} />{label}</label>
-    if (Array.isArray(item)) {
-      if (key === 'reserved') {
-        const bytes = item as number[]
-        return <div key={key} className="actions">Reserved bytes
-          {bytes.map((byte, i) => <input aria-label={'Byte ' + String(i + 1)} key={i} className="w-20" type="number"
-            min={0} max={255} value={byte} onChange={ev => { set(bytes.with(i, Number(ev.target.value))) }} />)}
-          <Button onClick={() => { set(bytes.length ? [] : [0, 0, 0]) }}>{bytes.length ? 'Clear bytes' : 'Set bytes'}</Button>
-        </div>
-      }
-      return <Ordered key={key} label={label} rows={item as string[]} change={set} />
-    }
-    if (key === 'guardFaultReleaseTimeout' && typeof item === 'string') {
-      const seconds = item.split(':').reduce((sum, part) => sum * 60 + Number(part), 0)
-      return <label key={key} className={field}>{label}
-        <input type="number" min={5} max={3600} value={seconds} onChange={ev => {
-          const s = Math.trunc(Number(ev.target.value))
-          set([Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(n => String(n).padStart(2, '0')).join(':'))
-        }} />
-      </label>
-    }
-    const isNullable = numeric.has(key) || nullable.includes(key)
-    if (typeof item === 'number' || isNullable) {
-      const [min, max] = bounds[key] ?? [0, 2147483647]
-      return <label key={key} className={field}>{label}
-        <input type="number" min={min} max={max} placeholder="Unset" value={typeof item === 'number' ? item : ''}
-          onChange={ev => { set(!ev.target.value && isNullable ? null : Number(ev.target.value)) }} />
-      </label>
-    }
-    if (typeof item !== 'string' && item !== null) return null
-    const required = ['name', 'server', 'listen', 'bindAddress', 'geoIpCode', 'syntheticIpPool', 'cipher', 'ip', 'publicKey'].includes(key)
-    return <label key={key} className={field}>{label}
-      <input value={item ?? ''} placeholder={required ? 'Required' : 'Unset'} autoComplete="off"
-        onChange={ev => { set(ev.target.value || (required ? '' : null)) }} />
-    </label>
-  })}</div>
-}
 
 function Predicate({ root, node, path, change }: {
   root: MatcherFields; node: MatcherFields; path: number[]; change: (matcher: MatcherFields) => void
@@ -173,171 +57,6 @@ function Predicate({ root, node, path, change }: {
       {children.length > 2 && <Button variant="ghost" onClick={() => { change(updateMatcher(root, [...path, i], null)) }}>Remove condition</Button>}
     </div>)}
     {children && node.kind !== k.Not && <Button onClick={() => { set(addCondition(node)) }}>Add condition</Button>}
-  </div>
-}
-
-function ExitCredential({ exit, changes, change }: {
-  exit: ExitFields; changes: SecretChangeDto[]; change: (changes: SecretChangeDto[]) => void
-}) {
-  const optional = exit.protocol === e.ExitProtocol.Http || exit.protocol === e.ExitProtocol.Socks5
-  const entry = changeFor(changes, 'Exit', exit.id)
-  const action = entry?.action ?? 'Keep'
-  const credKind = exitCredentialKind(exit.protocol)
-  const decoded = decodeExitSecretDraft(exit.protocol, entry?.secretPayload)
-  const [primary, setPrimary] = useState(decoded.primary)
-  const [psk, setPsk] = useState(decoded.preSharedKey ?? '')
-  const [credError, setCredError] = useState('')
-  const incomplete = action === 'Replace' && !entry?.secretPayload
-  const effectiveError = credError || (incomplete ? 'Enter the WireGuard private key alongside the pre-shared key to update credentials, or click Keep saved.' : '')
-
-  function updateValues(nextPrimary: string, nextPsk: string) {
-    setPrimary(nextPrimary)
-    setPsk(nextPsk)
-    if (credKind === 'wireguard' && !nextPrimary.trim() && nextPsk.trim()) {
-      setCredError('Enter the WireGuard private key alongside the pre-shared key to update credentials.')
-      change(setSecretChange(changes, { ownerId: exit.id, ownerKind: 'Exit', action: 'Replace', secretPayload: '' }))
-      return
-    }
-    setCredError('')
-    const encoded = encodeExitSecret(exit.protocol, { primary: nextPrimary, ...(nextPsk ? { preSharedKey: nextPsk } : {}) })
-    if (encoded) {
-      change(setSecretChange(changes, { ownerId: exit.id, ownerKind: 'Exit', action: 'Replace', secretPayload: encoded }))
-    } else {
-      change(setSecretChange(changes, { ownerId: exit.id, ownerKind: 'Exit', action: 'Keep' }))
-    }
-  }
-
-  const statusTone = effectiveError ? 'warn' : action === 'Replace' ? 'ok' : action === 'Remove' ? 'warn' : exit.hasSecret ? 'ok' : optional ? 'neutral' : 'warn'
-  const statusText = effectiveError ? 'Incomplete credential' : action === 'Replace' ? 'New credential staged' : action === 'Remove' ? 'Will remove credential'
-    : exit.hasSecret ? 'Saved' : optional ? 'Optional' : 'Required'
-
-  return <div className="space-y-2 border-t border-line pt-3">
-    <div className="between">
-      <div className="actions">
-        <strong>Credential</strong>
-        <Badge tone={statusTone}>{statusText}</Badge>
-      </div>
-      <div className="actions">
-        {action !== 'Keep' && <Button variant="ghost" onClick={() => {
-          setPrimary('')
-          setPsk('')
-          setCredError('')
-          change(setSecretChange(changes, { ownerId: exit.id, ownerKind: 'Exit', action: 'Keep' }))
-        }}>Keep saved</Button>}
-        {optional && exit.hasSecret && action !== 'Remove' && <Button variant="ghost" onClick={() => {
-          setPrimary('')
-          setPsk('')
-          setCredError('')
-          change(setSecretChange(changes, { ownerId: exit.id, ownerKind: 'Exit', action: 'Remove' }))
-        }}>Remove</Button>}
-      </div>
-    </div>
-    {action !== 'Remove' && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <label className={field}>
-        {credKind === 'uuid' ? 'UUID' : credKind === 'wireguard' ? 'Private key' : 'Password'}
-        <input type="password" autoComplete="new-password" spellCheck={false}
-          placeholder={exit.hasSecret ? 'Leave blank to keep saved' : 'Enter write-only value'}
-          value={primary} onChange={ev => { updateValues(ev.target.value, psk) }} />
-      </label>
-      {credKind === 'wireguard' && <label className={field}>
-        Pre-shared key (optional)
-        <input type="password" autoComplete="new-password" spellCheck={false}
-          placeholder="Optional WireGuard PSK"
-          value={psk} onChange={ev => { updateValues(primary, ev.target.value) }} />
-      </label>}
-    </div>}
-    {effectiveError && <p className="text-xs text-warn">{effectiveError}</p>}
-    <small>Write-only: stored isolated on this Mac and never displayed back.</small>
-  </div>
-}
-
-function ProviderCredential({ kind, item, optional, changes, change }: {
-  kind: Extract<SecretOwnerKind, 'ProxyProvider' | 'RuleProvider'>
-  item: { id: string; hasSecret?: boolean }
-  optional: boolean
-  changes: SecretChangeDto[]
-  change: (changes: SecretChangeDto[]) => void
-}) {
-  const entry = changeFor(changes, kind, item.id)
-  const action = entry?.action ?? 'Keep'
-  const [url, setUrl] = useState(() => decodeProviderSecretUrl(entry?.secretPayload))
-  const [urlError, setUrlError] = useState('')
-  const incomplete = action === 'Replace' && !entry?.secretPayload
-  const effectiveError = urlError || (incomplete ? 'Use a valid https:// URL without spaces, or click Keep saved.' : '')
-
-  function updateUrl(next: string) {
-    setUrl(next)
-    if (!next.trim()) {
-      setUrlError('')
-      change(setSecretChange(changes, { ownerId: item.id, ownerKind: kind, action: 'Keep' }))
-      return
-    }
-    const encoded = encodeProviderSecretUrl(next)
-    if (!encoded) {
-      setUrlError('Use a valid https:// URL without spaces.')
-      change(setSecretChange(changes, { ownerId: item.id, ownerKind: kind, action: 'Replace', secretPayload: '' }))
-      return
-    }
-    setUrlError('')
-    change(setSecretChange(changes, { ownerId: item.id, ownerKind: kind, action: 'Replace', secretPayload: encoded }))
-  }
-
-  const statusTone = effectiveError ? 'warn' : action === 'Replace' ? 'ok' : action === 'Remove' ? 'warn' : item.hasSecret ? 'ok' : optional ? 'neutral' : 'warn'
-  const statusText = effectiveError ? 'Invalid URL' : action === 'Replace' ? 'New URL staged' : action === 'Remove' ? 'Will remove URL' : item.hasSecret ? 'Saved URL' : 'No saved URL'
-
-  return <div className="space-y-2 border-t border-line pt-3">
-    <div className="between">
-      <div className="actions">
-        <strong>Remote source URL</strong>
-        <Badge tone={statusTone}>{statusText}</Badge>
-      </div>
-      <div className="actions">
-        {action !== 'Keep' && <Button variant="ghost" onClick={() => {
-          setUrl('')
-          setUrlError('')
-          change(setSecretChange(changes, { ownerId: item.id, ownerKind: kind, action: 'Keep' }))
-        }}>Keep saved</Button>}
-        {optional && item.hasSecret && action !== 'Remove' && <Button variant="ghost" onClick={() => {
-          setUrl('')
-          setUrlError('')
-          change(setSecretChange(changes, { ownerId: item.id, ownerKind: kind, action: 'Remove' }))
-        }}>Remove</Button>}
-      </div>
-    </div>
-    {!optional && action !== 'Remove' && <label className={field}>
-      Private HTTPS URL (write-only)
-      <input type="password" autoComplete="new-password" spellCheck={false}
-        placeholder={item.hasSecret ? 'Leave blank to keep saved URL' : 'https://...'}
-        value={url} onChange={ev => { updateUrl(ev.target.value) }} />
-    </label>}
-    {effectiveError && <p className="text-xs text-warn">{effectiveError}</p>}
-  </div>
-}
-
-function EditExit({ exit, change, credential }: {
-  exit: ExitFields; change: (value: ExitFields) => void; credential: ReactNode
-}) {
-  const essentialKeys = essentialExitOptionKeys(exit.protocol)
-  return <div className="space-y-3">
-    <Fields value={exit} change={change} only={['name', 'server', 'port']} />
-    <Choice values={e.ExitProtocol} value={exit.protocol} label="Protocol" change={protocol => { change(withProtocol(exit, protocol)) }} />
-    <Fields key={String(exit.protocol) + ':ess'} value={exit.options} only={[...essentialKeys]}
-      change={options => { change({ ...exit, options } as ExitFields) }} />
-    {credential}
-    <details className="fold-section">
-      <summary>Advanced protocol &amp; probe options</summary>
-      <div className="space-y-3 pt-3">
-        <div className="space-y-2">
-          <small className="block font-semibold uppercase tracking-wide">Exit &amp; probe</small>
-          <Fields value={exit} change={change} only={['udp', 'excludeFromAutoProbe']} />
-        </div>
-        <div className="space-y-2 border-t border-line pt-3">
-          <small className="block font-semibold uppercase tracking-wide">Protocol options</small>
-          <Fields key={String(exit.protocol) + ':adv'} value={exit.options} omit={[...essentialKeys]} nullable={['mtu']}
-            change={options => { change({ ...exit, options } as ExitFields) }} />
-        </div>
-      </div>
-    </details>
   </div>
 }
 
@@ -583,8 +302,8 @@ function GroupedExitsEditor({ config, changes, draftEpoch, onChangeExits, onChan
               onClick={() => { setCollapsed(prev => ({ ...prev, [bucket.id]: !isOpen })) }}>
               <span className="flex min-w-0 items-center gap-1.5">
                 <span className="text-xs text-secondary">{isOpen ? '▾' : '▸'}</span>
-                <strong className="truncate text-xs text-ink">{bucket.label}</strong>
-                {bucket.sublabel && <Badge>{bucket.sublabel}</Badge>}
+                <strong className="truncate text-xs text-ink" title={bucket.label}>{bucket.label}</strong>
+                {bucket.sublabel && <span className={'kind-tag' + (bucket.sublabel === 'Select' ? ' kind-tag-select' : '')}>{bucket.sublabel}</span>}
               </span>
               <small>{bucket.items.length}</small>
             </button>
@@ -668,12 +387,15 @@ interface Draft {
   changes: SecretChangeDto[]
 }
 
-type LeftWorkspace = 'rules' | 'groups' | 'exits' | 'settings'
+type LeftWorkspace = 'rules' | 'live' | 'groups' | 'exits' | 'yaml' | 'settings'
 type SettingsSub = 'traffic' | 'dns' | 'listeners' | 'providers' | 'sniffer'
 
 export function ConfigEditor({
   summary, liveGroups, disabled, submit, imported, clearImport, onOpenImport, onExport, exporting = false,
-  operationBanner, engineHeader, onRefreshLive,
+  operationBanner, operationLocked = false, engineHeader, onRefreshLive,
+  stagedSetupDraft, consumeStagedSetupDraft,
+  installedGeodata = emptyAssets, installedProxyProviders = emptyAssets, installedRuleProviders = emptyAssets,
+  onOpenAssets,
 }: {
   summary: NetworkConfigSummaryDto
   liveGroups: readonly ProxyGroupSummaryDto[]
@@ -685,28 +407,62 @@ export function ConfigEditor({
   onExport?: () => void
   exporting?: boolean
   operationBanner?: ReactNode
+  operationLocked?: boolean
   engineHeader?: ReactNode
   onRefreshLive: () => void
+  stagedSetupDraft?: StagedSetupDraft | null
+  consumeStagedSetupDraft?: () => void
+  installedGeodata?: readonly MaterializedAssetDto[]
+  installedProxyProviders?: readonly MaterializedAssetDto[]
+  installedRuleProviders?: readonly MaterializedAssetDto[]
+  onOpenAssets?: () => void
 }) {
   const { api, session } = useSession()
   const allowed = hasCapability(session, 'network.config.read_detail')
   const current = summary.activeRevision ?? 0
   const active = useMemo(() => allowed ? parseSnapshot(summary.canonicalSnapshotJson) : null, [allowed, summary.canonicalSnapshotJson])
-  const [draft, setDraft] = useState<Draft>()
+  const [draft, setDraft] = useState<Draft | undefined>(() => {
+    if (!stagedSetupDraft || !allowed || current > 0) return undefined
+    return {
+      revision: current,
+      base: active,
+      config: cloneSnapshot(stagedSetupDraft.config),
+      changes: retainChanges(stagedSetupDraft.config, stagedSetupDraft.changes),
+    }
+  })
   const [draftEpoch, setDraftEpoch] = useState(0)
-  const [workspace, setWorkspace] = useState<LeftWorkspace>('rules')
+  const [workspace, setWorkspace] = useState<LeftWorkspace>(() => (stagedSetupDraft && current === 0 ? stagedSetupDraft.initialTab : undefined) ?? 'rules')
   const [settingsSub, setSettingsSub] = useState<SettingsSub>('traffic')
   const [latencies, setLatencies] = useState<Record<string, number | 'error'>>({})
+  const liveControls = useLiveRoutingControls({
+    liveGroups,
+    latencies,
+    onLatenciesChange: setLatencies,
+    onRefreshLive,
+    disabled,
+  })
   const [modal, setModal] = useState<'restart' | 'discard' | 'rebase' | 'diff' | null>(null)
   const [customSummary, setCustomSummary] = useState('')
   const [checking, setChecking] = useState(false)
   const [validation, setValidation] = useState<ApiResult<ValidationResponse>>()
-  const [importNotice, setImportNotice] = useState<string[]>([])
+  const [importNotice, setImportNotice] = useState<string[]>(() => (stagedSetupDraft && current === 0 ? stagedSetupDraft.notice : undefined) ?? [])
+  const mountedRef = useRef(true)
+  const actionEpochRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    if (stagedSetupDraft && consumeStagedSetupDraft) consumeStagedSetupDraft()
+  }, [stagedSetupDraft, consumeStagedSetupDraft])
 
   const revision = draft?.revision ?? current
   const config = draft?.config ?? active
   const changes = draft?.changes ?? emptyChanges
   const stale = current !== revision
+  const showLiveChrome = current > 0 || liveGroups.length > 0
 
   const diffs = useMemo<Difference[]>(() => {
     if (!draft) return []
@@ -723,9 +479,14 @@ export function ConfigEditor({
   const canWrite = hasCapability(session, 'network.config.write')
   const dirty = diffs.length > 0
   const blocked = disabled || checking || stale
+  const latestGuardRef = useRef({ disabled, stale, canWrite })
+  useEffect(() => {
+    latestGuardRef.current = { disabled, stale, canWrite }
+  }, [disabled, stale, canWrite])
   const reconciledPreview = useMemo(() => imported ? reconcileImportedSnapshot(imported, active) : null, [imported, active])
 
   function reset() {
+    actionEpochRef.current += 1
     setDraft(undefined)
     setDraftEpoch(n => n + 1)
     setCustomSummary('')
@@ -735,12 +496,15 @@ export function ConfigEditor({
   }
 
   function edit(next: ConfigSnapshot, payloads = changes) {
+    actionEpochRef.current += 1
     setDraft({ revision, base: draft ? draft.base : active, config: next, changes: retainChanges(next, payloads) })
     setValidation(undefined)
   }
 
   function dispatchApply() {
-    if (!config || !dirty || blocked || !canWrite || !validSecretChangesForConfig(config, changes)) return
+    const guard = latestGuardRef.current
+    if (!config || !dirty || blocked || guard.disabled || guard.stale || !guard.canWrite || !validSecretChangesForConfig(config, changes)) return
+    actionEpochRef.current += 1
     submit({
       canonicalSnapshotJson: JSON.stringify(config),
       summary: effectiveSummary,
@@ -758,17 +522,35 @@ export function ConfigEditor({
 
   async function handleOneStepApply() {
     if (!config || !dirty || blocked || !canWrite || !validSecretChangesForConfig(config, changes)) return
+    const epoch = ++actionEpochRef.current
     setChecking(true)
     setValidation(undefined)
     const response = await api.validateNetworkConfig(JSON.stringify(config), undefined, changes)
+    if (!mountedRef.current || epoch !== actionEpochRef.current) return
     setChecking(false)
     setValidation(response)
     if (!response.ok || !response.data.valid) return
-    if (response.data.requiresRestart) {
+    const guard = latestGuardRef.current
+    if (guard.disabled || guard.stale || !guard.canWrite) return
+    if (response.data.requiresRestart && current > 0) {
       setModal('restart')
       return
     }
     dispatchApply()
+  }
+
+  function handleOpenSetupDraft(next: StagedSetupDraft) {
+    actionEpochRef.current += 1
+    setDraft({
+      revision: current,
+      base: active,
+      config: cloneSnapshot(next.config),
+      changes: retainChanges(next.config, next.changes),
+    })
+    setDraftEpoch(n => n + 1)
+    setWorkspace(next.initialTab ?? 'rules')
+    setImportNotice(next.notice ?? [])
+    setValidation(undefined)
   }
 
   const newProvider = () => ({
@@ -780,6 +562,8 @@ export function ConfigEditor({
   const modeDirty = !!draft?.base && draft.base.basic.mode !== draft.config.basic.mode
   const trafficDirty = !!draft?.base && draft.base.traffic.mode !== draft.config.traffic.mode
   const guardDirty = !!draft?.base && draft.base.traffic.guardMode !== draft.config.traffic.guardMode
+
+  const dockSticky = dirty || operationLocked || !!validation
 
   const modeHint = config?.basic.mode === e.RoutingMode.Global
     ? 'Send all traffic through your active proxy group.'
@@ -839,7 +623,13 @@ export function ConfigEditor({
             </div>
             <div className="seg" role="group" aria-label="Traffic mode">
               <button type="button" disabled={blocked || !canWrite} aria-pressed={config.traffic.mode === e.TrafficMode.Tun}
-                onClick={() => { edit(updateSection(config, 'traffic', { ...config.traffic, mode: e.TrafficMode.Tun })) }}>Tunnel</button>
+                onClick={() => {
+                  edit({
+                    ...config,
+                    traffic: { ...config.traffic, mode: e.TrafficMode.Tun },
+                    tunnel: { ...config.tunnel, enable: true },
+                  })
+                }}>Tunnel</button>
               <button type="button" disabled={blocked || !canWrite} aria-pressed={config.traffic.mode === e.TrafficMode.SystemProxy}
                 onClick={() => { edit(updateSection(config, 'traffic', { ...config.traffic, mode: e.TrafficMode.SystemProxy, guardMode: e.GuardMode.Off })) }}>System proxy</button>
             </div>
@@ -868,6 +658,7 @@ export function ConfigEditor({
     {/* SMART IMPORT RECONCILIATION DIALOG */}
     {reconciledPreview && <ConfirmDialog open title="Load imported configuration into draft?" confirmLabel="Load into draft"
       busy={current > 0 && !active} onClose={clearImport} onConfirm={() => {
+        actionEpochRef.current += 1
         setDraft({ revision: current, base: active, config: cloneSnapshot(reconciledPreview.config), changes: [] })
         setDraftEpoch(n => n + 1)
         setValidation(undefined)
@@ -901,39 +692,78 @@ export function ConfigEditor({
       <Button variant="ghost" onClick={() => { setImportNotice([]) }}>Dismiss</Button>
     </div>}
 
-    {/* MAIN SPLIT PIPELINE COMMAND CENTER */}
-    <div className="split-command">
-      <Card className={dirty ? 'card-dirty' : ''}>
-        {!allowed ? <p>Read only · Administer is required to inspect or modify configuration.</p>
-          : !config ? <div className="space-y-3">
-              <p>{current ? 'The active snapshot is unavailable. Refresh the page.' : 'No configuration applied yet. Import an engine YAML file to begin.'}</p>
-              {onOpenImport && <Button variant="primary" disabled={disabled} onClick={onOpenImport}>Import YAML</Button>}
-              <CliHint command="switchboard network config import config.yaml --apply --start" />
-            </div>
-            : <>
-              <div className="workspace-bar">
-                <div className="seg" role="tablist" aria-label="Workspace sections">
-                  <button type="button" role="tab" aria-selected={workspace === 'rules'} onClick={() => { setWorkspace('rules') }}>
-                    Rules ({config.rules.length})
-                  </button>
-                  <button type="button" role="tab" aria-selected={workspace === 'groups'} onClick={() => { setWorkspace('groups') }}>
-                    Proxy Groups ({config.proxyGroups.length})
-                  </button>
-                  <button type="button" role="tab" aria-selected={workspace === 'exits'} onClick={() => { setWorkspace('exits') }}>
-                    Exits ({config.exits.length})
-                  </button>
-                  <button type="button" role="tab" aria-selected={workspace === 'settings'} onClick={() => { setWorkspace('settings') }}>
-                    Advanced
-                  </button>
-                </div>
-                <div className="actions">
-                  {dirty
-                    ? <span className="scope-tag scope-tag-staged">{diffs.length} unsaved · Apply below</span>
-                    : <span className="scope-tag scope-tag-draft">Saves on Apply · Rev {revision}</span>}
-                  {onOpenImport && <Button variant="secondary" disabled={disabled} onClick={onOpenImport}>Import YAML</Button>}
-                  {onExport && <Button variant="ghost" busy={exporting} disabled={disabled} onClick={onExport}>Export JSON</Button>}
-                </div>
+    {/* LIVE EXITS RIBBON */}
+    {showLiveChrome && workspace !== 'live' && <LiveExitsRibbon
+      config={config}
+      liveGroups={liveGroups}
+      controls={liveControls}
+      latencies={latencies}
+      {...(allowed && config ? {
+        onOpenAllLive: () => { setWorkspace('live') },
+        onManageGroups: () => { setWorkspace('groups') },
+      } : {})}
+    />}
+
+    {/* FULL-WIDTH CONFIGURATION WORKSPACE */}
+    <Card className={dirty ? 'card-dirty' : ''}>
+      {!allowed ? <p>Read only · Administer is required to inspect or modify configuration.</p>
+        : !config ? (current > 0
+            ? <p>The active snapshot is unavailable. Refresh the page.</p>
+            : <FirstConfigSetup
+                disabled={disabled}
+                operationBanner={operationBanner}
+                installedGeodata={installedGeodata}
+                installedProxyProviders={installedProxyProviders}
+                installedRuleProviders={installedRuleProviders}
+                {...(onOpenAssets ? { onOpenAssets } : {})}
+                onSubmitConfig={submit}
+                onOpenInEditor={handleOpenSetupDraft}
+              />)
+          : <>
+            <div className="workspace-bar">
+              <div className="seg" role="tablist" aria-label="Workspace sections">
+                <button type="button" role="tab" aria-selected={workspace === 'rules'} onClick={() => { setWorkspace('rules') }}>
+                  Rules ({config.rules.length})
+                </button>
+                {showLiveChrome && <button type="button" role="tab" aria-selected={workspace === 'live'} onClick={() => { setWorkspace('live') }}>
+                  All Live Exits ({liveGroups.length})
+                </button>}
+                <button type="button" role="tab" aria-selected={workspace === 'groups'} onClick={() => { setWorkspace('groups') }}>
+                  Group Config ({config.proxyGroups.length})
+                </button>
+                <button type="button" role="tab" aria-selected={workspace === 'exits'} onClick={() => { setWorkspace('exits') }}>
+                  Exits ({config.exits.length})
+                </button>
+                <button type="button" role="tab" aria-selected={workspace === 'yaml'} onClick={() => { setWorkspace('yaml') }}>
+                  Policy YAML
+                </button>
+                <button type="button" role="tab" aria-selected={workspace === 'settings'} onClick={() => { setWorkspace('settings') }}>
+                  Advanced
+                </button>
               </div>
+              <div className="actions">
+                {workspace === 'live'
+                  ? <span className="scope-tag scope-tag-live">Applies immediately</span>
+                  : <>
+                      {current === 0 && <Button variant="ghost" disabled={operationLocked || checking} onClick={reset}>← Back to setup</Button>}
+                      {dirty
+                        ? <span className="scope-tag scope-tag-staged">{diffs.length} unsaved · Apply below</span>
+                        : <span className="scope-tag scope-tag-draft">Saves on Apply · Rev {revision}</span>}
+                      {onOpenImport && <Button variant="secondary" disabled={disabled || checking} onClick={onOpenImport}>Import YAML</Button>}
+                      {onExport && current > 0 && <Button variant="ghost" busy={exporting} disabled={disabled} onClick={onExport}>Export JSON</Button>}
+                    </>}
+              </div>
+            </div>
+
+            {showLiveChrome && workspace === 'live' && <LiveExitsMatrix
+              config={config}
+              liveGroups={liveGroups}
+              controls={liveControls}
+              latencies={latencies}
+              onManageGroups={() => { setWorkspace('groups') }}
+            />}
+
+            {workspace === 'yaml' && <PolicyYamlView config={config} changes={changes} hasDraftChanges={dirty} hasConfig={current > 0} />}
 
               {workspace === 'rules' && <RuleRoutingWorkspace
                 config={config}
@@ -1094,31 +924,17 @@ export function ConfigEditor({
             </>}
       </Card>
 
-      {/* RIGHT COLUMN: PROXY GROUPS LIVE RAIL + POLICY YAML */}
-      <LiveExitRail
-        config={config}
-        liveGroups={liveGroups}
-        changes={changes}
-        disabled={disabled}
-        latencies={latencies}
-        onLatenciesChange={setLatencies}
-        onRefreshLive={onRefreshLive}
-        hasDraftChanges={dirty}
-        {...(allowed && config ? { onManageGroups: () => { setWorkspace('groups') } } : {})}
-      />
-    </div>
-
     {/* STICKY BOTTOM STAGED CHANGES & LIVE OPERATION DOCK */}
-    {(dirty || !!operationBanner || !!validation) && <div className="apply-dock" role="region" aria-label="Staged changes and apply">
-      {operationBanner}
+    {(dirty || (!!config && !!operationBanner) || !!validation) && <div className={dockSticky ? 'apply-dock apply-dock-sticky' : 'apply-dock'} role="region" aria-label="Staged changes and apply">
+      {!!config && operationBanner}
       {validation && !validation.ok && <RefusalBanner action="Validate configuration" error={validation.error} />}
       {validation?.ok && !validation.data.valid && <div className="space-y-1">
         {validation.data.errors.map((err, i) => <p key={i} className="text-xs text-alert">{err}</p>)}
       </div>}
       {dirty && <div className="between">
         <div className="actions min-w-0 flex-1">
-          <Badge tone={likelyRestart ? 'warn' : 'ok'}>
-            {likelyRestart ? 'Brief engine restart' : 'Hot-reload'}
+          <Badge tone={current === 0 || !likelyRestart ? 'ok' : 'warn'}>
+            {current === 0 ? 'Initial apply · starts engine' : likelyRestart ? 'Brief engine restart' : 'Hot-reload'}
           </Badge>
           <strong className="shrink-0 text-xs">{diffs.length} unsaved change{diffs.length > 1 ? 's' : ''}</strong>
           <input className="min-w-44 grow text-xs" aria-label="Change summary" maxLength={180}
@@ -1130,7 +946,7 @@ export function ConfigEditor({
           <Button variant="ghost" disabled={checking} onClick={() => { setModal('discard') }}>Discard</Button>
           {canWrite && <Button variant="primary" busy={checking} disabled={blocked || !config || !validSecretChangesForConfig(config, changes)}
             onClick={() => { void handleOneStepApply() }}>
-            {checking ? 'Validating…' : likelyRestart ? 'Apply & Restart' : 'Apply changes'}
+            {checking ? 'Validating…' : current === 0 ? 'Apply & Start Engine' : likelyRestart ? 'Apply & Restart' : 'Apply changes'}
           </Button>}
         </div>
       </div>}

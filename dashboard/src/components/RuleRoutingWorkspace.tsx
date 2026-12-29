@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   canonicalEnums as e, type ApiResult, type ConfigSnapshot, type MatcherFields, type ProxyGroupSummaryDto,
   type RouteTraceResultDto, type RuleFields,
@@ -128,6 +128,13 @@ export function RuleRoutingWorkspace({
   const [simProcess, setSimProcess] = useState('')
   const [simBusy, setSimBusy] = useState(false)
   const [simResult, setSimResult] = useState<ApiResult<RouteTraceResultDto> | null>(null)
+  const mountedRef = useRef(true)
+  const traceSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   const canTrace = hasCapability(session, 'network.routing.trace')
   const { ordered, fallback } = useMemo(() => splitFallbackRule(config.rules), [config.rules])
@@ -159,6 +166,7 @@ export function RuleRoutingWorkspace({
   async function runTrace() {
     const input = simHost.trim()
     if (!input || simBusy || !canTrace) return
+    const seq = ++traceSeqRef.current
     setSimBusy(true)
     const response = await api.traceRoute({
       input,
@@ -166,6 +174,7 @@ export function RuleRoutingWorkspace({
       baseRevision: revision,
       draftCanonicalSnapshotJson: JSON.stringify(config),
     })
+    if (!mountedRef.current || seq !== traceSeqRef.current) return
     setSimResult(response)
     setSimBusy(false)
   }
@@ -320,10 +329,10 @@ export function RuleRoutingWorkspace({
         <span className="text-xs font-semibold text-blue">Test a site</span>
         <input className="min-w-44 grow font-mono text-xs" aria-label="Simulate host or IP"
           placeholder="Domain, host, or IP (e.g. api.openai.com)" value={simHost}
-          onChange={ev => { setSimHost(ev.target.value); setSimResult(null) }} />
+          onChange={ev => { traceSeqRef.current += 1; setSimBusy(false); setSimHost(ev.target.value); setSimResult(null) }} />
         <input className="w-32 font-mono text-xs" aria-label="Simulate process"
           placeholder="App (optional)" value={simProcess}
-          onChange={ev => { setSimProcess(ev.target.value); setSimResult(null) }} />
+          onChange={ev => { traceSeqRef.current += 1; setSimBusy(false); setSimProcess(ev.target.value); setSimResult(null) }} />
         <Button type="submit" variant="primary" busy={simBusy} disabled={!simHost.trim()}>Test route</Button>
       </form>
 
@@ -445,7 +454,7 @@ export function RuleRoutingWorkspace({
                 <GroupedTargetSelect value={rule.target} config={config} liveGroups={liveGroups}
                   ariaLabel={`Route destination for rule ${String(index + 1)}`} disabled={disabled}
                   onChange={nextTarget => { onChangeRules(config.rules.with(index, { ...rule, target: nextTarget })) }} />
-                {hint && <span className="hidden font-mono text-[11px] text-secondary 2xl:inline">{hint}</span>}
+                {hint && <span className="hidden font-mono text-[11px] text-secondary lg:inline">{hint}</span>}
               </div>
               <div className="flex items-center gap-0.5">
                 <Button variant="ghost" className="rule-act" aria-label="Move up" disabled={disabled || index === 0}

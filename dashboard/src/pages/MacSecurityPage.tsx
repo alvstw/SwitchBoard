@@ -209,13 +209,22 @@ function Tampering({ data }: { data: MachineTamperingDto }) {
       ]} />
     </details>
     {data.notUnderstoodRowCount > 0 && <p className="notice tone-alert">Unreadable baseline rows · {data.notUnderstoodRowCount}</p>}
+    {command && <div className="space-y-2.5 rounded-xl border border-edge bg-raised p-4">
+      <div className="between">
+        <h3>Approve the baseline in Terminal</h3>
+        <Badge tone="warn">Local operator required</Badge>
+      </div>
+      <p className="text-xs">
+        Review the watched sets below first. Approval runs over <code>local.sock</code> and pins the digest directly on Root so the browser cannot self-approve system changes.
+      </p>
+      <CliHint command="switchboard machine tampering approve" />
+      <details>
+        <summary className="text-xs">Or approve this exact scanned digest directly (for scripts)</summary>
+        <div className="mt-2"><CliHint command={command} /></div>
+      </details>
+    </div>}
     {data.sets.length ? <div>{data.sets.map(item => <WatchedSetRow key={item.set} item={item} />)}</div>
       : <p>No watched sets reported yet.</p>}
-    {command && <div className="space-y-3">
-      <h3>Approve the baseline in Terminal</h3>
-      <p>Review the changes first. Approval requires a fresh scan that matches this digest.</p>
-      <CliHint command={command} />
-    </div>}
   </>
 }
 

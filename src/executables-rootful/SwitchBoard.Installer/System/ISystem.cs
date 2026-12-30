@@ -6,49 +6,12 @@ public interface ISystem
     string RootPrefix { get; }
     IDisposable AcquireLock();
     void EnsureDirectory(string path, int mode, string owner, string group);
-    DirectoryIdentity CreateDirectoryExclusive(string path, int mode, string owner, string group);
-    DirectoryIdentity? ReadDirectoryIdentity(string path);
-    FileIdentity? ReadFileIdentity(string path);
-    void PublishStagedReleaseExclusive(string releasesDirectory, string stagingName, string versionName, DirectoryIdentity expectedRoot);
-    void DeleteEmptyDirectoryIfIdentityMatches(string parentDirectory, string name, DirectoryIdentity expectedIdentity);
+    string CreateStagingDirectory(string releasesDirectory);
+    void PublishStagedReleaseExclusive(string releasesDirectory, string stagingName, string versionName);
+    IReadOnlyList<string> ListDirectoryNames(string directoryPath);
+    void DeleteReleaseEntry(string releasesDirectory, string entryName);
     void EnsurePrivateFileIfPresent(string path);
     void PlaceFileAtomically(string path, ReadOnlySpan<byte> content, int mode, string owner, string group);
-    DirectoryIdentity EnsureReleaseDirectory(
-        string releasesDirectory,
-        string entryName,
-        DirectoryIdentity expectedRootIdentity,
-        string relativeDirectory,
-        int mode,
-        string owner,
-        string group,
-        Action<DirectoryIdentity>? beforeExclusiveRename = null,
-        IReadOnlyList<DirectoryIdentity>? expectedAncestorIdentities = null);
-    void PlaceReleaseFile(
-        string releasesDirectory,
-        string entryName,
-        DirectoryIdentity expectedRootIdentity,
-        string relativePath,
-        ReadOnlySpan<byte> content,
-        int mode,
-        string owner,
-        string group,
-        bool exclusive,
-        Action<FileIdentity>? beforeExclusiveRename = null,
-        DirectoryIdentity? expectedParentIdentity = null,
-        FileIdentity? expectedExistingFileIdentity = null);
-    byte[] VerifyReleaseFile(
-        string releasesDirectory,
-        string entryName,
-        DirectoryIdentity? expectedRootIdentity,
-        string relativePath,
-        int maxBytes,
-        int requiredMode,
-        string owner,
-        string group,
-        Action<byte[]> validateContent,
-        bool repairPermissions,
-        DirectoryIdentity? expectedParentIdentity = null,
-        FileIdentity? expectedFileIdentity = null);
     bool HasOwnedPrivateDirectory(string path);
     byte[] ReadFileBounded(string path, int maxBytes);
     byte[] ReadExternalInputBounded(string path, int maxBytes);
@@ -58,36 +21,7 @@ public interface ISystem
     bool HasPermissions(string path, int mode, string owner, string group);
     string? ReadLink(string path);
     bool ExternalPathOverlapsDirectory(string managedDirectory, string externalPath);
-    void QuarantineAndDeleteRecordedRelease(
-        string releasesDirectory,
-        string entryName,
-        string quarantineName,
-        DirectoryIdentity expectedRoot,
-        IReadOnlyList<RecordedAllowedFile> allowedFiles,
-        bool requireSignedCorePayload = false,
-        PinnedReleaseInventory? pinnedInventory = null,
-        Action<string, PinnedReleaseInventory>? beforeQuarantine = null,
-        IReadOnlyList<RecordedDirectoryEntry>? allowedDirectories = null,
-        bool allowTempInstallDirs = false);
     void DeleteFileNoFollow(string path);
-    bool VerifyExistingReleaseFile(
-        string releasesDirectory,
-        string versionName,
-        DirectoryIdentity expectedRootIdentity,
-        string subdirectory,
-        string fileName,
-        string expectedSha256Hex,
-        FileIdentity? expectedFileIdentity = null,
-        bool skipIfFileIdentityDiffers = false);
-    bool DeleteVerifiedReleaseFile(
-        string releasesDirectory,
-        string versionName,
-        DirectoryIdentity expectedRootIdentity,
-        string subdirectory,
-        string fileName,
-        string expectedSha256Hex,
-        FileIdentity? expectedFileIdentity = null,
-        bool skipIfFileIdentityDiffers = false);
     void DeleteDirectoryRecursive(string path);
     void SetSymlinkAtomically(string linkPath, string targetPath);
     void EnsureServiceAccountAndGroup();
@@ -105,28 +39,6 @@ public interface ISystem
     void CheckRootStatus(string localSockPath);
     void CheckDaemonTlsKey(string host, int port, string expectedLeafPublicKeyHash);
 }
-
-public readonly record struct DirectoryIdentity(int Device, ulong Inode);
-
-public readonly record struct FileIdentity(int Device, ulong Inode);
-
-public sealed record RecordedAllowedFile(
-    string RelativePath,
-    string Sha256Hex,
-    int? ExpectedDevice = null,
-    ulong? ExpectedInode = null)
-{
-    internal FileIdentity? ExpectedFileIdentity =>
-        ExpectedDevice is { } dev && ExpectedInode is { } ino ? new(dev, ino) : null;
-}
-
-public sealed record RecordedDirectoryEntry(int ParentIndex, string Name, int Device, ulong Inode);
-
-public sealed record RecordedFileEntry(string RelativePath, int Device, ulong Inode, long Size, string Sha256Hex);
-
-public sealed record PinnedReleaseInventory(
-    IReadOnlyList<RecordedDirectoryEntry> Directories,
-    IReadOnlyList<RecordedFileEntry> Files);
 
 public enum ServiceJobPresence
 {

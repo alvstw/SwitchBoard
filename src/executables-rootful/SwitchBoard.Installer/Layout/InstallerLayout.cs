@@ -51,8 +51,7 @@ public sealed class InstallerLayout
     public string SystemProxyJournalPath => StateDir + "/system-proxy-journal.json";
     public string RevisionStatePath => StateDir + "/revision-state.json";
     public string EngineRunStatePath => StateDir + "/engine-run-state.json";
-    public string StagingJournalPath => StateDir + "/staging-journal.json";
-    public string ReleaseProvenancePath => StateDir + "/release-provenance.json";
+    public string LaunchdDigestsPath => StateDir + "/launchd-digests.json";
     public string AnchorsDir => BaseDir + "/anchors";
     public string EngineDir => BaseDir + "/engine";
     public string EngineRevisionsDir => EngineDir + "/revisions";

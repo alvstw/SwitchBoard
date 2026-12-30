@@ -108,7 +108,7 @@ public sealed class DashboardBundleStagingTests
             var path = bundle.Release + "/" + asset.RelativePath;
             Assert.Equal(Content(asset.RelativePath), File.ReadAllBytes(path));
             Assert.Equal((UnixFileMode)420, File.GetUnixFileMode(path));
-            Assert.Contains($"PlaceFileExclusively 644 root:wheel {stagedRoot}/{asset.RelativePath}", bundle.Files.Operations);
+            Assert.Contains($"PlaceFileAtomically 644 root:wheel {stagedRoot}/{asset.RelativePath}", bundle.Files.Operations);
         }
 
         Assert.False(File.Exists(bundle.Release + "/dashboard/injected.js"));

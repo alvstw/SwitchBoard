@@ -5,8 +5,8 @@ import type {
 } from '../api.ts'
 import {
   auditEntrySummary, filterAuditEntries, filterTransitions, knownTransitionMachines,
-  mergeTransitionMachines, nextPageSize, pageSizeOptions, transitionDetailSummary, transitionMetaLabel,
-  type AuditOutcomeFilter, type PageSizeOption,
+  latestAuditAfter, mergeTransitionMachines, nextPageSize, olderAuditAfter, pageSizeOptions,
+  transitionDetailSummary, transitionMetaLabel, type AuditOutcomeFilter, type PageSizeOption,
 } from '../components/auditAccessModel.ts'
 import { useSession } from '../frame/SessionContext.tsx'
 import { actionLabels } from '../lib/address.ts'
@@ -274,16 +274,22 @@ function AuditTrail() {
   const [search, setSearch] = useState('')
   const read = useCallback(async () => {
     if (after !== null) return api.queryAuditLog(after, limit)
-    const initial = await api.queryAuditLog(0, limit)
-    if (!initial.ok || initial.data.tipSequence <= limit) return initial
-    return api.queryAuditLog(Math.max(0, initial.data.tipSequence - limit), limit)
+    const initial = await api.queryAuditLog(0, 1)
+    if (!initial.ok || initial.data.tipSequence === 0 || initial.data.entries.length === 0) return initial
+    if (initial.data.entries.length === 1 && initial.data.entries[0]?.sequence === initial.data.tipSequence) return initial
+    const firstRetained = initial.data.entries[0]?.sequence ?? 1
+    const targetAfter = Math.max(firstRetained - 1, initial.data.tipSequence - limit)
+    return api.queryAuditLog(targetAfter, limit)
   }, [api, after, limit])
   const { data, status, pending } = usePlatformReading(read, 'Read audit trail')
   const [verification, setVerification] = useState<ApiResult<AuditVerificationResultDto>>()
   const [busy, setBusy] = useState(false)
+  const floor = data && 'lastDroppedSequence' in data && data.lastDroppedSequence !== null ? data.lastDroppedSequence : 0
+  const first = data?.entries[0]?.sequence
   const last = data?.entries.at(-1)?.sequence
-  const latestAfter = data ? Math.max(0, data.tipSequence - limit) : 0
+  const latestAfter = data ? latestAuditAfter(data.tipSequence, limit, floor === 0 ? null : floor) : 0
   const effectiveAfter = after ?? latestAfter
+  const olderAfter = olderAuditAfter(first, limit, floor === 0 ? null : floor)
   async function verify() {
     if (busy || !hasCapability(session, 'platform.audit.verify')) return
     setBusy(true)
@@ -314,10 +320,12 @@ function AuditTrail() {
     <div className="between border-t border-line pt-3">
       <Choices label="Entries per page" subtle options={pageSizeOptions} value={limit} change={setLimit} />
       <div className="actions">
-        {effectiveAfter > 0 && <Button onClick={() => { setAfter(0) }}>First retained</Button>}
-        {data && effectiveAfter !== latestAfter && <Button onClick={() => { setAfter(null) }}>Latest</Button>}
+        {effectiveAfter > floor && <Button onClick={() => { setAfter(floor) }}>First retained</Button>}
+        <Button disabled={pending || !data || olderAfter === null || olderAfter >= effectiveAfter}
+          onClick={() => { if (olderAfter !== null) setAfter(olderAfter) }}>Load older</Button>
         <Button disabled={pending || !data || last === undefined || last >= data.tipSequence}
           onClick={() => { if (last !== undefined) setAfter(last) }}>Load newer</Button>
+        {data && effectiveAfter < latestAfter && <Button onClick={() => { setAfter(null) }}>Latest</Button>}
       </div>
     </div>
   </Card>

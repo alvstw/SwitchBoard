@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import type { AuditEntrySummary, ControlAuditEntryDto, FsmTransitionRecord } from '../api.ts'
 import {
   auditEntrySummary, filterAuditEntries, filterTransitions, knownTransitionMachines,
-  mergeTransitionMachines, nextPageSize, pageSizeOptions, transitionDetailSummary, transitionMetaLabel,
+  latestAuditAfter, mergeTransitionMachines, nextPageSize, olderAuditAfter, pageSizeOptions,
+  transitionDetailSummary, transitionMetaLabel,
 } from './auditAccessModel.ts'
 
 const fullEntry = (overrides: Partial<ControlAuditEntryDto> = {}): ControlAuditEntryDto => ({
@@ -53,6 +54,10 @@ void test('auditEntrySummary prefers stored detail and falls back to readable ta
   assert.equal(
     auditEntrySummary(fullEntry({ actionKind: 'ConfigurationRolledBack', target: 'network-config:rev-3' })),
     'Rolled back to configuration revision 3',
+  )
+  assert.equal(
+    auditEntrySummary(fullEntry({ actionKind: 'BaselineApproved', target: 'machine-baseline' })),
+    'Approved machine baseline',
   )
 })
 
@@ -111,4 +116,17 @@ void test('pageSizeOptions and nextPageSize advance through shared limits and st
   assert.equal(nextPageSize(250), 500)
   assert.equal(nextPageSize(500), null)
   assert.equal(nextPageSize(1000), null)
+})
+
+void test('latestAuditAfter and olderAuditAfter step cleanly and respect retention floor', () => {
+  assert.equal(latestAuditAfter(120, 50), 70)
+  assert.equal(latestAuditAfter(20, 50), 0)
+  assert.equal(latestAuditAfter(120, 50, 100), 100)
+
+  assert.equal(olderAuditAfter(undefined, 50), null)
+  assert.equal(olderAuditAfter(1, 50), null)
+  assert.equal(olderAuditAfter(101, 50, 100), null)
+  assert.equal(olderAuditAfter(71, 50), 20)
+  assert.equal(olderAuditAfter(30, 50), 0)
+  assert.equal(olderAuditAfter(130, 50, 100), 100)
 })

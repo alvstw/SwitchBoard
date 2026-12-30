@@ -8,6 +8,24 @@ export function nextPageSize(current: number): PageSizeOption | null {
   return pageSizeOptions.find(option => option > current) ?? null
 }
 
+export function latestAuditAfter(
+  tipSequence: number,
+  limit: number,
+  lastDroppedSequence: number | null = null,
+): number {
+  return Math.max(lastDroppedSequence ?? 0, tipSequence - limit)
+}
+
+export function olderAuditAfter(
+  firstSequence: number | undefined,
+  limit: number,
+  lastDroppedSequence: number | null = null,
+): number | null {
+  const floor = lastDroppedSequence ?? 0
+  if (firstSequence === undefined || firstSequence <= floor + 1) return null
+  return Math.max(floor, firstSequence - 1 - limit)
+}
+
 export const knownTransitionMachines = [
   'MachinePostureFsm',
   'MachineTamperingFsm',
@@ -35,7 +53,7 @@ function describeFallbackTarget(target: string): string {
   if (target === 'recovery:RecoveryCircuitOpened') return 'recovery circuit opened'
   if (target === 'recovery-circuit') return 'recovery circuit'
   if (target === 'network-guard') return 'network guard'
-  if (target === 'machine-baseline') return 'baseline approval'
+  if (target === 'machine-baseline') return 'machine baseline'
   if (target === 'machine:posture') return 'security posture'
   if (target === 'machine:tampering') return 'tampering watch'
   if (target === 'machine:baseline') return 'baseline anchor'

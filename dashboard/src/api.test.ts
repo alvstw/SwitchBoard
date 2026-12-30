@@ -110,6 +110,8 @@ void test('query parameters and probe fields match the daemon', async t => {
   await api.queryFsmTransitions('RecoveryFsm', 50, true)
   await api.getConfigOperationByKey('test#1')
   assert.deepEqual(await api.testExitDelay('Tokyo', 'https://example.test', 3000), { ok: true, status: 200, data: 32 })
+  await api.getUserPreferences()
+  await api.updateUserPreferences('Asia/Taipei')
   assert.deepEqual(calls, [
     ['/v1/network/routing/map?cursor=cursor%3A5&limit=25', undefined],
     ['/v1/platform/audit?afterSequence=0&limit=7', undefined],
@@ -117,6 +119,8 @@ void test('query parameters and probe fields match the daemon', async t => {
     ['/v1/platform/transitions?machine=RecoveryFsm&limit=50&changesOnly=true', undefined],
     ['/v1/network/config/operations/by-key/test%231', undefined],
     ['/v1/network/routing/delay', '{"exitName":"Tokyo","testUrl":"https://example.test","timeoutMilliseconds":3000}'],
+    ['/v1/platform/preferences', undefined],
+    ['/v1/platform/preferences', '{"timeZone":"Asia/Taipei"}'],
   ])
 })
 

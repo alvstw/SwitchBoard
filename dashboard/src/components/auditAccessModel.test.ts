@@ -63,6 +63,10 @@ void test('auditEntrySummary prefers stored detail and falls back to readable ta
     auditEntrySummary(fullEntry({ actionKind: 'ProxySelected', target: 'global-routing' })),
     'Updated global routing',
   )
+  assert.equal(
+    auditEntrySummary(fullEntry({ actionKind: 'PreferencesUpdated', target: 'platform-preferences' })),
+    'Updated SwitchBoard preferences',
+  )
 })
 
 void test('filterAuditEntries filters by outcome and matches sequence, labels, actor, target, and detail', () => {

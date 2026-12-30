@@ -140,13 +140,14 @@ How a change is made here, whatever the change is.
   `local/design/decisions.md`.
 - Warnings are errors, in every project and configuration, and in the dashboard. Never switch one off: no
   `NoWarn`, no pragma, no suppression attribute, no inline lint exemption. Fix the cause.
-- Always use UTC.
+- Always use UTC in storage, APIs, CLI output, and audit digests (the dashboard may format display timestamps
+  per user preference).
 - Do not create `docs/`. Designs and records live in the Git-ignored `local/` store. `guides/` holds the guides only.
 
 # Domain-Driven Design
 - The domain model drives the design. Start a change in the owner's `Domain` project, in the language of
   `local/design/domain-model.md`.
-- The bounded contexts: Platform: Access, Audit. Network: Connectivity, Engine, Routing. Machine: Posture, Tampering.
+- The bounded contexts: Platform: Access, Audit, Preferences. Network: Connectivity, Engine, Routing. Machine: Posture, Tampering.
   An owner's `Contracts`, `Domain`, `Internal`, and `Application` projects each have a folder for every one of
   its contexts. The model and `Internal` have no other folder.
 - State changes go through aggregate methods, which return what happened: a result, an event, or nothing.
@@ -228,7 +229,8 @@ are below; a person's words on screen and in documents, which are in `guides/fro
   members, or `NotRead`. **Posture**: every protection's latest reading. **Standing**: `Protected` or `Exposed`.
 - **Bounded context**: a part of an owner's model with its own language. **Aggregate**: a thing with an
   identity whose changes go through its own methods. There are five: `AccessToken`, `ControlAuditEntry`,
-  `MachineBaseline`, `ProxyGroup`, `RecoveryPolicy`.
+  `MachineBaseline`, `ProxyGroup`, `RecoveryPolicy`. (Per-installation singleton `UserPreferences` uses the
+  same encapsulation pattern with fixed key `id = 1`.)
 - **Network**: the module. "Managed Network" is the frontend's name for what it offers, and never a backend name.
 - **Tunnel**, by itself, is the engine's virtual network device, and never the feature. **Routes** are this Mac's own.
 - **Monitor**: the part that asks the probes. **Watch**, as a noun, is what the monitor keeps: its memory and

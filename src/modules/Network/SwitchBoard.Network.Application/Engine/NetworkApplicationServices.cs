@@ -36,7 +36,9 @@ public sealed record NetworkApplicationServices(
         builder.Register<GetConfigOperationByKeyQuery, ConfigOperationStatusDto>(Configuration.GetConfigOperationByKeyAsync);
         builder.Register<ValidateNetworkConfigCommand, ConfigValidationResultDto>(Configuration.ValidateConfigAsync);
         builder.Register<ApplyNetworkConfigCommand, ConfigApplyResultDto>(Configuration.ApplyConfigAsync);
+        builder.Register<BeginApplyNetworkConfigCommand, ConfigApplyResultDto>(Configuration.BeginApplyConfigAsync);
         builder.Register<RollbackNetworkConfigCommand, ConfigApplyResultDto>(Configuration.RollbackConfigAsync);
+        builder.Register<BeginRollbackNetworkConfigCommand, ConfigApplyResultDto>(Configuration.BeginRollbackConfigAsync);
         builder.Register<ExportRedactedConfigQuery, string>(Configuration.ExportRedactedAsync);
         builder.Register<ImportNetworkConfigCommand, ConfigImportPreviewDto>(Configuration.ImportConfigAsync);
         builder.Register<ImportAndApplyNetworkConfigCommand, ConfigApplyResultDto>(Configuration.ImportAndApplyConfigAsync);

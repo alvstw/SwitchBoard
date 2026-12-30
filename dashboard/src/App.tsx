@@ -2,16 +2,18 @@ import { useCallback, useEffect, useState, type ComponentType } from 'react'
 import { SessionProvider } from './frame/SessionContext.tsx'
 import { Shell } from './frame/Shell.tsx'
 import { destinationPath, parseDestination, type Destination } from './lib/address.ts'
-import { AuditAccessPage } from './pages/AuditAccessPage.tsx'
-import { ConfigPage } from './pages/ConfigPage.tsx'
+import { AuditPage } from './pages/AuditPage.tsx'
 import { EnginePage } from './pages/EnginePage.tsx'
 import { MacSecurityPage } from './pages/MacSecurityPage.tsx'
 import { OverviewPage } from './pages/OverviewPage.tsx'
 import { RecoveryGuardPage } from './pages/RecoveryGuardPage.tsx'
+import { RoutingPage } from './pages/RoutingPage.tsx'
+import { SettingsPage } from './pages/SettingsPage.tsx'
 import type { PageProps, StagedSetupDraft } from './pages/types.ts'
 
 const pages: Record<Destination, ComponentType<PageProps>> = {
-  overview: OverviewPage, engine: EnginePage, config: ConfigPage, recovery: RecoveryGuardPage, security: MacSecurityPage, audit: AuditAccessPage,
+  overview: OverviewPage, engine: EnginePage, routing: RoutingPage, recovery: RecoveryGuardPage,
+  security: MacSecurityPage, audit: AuditPage, settings: SettingsPage,
 }
 
 function Dashboard() {
@@ -25,7 +27,7 @@ function Dashboard() {
   useEffect(() => {
     const back = () => {
       const next = parseDestination(location.pathname)
-      if (next !== 'config') {
+      if (next !== 'routing') {
         setStagedSetupDraft(null)
         setPendingOpenAssets(false)
       }
@@ -36,7 +38,7 @@ function Dashboard() {
   }, [])
 
   const navigate = useCallback((next: Destination) => {
-    if (next !== 'config') {
+    if (next !== 'routing') {
       setStagedSetupDraft(null)
       setPendingOpenAssets(false)
     }
@@ -47,7 +49,7 @@ function Dashboard() {
 
   const openConfigWithDraft = useCallback((draft: StagedSetupDraft) => {
     setStagedSetupDraft(draft)
-    navigate('config')
+    navigate('routing')
   }, [navigate])
 
   const consumeStagedSetupDraft = useCallback(() => {
@@ -56,7 +58,7 @@ function Dashboard() {
 
   const openConfigAssets = useCallback(() => {
     setPendingOpenAssets(true)
-    navigate('config')
+    navigate('routing')
   }, [navigate])
 
   const consumeOpenAssets = useCallback(() => {

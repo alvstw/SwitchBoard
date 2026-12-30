@@ -82,6 +82,7 @@ public sealed class StaticMessageBus : IMessageBus
     {
         internal StaticMessageBus Bus { get; } = new(audit, stream);
         internal AuditRecorder Recorder => Bus._audit;
+        internal IEventStreamHub Stream => Bus._stream;
         private bool _built;
 
         /// <summary>Register a plain request or a command answering with UnitResult.</summary>

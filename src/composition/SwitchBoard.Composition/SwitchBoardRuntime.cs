@@ -61,6 +61,7 @@ public sealed class SwitchBoardRuntime : IAsyncDisposable
     private readonly SqliteNetworkConfigStore _configuration;
     private readonly BrowserSessionService _sessions;
     private readonly NetworkMonitorHost _monitor;
+    private readonly NetworkConfigHandlers _configHandlers;
     private readonly MachinePostureHost _posture;
     private readonly MachineTamperingHost _tampering;
     private readonly BoundedHttpsAssetFetcher? _ownedFetcher;
@@ -90,10 +91,13 @@ public sealed class SwitchBoardRuntime : IAsyncDisposable
         _enableBackgroundPolling = options.EnableBackgroundPolling;
         _shutdown = new(StopAsync);
         var location = new StorageLocation(options.StoreFilePath);
-        _migrator = new(location, [new PlatformStoreMigration(), new NetworkStoreMigration(), new MachineStoreMigration()], _clock);
+        _migrator = new(location,
+            [new PlatformStoreMigration(), new PlatformPreferencesMigration(), new NetworkStoreMigration(), new MachineStoreMigration()],
+            _clock);
         _tokens = new(location, _clock);
         _audit = new(location, _clock);
         _transitions = new(location, _clock);
+        var preferences = new SqliteUserPreferencesRepository(location);
         _sessions = new(_clock);
         Events = new EventStreamHub();
 
@@ -103,7 +107,7 @@ public sealed class SwitchBoardRuntime : IAsyncDisposable
         var updateFeed = overrides.UpdateFeed ?? (_ownedUpdateFeed = new SignedReleaseFeedClient(
             options.StateDirectoryPath, _clock, requiredDownloadUrlPrefix: options.RequiredDownloadUrlPrefix));
         var builder = new StaticMessageBus.Builder(auditRecorder, Events)
-            .RegisterPlatformHandlers(_tokens, _sessions, _transitions, updateFeed);
+            .RegisterPlatformHandlers(_tokens, _sessions, _transitions, preferences, updateFeed);
 
         var version = overrides.VersionProvider ?? new RunningMacOsVersionProvider();
         var sources = overrides.PostureSources ?? MacPostureSources.CreateDefaultSources(version);
@@ -134,12 +138,12 @@ public sealed class SwitchBoardRuntime : IAsyncDisposable
         _configuration = new(location, _clock);
         var assets = new SqliteMaterializedAssetRepository(location);
         var compiler = new MihomoConfigCompiler(new MihomoConfigVerifier());
-        var configuration = new NetworkConfigHandlers(_configuration, compiler, assets, supervisor, _monitor,
-            Events, _clock, options.ProviderRootPath, new MihomoConfigImporter());
-        var engine = new EngineHandlers(configuration, supervisor, _monitor, Events, _clock);
+        _configHandlers = new NetworkConfigHandlers(_configuration, compiler, assets, supervisor, _monitor,
+            Events, _clock, options.ProviderRootPath, new MihomoConfigImporter(), auditRecorder);
+        var engine = new EngineHandlers(_configHandlers, supervisor, _monitor, Events, _clock);
         NetworkReadiness = engine;
         var ownedInstallationRoot = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.StateDirectoryPath)));
-        var network = new NetworkApplicationServices(configuration,
+        var network = new NetworkApplicationServices(_configHandlers,
             new AssetHandlers(_configuration, assets, fetcher, supervisor, _clock, options.StagingDirectoryPath,
                 (kind, name, format) => ProviderFileName(options.ProviderRootPath, kind, name, format),
                 new MacLocalAssetFileOpener(), ownedInstallationRoot, ScanRuleProviderForGeodata),
@@ -297,10 +301,12 @@ public sealed class SwitchBoardRuntime : IAsyncDisposable
         try
         {
             await _polling;
+            await _configHandlers.DrainAsync();
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
         finally
         {
+            await _configHandlers.DrainAsync();
             _ownedFetcher?.Dispose();
             _ownedProbe?.Dispose();
             _ownedUpdateFeed?.Dispose();

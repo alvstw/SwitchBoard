@@ -95,7 +95,7 @@ function EngineRuntimeHeader({
     {!running && !hasActiveConfig && status.supervisorReachable &&
       <p className="text-xs">
         {hasCapability(session, 'network.config.write')
-          ? <>No active configuration yet. <button type="button" className="underline text-ink" onClick={onOpenConfig}>Build or import Revision 1 on Config</button> to start the engine.</>
+          ? <>No active configuration yet. <button type="button" className="underline text-ink" onClick={onOpenConfig}>Build or import Revision 1 on Routing</button> to start the engine.</>
           : 'No active configuration yet.'}
       </p>}
     {result && !result.ok && <RefusalBanner action="Engine control" error={result.error} />}
@@ -231,7 +231,7 @@ function GlobalRoutingCard({
       </div>}
     {!configuredTarget && globalRouting &&
       <div className="notice tone-warn text-xs">
-        <span>No default Global target is configured{selectedTarget ? <> (live selection: <strong>{selectedTarget}</strong>)</> : ''}. Set a Global target in Config and apply, or switch live below.</span>
+        <span>No default Global target is configured{selectedTarget ? <> (live selection: <strong>{selectedTarget}</strong>)</> : ''}. Set a Global target on Routing and apply, or switch live below.</span>
       </div>}
     {!engineRunning && <p className="text-xs">Start the engine to switch the active Global target live.</p>}
     {switchStatus && <div role="status" className="notice tone-ok text-xs">
@@ -241,7 +241,7 @@ function GlobalRoutingCard({
     {switchError && <RefusalBanner action="Switch Global target" error={switchError} />}
 
     {!globalRouting ? <p className="text-xs">Loading Global routing candidates…</p>
-      : !candidates.length ? <p className="text-xs">No proxy groups or proxies configured. Add one in Config to route Global traffic.</p>
+      : !candidates.length ? <p className="text-xs">No proxy groups or proxies configured. Add one on Routing to route Global traffic.</p>
       : <div className="space-y-2.5">
       {groupCandidates.length > 0 && <div className="space-y-1.5">
         <small className="block text-[11px] uppercase tracking-wide">Proxy groups ({groupCandidates.length})</small>
@@ -357,7 +357,7 @@ export function EnginePage({ navigate }: PageProps) {
           status={status}
           disabled={connection !== 'live' || !network.fresh}
           refresh={refreshLive}
-          onOpenConfig={() => { navigate('config') }}
+          onOpenConfig={() => { navigate('routing') }}
         />
       </div>
 
@@ -374,8 +374,8 @@ export function EnginePage({ navigate }: PageProps) {
           </div>
           <div className="actions">
             <Button variant="ghost" tooltip={tips.engine.openRecovery} onClick={() => { navigate('recovery') }}>Recovery &amp; Guard →</Button>
-            <Button variant="ghost" tooltip={tips.engine.openConfig} tooltipAlign="end" onClick={() => { navigate('config') }}>
-              {hasActiveConfig ? 'Edit config →' : 'Set up config →'}
+            <Button variant="ghost" tooltip={tips.engine.openConfig} tooltipAlign="end" onClick={() => { navigate('routing') }}>
+              {hasActiveConfig ? 'Edit routing →' : 'Set up routing →'}
             </Button>
           </div>
         </div>
@@ -449,8 +449,8 @@ export function EnginePage({ navigate }: PageProps) {
         </div>
 
         {!hasActiveConfig && <div className="between gap-3 pt-1">
-          <p className="text-xs">No active configuration applied yet. Build or import Revision 1 on Config to start the engine.</p>
-          {canWriteConfig && <Button variant="primary" onClick={() => { navigate('config') }}>Configure Revision 1 →</Button>}
+          <p className="text-xs">No active configuration applied yet. Build or import Revision 1 on Routing to start the engine.</p>
+          {canWriteConfig && <Button variant="primary" onClick={() => { navigate('routing') }}>Configure Revision 1 →</Button>}
         </div>}
 
         {cfg && cfg.warnings.length > 0 && <div className="space-y-1 pt-1">
@@ -468,7 +468,7 @@ export function EnginePage({ navigate }: PageProps) {
       engineRunning={status.enginePhase === 'Running'}
       disabled={connection !== 'live' || !routingMap.fresh}
       onRefreshLive={refreshLive}
-      onOpenConfig={() => { navigate('config') }}
+      onOpenConfig={() => { navigate('routing') }}
     />}
 
     {(status || liveGroups.length > 0) && <ProxyGroupsPanel
@@ -478,7 +478,7 @@ export function EnginePage({ navigate }: PageProps) {
       controls={controls}
       latencies={latencies}
       routingScope={engineScope}
-      onOpenConfig={() => { navigate('config') }}
+      onOpenConfig={() => { navigate('routing') }}
     />}
 
     {hasActiveConfig ? <>
@@ -490,10 +490,10 @@ export function EnginePage({ navigate }: PageProps) {
         disabled={!routingMap.fresh}
         initialView="list"
         readOnly
-        onOpenConfig={() => { navigate('config') }}
+        onOpenConfig={() => { navigate('routing') }}
       />}
-    </> : status && <Card title="Active rules" actions={<Button variant="ghost" onClick={() => { navigate('config') }}>Set up config →</Button>}>
-      <p className="text-xs">No active rules yet. Build or import Revision 1 on Config to inspect active routing rules.</p>
+    </> : status && <Card title="Active rules" actions={<Button variant="ghost" onClick={() => { navigate('routing') }}>Set up routing →</Button>}>
+      <p className="text-xs">No active rules yet. Build or import Revision 1 on Routing to inspect active routing rules.</p>
     </Card>}
   </div>
 }

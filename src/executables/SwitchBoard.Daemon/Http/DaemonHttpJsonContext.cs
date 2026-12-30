@@ -12,6 +12,7 @@ using SwitchBoard.Network.Contracts.Routing;
 using SwitchBoard.Platform.Abstractions;
 using SwitchBoard.Platform.Contracts.Access;
 using SwitchBoard.Platform.Contracts.Audit;
+using SwitchBoard.Platform.Contracts.Preferences;
 
 namespace SwitchBoard.Daemon.Http;
 
@@ -57,6 +58,7 @@ internal sealed record ControlSelectRequest(string GroupName, string ProxyName);
 internal sealed record SelectGlobalTargetRequest(string Target);
 internal sealed record ModeRequest(RecoveryMode Mode);
 internal sealed record ApprovalRequest(string SeenDigest);
+internal sealed record UpdatePreferencesRequest(string TimeZone);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true, AllowDuplicateProperties = false, MaxDepth = 32,
@@ -82,6 +84,8 @@ internal sealed record ApprovalRequest(string SeenDigest);
 [JsonSerializable(typeof(SelectGlobalTargetRequest))]
 [JsonSerializable(typeof(ModeRequest))]
 [JsonSerializable(typeof(ApprovalRequest))]
+[JsonSerializable(typeof(UpdatePreferencesRequest))]
+[JsonSerializable(typeof(UserPreferencesDto))]
 [JsonSerializable(typeof(TestExitDelayCommand))]
 [JsonSerializable(typeof(QueryAuditLogQuery))]
 [JsonSerializable(typeof(ListConfigRevisionsQuery))]

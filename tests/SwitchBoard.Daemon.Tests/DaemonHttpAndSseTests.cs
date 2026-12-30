@@ -102,6 +102,8 @@ public sealed class DaemonHttpAndSseTests
         Assert.Equal(permission == Administer, grants.Contains("network.config.import"));
         Assert.Equal(permission == Administer, grants.Contains("platform.update.check"));
         Assert.Contains("platform.update.read", grants);
+        Assert.Contains("platform.preferences.read", grants);
+        Assert.Equal(permission == Administer, grants.Contains("platform.preferences.write"));
         Assert.Equal(permission >= Operate, grants.Contains("machine.posture.scan"));
         await app.JsonAsync(Post, "/v1/machine/posture/scan", caller, expected: permission >= Operate ? OK : Forbidden);
         await app.JsonAsync(Get, "/v1/machine/tampering/sets/LaunchItems/members", caller, expected: permission == Administer ? OK : Forbidden);
@@ -126,6 +128,53 @@ public sealed class DaemonHttpAndSseTests
         await app.JsonAsync(Get, Auth + "/me", target);
         await app.JsonAsync(Delete, $"{Tokens}/{target.Token.Id:D}", caller, expected: allowed ? OK : Forbidden);
         await app.JsonAsync(Get, Auth + "/me", target, expected: allowed ? Unauthorized : OK);
+    }
+
+    [Fact]
+    public async Task PreferencesReadWriteValidateAuditAndPublishStreamEvent()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        var observe = await app.IssueAsync(Observe);
+        var operate = await app.IssueAsync(Operate);
+        var admin = await app.IssueAsync(Administer);
+        const string path = "/v1/platform/preferences";
+
+        var initial = await app.JsonAsync(Get, path, observe);
+        Assert.Equal("Local", initial.GetProperty("timeZone").GetString());
+        Assert.Equal(JsonValueKind.Null, initial.GetProperty("updatedAtUtc").ValueKind);
+        Assert.True(initial.TryGetProperty("streamWatermark", out _));
+
+        await app.JsonAsync(Put, path, observe, new { timeZone = "Asia/Taipei" }, Forbidden);
+        await app.JsonAsync(Put, path, operate, new { timeZone = "Asia/Taipei" }, Forbidden);
+
+        var invalid = await app.JsonAsync(Put, path, admin, new { timeZone = "Mars/Olympus" }, BadRequest);
+        Assert.Equal("InvalidValue", invalid.GetProperty("code").GetString());
+
+        var nonce = (await app.Runtime.Bus.SendAsync(
+            new IssueLoginNonceCommand(new ActorDto(ActorKind.LocalOperator, "uid:501", Administer)))).Value;
+        using var login = await app.SendAsync(Post, Auth + "/exchange", body: new { nonce = nonce.Nonce });
+        var cookie = Assert.Single(login.Headers.GetValues("Set-Cookie")).Split(';', 2)[0];
+        await app.JsonAsync(Put, path, body: new { timeZone = "UTC" }, cookie: cookie, expected: Forbidden);
+
+        using var streamResponse = await app.SendAsync(Get, Events, observe);
+        Assert.Equal(OK, streamResponse.StatusCode);
+        using var stream = new StreamReader(await streamResponse.Content.ReadAsStreamAsync());
+        await FrameAsync(stream, "stream.connected");
+
+        var saved = await app.JsonAsync(Put, path, admin, new { timeZone = "Asia/Taipei" });
+        Assert.Equal("Asia/Taipei", saved.GetProperty("timeZone").GetString());
+        Assert.Equal(JsonValueKind.String, saved.GetProperty("updatedAtUtc").ValueKind);
+
+        await FrameAsync(stream, "platform.preferences.changed");
+
+        var reread = await app.JsonAsync(Get, path, observe);
+        Assert.Equal("Asia/Taipei", reread.GetProperty("timeZone").GetString());
+
+        var audit = await app.JsonAsync(Get, "/v1/platform/audit?afterSequence=0&limit=50", admin);
+        Assert.Contains(audit.GetProperty("entries").EnumerateArray(),
+            entry => entry.GetProperty("actionKind").GetString() == "PreferencesUpdated"
+                && entry.GetProperty("succeeded").GetBoolean()
+                && entry.GetProperty("detail").GetString() == "timezone=Asia/Taipei");
     }
 
     [Theory]
@@ -197,10 +246,16 @@ public sealed class DaemonHttpAndSseTests
         Assert.Equal(Accepted, accepted.StatusCode);
         var operation = await accepted.Content.ReadFromJsonAsync<JsonElement>();
         var id = operation.GetProperty("operationId").GetGuid();
+        Assert.Equal("Pending", operation.GetProperty("outcome").GetString());
         var path = $"{config}/operations/{id:D}";
         Assert.Equal(path, accepted.Headers.Location?.OriginalString);
+        var immediateRetry = await app.JsonAsync(Put, config, admin, candidate, Accepted);
+        Assert.Equal(id, immediateRetry.GetProperty("operationId").GetGuid());
+        var settled = await app.WaitForOperationAsync(id, admin);
+        Assert.Equal("Committed", settled.GetProperty("outcome").GetString());
         var retry = await app.JsonAsync(Put, config, admin, candidate, Accepted);
         Assert.Equal(id, retry.GetProperty("operationId").GetGuid());
+        Assert.Equal("Committed", retry.GetProperty("outcome").GetString());
         var stale = await app.JsonAsync(Put, config, admin, app.Candidate(key: "stale", revision: 0), Conflict);
         Assert.Equal("Conflict", stale.GetProperty("code").GetString());
         var conflict = await app.JsonAsync(Put, config, admin, app.Candidate(revision: 1, summary: "change"), Conflict);

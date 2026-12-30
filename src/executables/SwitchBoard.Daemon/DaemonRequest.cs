@@ -38,9 +38,16 @@ internal sealed class DaemonRequest(IMessageBus bus, ControlActionContext contex
         new(input.CanonicalSnapshotJson, input.Summary, context, input.NewSecretPayloads, input.ExpectedActiveRevision,
             input.ClientRequestKey, input.SecretChanges);
 
+    internal BeginApplyNetworkConfigCommand BeginApplyCommand(ApplyConfigRequest input) =>
+        new(input.CanonicalSnapshotJson, input.Summary, context, input.NewSecretPayloads, input.ExpectedActiveRevision,
+            input.ClientRequestKey, input.SecretChanges);
+
     internal ValueTask<Result<string>> Apply(ApplyConfigRequest input) => Send(ApplyCommand(input));
 
     internal RollbackNetworkConfigCommand RollbackCommand(RollbackRequest input) =>
+        new(input.TargetRevision, context, input.ExpectedActiveRevision, input.ClientRequestKey);
+
+    internal BeginRollbackNetworkConfigCommand BeginRollbackCommand(RollbackRequest input) =>
         new(input.TargetRevision, context, input.ExpectedActiveRevision, input.ClientRequestKey);
 
     internal ValueTask<Result<string>> Rollback(RollbackRequest input) => Send(RollbackCommand(input));

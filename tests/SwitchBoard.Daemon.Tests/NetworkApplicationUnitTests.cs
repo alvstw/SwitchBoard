@@ -756,6 +756,326 @@ public sealed class NetworkApplicationUnitTests : IDisposable
         Assert.Single(_supervisor.Delays);
     }
 
+    [Fact]
+    public async Task BeginApplyConfigAsyncReturnsPendingWhileBlockedRejectsConcurrentKeyReplaysSameKeyAndAuditsCompletion()
+    {
+        await InitializeAsync();
+        var audit = new RecordingAudit();
+        var config = new NetworkConfigHandlers(_store, new MihomoConfigCompiler(new MihomoConfigVerifier()),
+            new SqliteMaterializedAssetRepository(_location), _supervisor, _monitor, _events, _clock,
+            Path.Combine(_root, "providers"), audit: audit);
+        var stream = _events.Subscribe(Observe).Value.GetAsyncEnumerator();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<Result<SupervisorStatusSnapshot>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _supervisor.OnSubmit = async (revision, ct) =>
+        {
+            entered.TrySetResult();
+            return await release.Task.WaitAsync(ct);
+        };
+        _supervisor.OnGetStatus = _ => ValueTask.FromResult<Result<SupervisorStatusSnapshot>>(new SupervisorStatusSnapshot(
+            EnginePhase.Running, ConfigRevisionPhase.Validating, GuardPhase.Open, 0, 0, 123, 0, 1, 1, 0,
+            null, null, null, EngineFaultKind.None, 1, 1, "Pending", null));
+
+        var candidate = Candidate();
+        var first = new BeginApplyNetworkConfigCommand(candidate.CanonicalSnapshotJson, candidate.Summary,
+            _context, ExpectedActiveRevision: 0, ClientRequestKey: "async-one");
+        var accepted = await config.BeginApplyConfigAsync(first);
+        Assert.True(accepted.IsSuccess, accepted.IsFailure ? accepted.Error.Message : null);
+        Assert.Equal(ConfigApplyOutcome.Pending, accepted.Value.Outcome);
+        Assert.Equal(1, accepted.Value.CandidateRevision);
+        Assert.Equal(0, accepted.Value.ActiveRevision);
+
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var inflight = (await config.GetConfigOperationAsync(new(accepted.Value.OperationId))).Value;
+        Assert.Equal("Validating", inflight.Phase);
+        Assert.Equal(ConfigApplyOutcome.Pending, inflight.Outcome);
+
+        var concurrent = await config.BeginApplyConfigAsync(first with { ClientRequestKey = "async-two" });
+        Assert.IsType<ConflictError>(concurrent.Error);
+
+        var replay = await config.BeginApplyConfigAsync(first);
+        Assert.True(replay.IsSuccess);
+        Assert.Equal(accepted.Value.OperationId, replay.Value.OperationId);
+        Assert.Equal(ConfigApplyOutcome.Pending, replay.Value.Outcome);
+        Assert.Equal(1, _supervisor.Submissions);
+
+        release.SetResult(new SupervisorStatusSnapshot(
+            EnginePhase.Running, ConfigRevisionPhase.Committed, GuardPhase.Open, 1, 0, 123, 0, 1, 1, 0,
+            null, null, null, EngineFaultKind.None, null, 1, "Committed", null));
+
+        var settled = await WaitForUnitOperationAsync(config, accepted.Value.OperationId);
+        Assert.Equal(ConfigApplyOutcome.Committed, settled.Outcome);
+        Assert.Contains(audit.Events, e => e.ActionKind == ControlActionKind.ConfigurationApplied && e.Succeeded);
+
+        Assert.True(await stream.MoveNextAsync());
+        Assert.Equal("network.config", stream.Current.EventKind);
+        await stream.DisposeAsync();
+
+        _supervisor.OnSubmit = null;
+        _supervisor.OnGetStatus = null;
+        var next = await config.BeginApplyConfigAsync(first with { ExpectedActiveRevision = 1, ClientRequestKey = "async-two" });
+        Assert.True(next.IsSuccess, next.IsFailure ? next.Error.Message : null);
+        Assert.Equal(ConfigApplyOutcome.Committed, (await WaitForUnitOperationAsync(config, next.Value.OperationId)).Outcome);
+        await config.DrainAsync();
+    }
+
+    [Fact]
+    public async Task BeginApplyConfigAsyncRetiresDefinitivePreStageRefusalInBackground()
+    {
+        await InitializeAsync();
+        var audit = new RecordingAudit();
+        var config = new NetworkConfigHandlers(_store, new MihomoConfigCompiler(new MihomoConfigVerifier()),
+            new SqliteMaterializedAssetRepository(_location), _supervisor, _monitor, _events, _clock,
+            Path.Combine(_root, "providers"), audit: audit);
+        var stream = _events.Subscribe(Observe).Value.GetAsyncEnumerator();
+        _supervisor.OverrideActiveRevision = 0;
+        _supervisor.OverrideLastRevision = 0;
+        _supervisor.OverrideLastOutcome = "Committed";
+        _supervisor.SubmitFailure = new ValidationFailedError("Root rejected candidate before staging.");
+
+        var candidate = Candidate();
+        var accepted = await config.BeginApplyConfigAsync(new(candidate.CanonicalSnapshotJson, candidate.Summary,
+            _context, ExpectedActiveRevision: 0, ClientRequestKey: "prestage-fail"));
+        Assert.True(accepted.IsSuccess);
+        Assert.Equal(ConfigApplyOutcome.Pending, accepted.Value.Outcome);
+
+        var settled = await WaitForUnitOperationAsync(config, accepted.Value.OperationId);
+        Assert.Equal(ConfigApplyOutcome.Rejected, settled.Outcome);
+        Assert.Empty((await _store.ListPendingOperationsAsync()).Value);
+        Assert.False(Assert.Single((await _store.ListRevisionsAsync(10)).Value).MaterializedOnRoot);
+        Assert.Contains(audit.Events, e => e.ActionKind == ControlActionKind.ConfigurationApplied && !e.Succeeded);
+        Assert.True(await stream.MoveNextAsync());
+        Assert.Equal("network.config", stream.Current.EventKind);
+        await stream.DisposeAsync();
+        await config.DrainAsync();
+    }
+
+    [Fact]
+    public async Task BeginApplyConfigAsyncPollsUntilSupervisorSettlesAfterTimeout()
+    {
+        await InitializeAsync();
+        var audit = new RecordingAudit();
+        var config = new NetworkConfigHandlers(_store, new MihomoConfigCompiler(new MihomoConfigVerifier()),
+            new SqliteMaterializedAssetRepository(_location), _supervisor, _monitor, _events, _clock,
+            Path.Combine(_root, "providers"), audit: audit);
+        var statusReads = 0;
+        _supervisor.SubmitFailure = new TimeoutError("IPC deadline elapsed.");
+        _supervisor.OnGetStatus = _ =>
+        {
+            var read = Interlocked.Increment(ref statusReads);
+            return ValueTask.FromResult<Result<SupervisorStatusSnapshot>>(read <= 1
+                ? new SupervisorStatusSnapshot(EnginePhase.Running, ConfigRevisionPhase.RollingBack, GuardPhase.Open,
+                    0, 0, 123, 0, 1, 1, 0, null, null, null, EngineFaultKind.None, 1, 1, "Pending", null)
+                : new SupervisorStatusSnapshot(EnginePhase.Running, ConfigRevisionPhase.RolledBack, GuardPhase.Open,
+                    0, 0, 123, 0, 1, 1, 0, null, null, null, EngineFaultKind.None, null, 1, "RolledBack", null));
+        };
+
+        var candidate = Candidate();
+        var accepted = await config.BeginApplyConfigAsync(new(candidate.CanonicalSnapshotJson, candidate.Summary,
+            _context, ExpectedActiveRevision: 0, ClientRequestKey: "timeout-settle"));
+        Assert.True(accepted.IsSuccess);
+        Assert.Equal(ConfigApplyOutcome.Pending, accepted.Value.Outcome);
+
+        var settled = await WaitForUnitOperationAsync(config, accepted.Value.OperationId);
+        Assert.Equal(ConfigApplyOutcome.RolledBack, settled.Outcome);
+        Assert.True(statusReads >= 2);
+        Assert.Contains(audit.Events, e => e.ActionKind == ControlActionKind.ConfigurationApplied && !e.Succeeded);
+        await config.DrainAsync();
+    }
+
+    [Fact]
+    public async Task DrainAsyncCancelsInFlightBackgroundApplyReleasesLockAndPreservesPendingOperation()
+    {
+        await InitializeAsync();
+        var config = new NetworkConfigHandlers(_store, new MihomoConfigCompiler(new MihomoConfigVerifier()),
+            new SqliteMaterializedAssetRepository(_location), _supervisor, _monitor, _events, _clock,
+            Path.Combine(_root, "providers"));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _supervisor.OnSubmit = async (_, ct) =>
+        {
+            entered.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                throw new InvalidOperationException("Unreachable.");
+            }
+            catch (OperationCanceledException)
+            {
+                canceled.TrySetResult();
+                throw;
+            }
+        };
+
+        var candidate = Candidate();
+        var accepted = await config.BeginApplyConfigAsync(new(candidate.CanonicalSnapshotJson, candidate.Summary,
+            _context, ExpectedActiveRevision: 0, ClientRequestKey: "drain-cancel"));
+        Assert.True(accepted.IsSuccess);
+        Assert.Equal(ConfigApplyOutcome.Pending, accepted.Value.Outcome);
+
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await config.DrainAsync();
+        await canceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var pending = (await _store.ListPendingOperationsAsync()).Value;
+        Assert.Equal(accepted.Value.OperationId, Assert.Single(pending).OperationId);
+
+        var lockCheck = await _monitor.BeginPlannedAsync(configuration: false, failImmediatelyIfBusy: true, CancellationToken.None);
+        Assert.True(lockCheck.IsSuccess);
+        await lockCheck.Value.DisposeAsync();
+
+        var afterDrain = await config.BeginApplyConfigAsync(new(candidate.CanonicalSnapshotJson, candidate.Summary,
+            _context, ExpectedActiveRevision: 0, ClientRequestKey: "after-drain"));
+        Assert.IsType<UnavailableError>(afterDrain.Error);
+    }
+
+    [Fact]
+    public async Task BeginRollbackConfigAsyncReturnsPendingAndCompletesAsynchronouslyWithAudit()
+    {
+        await InitializeAsync();
+        var audit = new RecordingAudit();
+        var config = new NetworkConfigHandlers(_store, new MihomoConfigCompiler(new MihomoConfigVerifier()),
+            new SqliteMaterializedAssetRepository(_location), _supervisor, _monitor, _events, _clock,
+            Path.Combine(_root, "providers"), audit: audit);
+        await CommitAsync(Candidate() with { ExpectedActiveRevision = 0 });
+        await CommitAsync(Candidate() with { ExpectedActiveRevision = 1 });
+
+        var stream = _events.Subscribe(Observe).Value.GetAsyncEnumerator();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<Result<SupervisorStatusSnapshot>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _supervisor.OnRollback = async (_, ct) =>
+        {
+            entered.TrySetResult();
+            return await release.Task.WaitAsync(ct);
+        };
+
+        var accepted = await config.BeginRollbackConfigAsync(new(1, _context, ExpectedActiveRevision: 2, ClientRequestKey: "rb-async"));
+        Assert.True(accepted.IsSuccess, accepted.IsFailure ? accepted.Error.Message : null);
+        Assert.Equal(ConfigApplyOutcome.Pending, accepted.Value.Outcome);
+        Assert.Equal(1, accepted.Value.CandidateRevision);
+        Assert.Equal(2, accepted.Value.ActiveRevision);
+
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        release.SetResult(new SupervisorStatusSnapshot(
+            EnginePhase.Running, ConfigRevisionPhase.RolledBack, GuardPhase.Open, 1, 0, 123, 0, 1, 2, 0,
+            null, null, null, EngineFaultKind.None, null, 1, "RolledBack", null));
+
+        var settled = await WaitForUnitOperationAsync(config, accepted.Value.OperationId);
+        Assert.Equal(ConfigApplyOutcome.RolledBack, settled.Outcome);
+        Assert.Equal(1, (await _store.GetRevisionStateAsync()).Value.ActiveRevisionNumber);
+        Assert.Contains(audit.Events, e => e.ActionKind == ControlActionKind.ConfigurationRolledBack && e.Succeeded);
+        Assert.True(await stream.MoveNextAsync());
+        Assert.Equal("network.config", stream.Current.EventKind);
+        await stream.DisposeAsync();
+        await config.DrainAsync();
+    }
+
+    [Fact]
+    public async Task RollbackConfigAsyncAndBeginRollbackConfigAsyncRecordRollbackFailedWithoutAdvancingActiveRevision()
+    {
+        await InitializeAsync();
+        var audit = new RecordingAudit();
+        var config = new NetworkConfigHandlers(_store, new MihomoConfigCompiler(new MihomoConfigVerifier()),
+            new SqliteMaterializedAssetRepository(_location), _supervisor, _monitor, _events, _clock,
+            Path.Combine(_root, "providers"), audit: audit);
+        await CommitAsync(Candidate() with { ExpectedActiveRevision = 0 });
+        await CommitAsync(Candidate() with { ExpectedActiveRevision = 1 });
+
+        _supervisor.OnRollback = (_, _) => ValueTask.FromResult<Result<SupervisorStatusSnapshot>>(
+            new SupervisorStatusSnapshot(EnginePhase.Faulted, ConfigRevisionPhase.RollbackFailed, GuardPhase.FaultedOpen,
+                2, 1, null, 0, 1, 3, 0, null, null, null, EngineFaultKind.None, null, 1, "RollbackFailed", null));
+
+        var syncResult = await config.RollbackConfigAsync(new(1, _context, ExpectedActiveRevision: 2, ClientRequestKey: "rb-fail-sync"));
+        Assert.True(syncResult.IsSuccess, syncResult.IsFailure ? syncResult.Error.Message : null);
+        Assert.Equal(ConfigApplyOutcome.RollbackFailed, syncResult.Value.Outcome);
+        Assert.Equal(2, (await _store.GetRevisionStateAsync()).Value.ActiveRevisionNumber);
+        var syncOp = (await config.GetConfigOperationAsync(new(syncResult.Value.OperationId))).Value;
+        Assert.Equal(ConfigApplyOutcome.RollbackFailed, syncOp.Outcome);
+        Assert.False(string.IsNullOrWhiteSpace(syncOp.Detail));
+        Assert.Empty(audit.Events);
+
+        var stream = _events.Subscribe(Observe).Value.GetAsyncEnumerator();
+        var accepted = await config.BeginRollbackConfigAsync(new(1, _context, ExpectedActiveRevision: 2, ClientRequestKey: "rb-fail-async"));
+        Assert.True(accepted.IsSuccess, accepted.IsFailure ? accepted.Error.Message : null);
+        Assert.Equal(ConfigApplyOutcome.Pending, accepted.Value.Outcome);
+
+        var settled = await WaitForUnitOperationAsync(config, accepted.Value.OperationId);
+        Assert.Equal(ConfigApplyOutcome.RollbackFailed, settled.Outcome);
+        Assert.False(string.IsNullOrWhiteSpace(settled.Detail));
+        Assert.Equal(2, (await _store.GetRevisionStateAsync()).Value.ActiveRevisionNumber);
+        Assert.Contains(audit.Events, e => e.ActionKind == ControlActionKind.ConfigurationRolledBack && !e.Succeeded);
+        Assert.True(await stream.MoveNextAsync());
+        Assert.Equal("network.config", stream.Current.EventKind);
+        await stream.DisposeAsync();
+        await config.DrainAsync();
+    }
+
+    [Fact]
+    public async Task ReadOperationAsyncKeepsVerifyingAndRollingBackPhasesMonotonicWhileBackgroundRunFinalizes()
+    {
+        await InitializeAsync();
+        var config = new NetworkConfigHandlers(_store, new MihomoConfigCompiler(new MihomoConfigVerifier()),
+            new SqliteMaterializedAssetRepository(_location), _supervisor, _monitor, _events, _clock,
+            Path.Combine(_root, "providers"));
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<Result<SupervisorStatusSnapshot>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var currentStatus = new SupervisorStatusSnapshot(
+            EnginePhase.Running, ConfigRevisionPhase.Committed, GuardPhase.Open, 1, 0, 123, 0, 1, 1, 0,
+            null, null, null, EngineFaultKind.None, null, 1, "Committed", null);
+        _supervisor.OnSubmit = async (_, ct) =>
+        {
+            entered.TrySetResult();
+            return await release.Task.WaitAsync(ct);
+        };
+        _supervisor.OnGetStatus = _ => ValueTask.FromResult<Result<SupervisorStatusSnapshot>>(currentStatus);
+
+        var candidate = Candidate();
+        var accepted = await config.BeginApplyConfigAsync(new(candidate.CanonicalSnapshotJson, candidate.Summary,
+            _context, ExpectedActiveRevision: 0, ClientRequestKey: "monotonic-finalize"));
+        Assert.True(accepted.IsSuccess, accepted.IsFailure ? accepted.Error.Message : null);
+
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var verifying = (await config.GetConfigOperationAsync(new(accepted.Value.OperationId))).Value;
+        Assert.Equal(ConfigApplyOutcome.Pending, verifying.Outcome);
+        Assert.Equal("Verifying", verifying.Phase);
+        Assert.Equal((long)ConfigRevisionPhase.Verifying, verifying.OperationVersion);
+
+        currentStatus = new SupervisorStatusSnapshot(
+            EnginePhase.Running, ConfigRevisionPhase.RolledBack, GuardPhase.Open, 0, 0, 123, 0, 1, 1, 0,
+            null, null, null, EngineFaultKind.None, null, 1, "RolledBack", null);
+        var rollingBack = (await config.GetConfigOperationAsync(new(accepted.Value.OperationId))).Value;
+        Assert.Equal(ConfigApplyOutcome.Pending, rollingBack.Outcome);
+        Assert.Equal("RollingBack", rollingBack.Phase);
+        Assert.Equal((long)ConfigRevisionPhase.RollingBack, rollingBack.OperationVersion);
+
+        release.SetResult(new SupervisorStatusSnapshot(
+            EnginePhase.Running, ConfigRevisionPhase.Committed, GuardPhase.Open, 1, 0, 123, 0, 1, 1, 0,
+            null, null, null, EngineFaultKind.None, null, 1, "Committed", null));
+        Assert.Equal(ConfigApplyOutcome.Committed, (await WaitForUnitOperationAsync(config, accepted.Value.OperationId)).Outcome);
+        await config.DrainAsync();
+    }
+
+    private async Task<ConfigOperationStatusDto> WaitForUnitOperationAsync(NetworkConfigHandlers config, Guid operationId)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            var status = await config.GetConfigOperationAsync(new(operationId));
+            Assert.True(status.IsSuccess, status.IsFailure ? status.Error.Message : null);
+            if (status.Value.Outcome != ConfigApplyOutcome.Pending)
+            {
+                return status.Value;
+            }
+
+            if (elapsed.Elapsed >= TimeSpan.FromSeconds(5))
+            {
+                Assert.Fail($"Operation {operationId:D} remained Pending after 5s.");
+            }
+
+            await Task.Delay(20);
+        }
+    }
+
     private async Task<ConfigApplyResultDto> CommitAsync(ApplyNetworkConfigCommand command)
     {
         var applied = await _config.ApplyConfigAsync(command);
@@ -850,6 +1170,9 @@ public sealed class NetworkApplicationUnitTests : IDisposable
         public Error? TransportSizeFailure { get; set; }
         public Error? SubmitFailure { get; set; }
         public Error? StatusFailure { get; set; }
+        public Func<long, CancellationToken, ValueTask<Result<SupervisorStatusSnapshot>>>? OnSubmit { get; set; }
+        public Func<CancellationToken, ValueTask<Result<SupervisorStatusSnapshot>>>? OnGetStatus { get; set; }
+        public Func<long?, CancellationToken, ValueTask<Result<SupervisorStatusSnapshot>>>? OnRollback { get; set; }
         public string? OverrideLastOutcome { get; set; }
         public long? OverrideLastRevision { get; set; }
         public long? OverrideActiveRevision { get; set; }
@@ -867,6 +1190,7 @@ public sealed class NetworkApplicationUnitTests : IDisposable
         public ValueTask<Result<SupervisorStatusSnapshot>> GetStatusAsync(CancellationToken ct)
         {
             Calls.Add("status");
+            if (OnGetStatus is { } onGetStatus) return onGetStatus(ct);
             return StatusFailure is { } failure
                 ? ValueTask.FromResult<Result<SupervisorStatusSnapshot>>(failure)
                 : ValueTask.FromResult<Result<SupervisorStatusSnapshot>>(Status);
@@ -885,6 +1209,7 @@ public sealed class NetworkApplicationUnitTests : IDisposable
             string digest, string canonicalSnapshotJson, IReadOnlyDictionary<Guid, string>? resolvedSecrets, CancellationToken ct)
         {
             Submissions++;
+            if (OnSubmit is { } onSubmit) return onSubmit(revision, ct);
             if (SubmitFailure is { } failure)
             {
                 return ValueTask.FromResult<Result<SupervisorStatusSnapshot>>(failure);
@@ -922,7 +1247,7 @@ public sealed class NetworkApplicationUnitTests : IDisposable
         public ValueTask<UnitResult> ReloadEngineAsync(CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<UnitResult> UnsealIdempotentlyAsync(CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<Result<SupervisorStatusSnapshot>> RollbackRevisionAsync(long? revision, CancellationToken ct) =>
-            throw new NotSupportedException();
+            OnRollback is { } onRollback ? onRollback(revision, ct) : throw new NotSupportedException();
         public ValueTask<Result<IReadOnlyList<SupervisorGeodataEntry>>> GetGeodataStatusAsync(CancellationToken ct) =>
             throw new NotSupportedException();
         public ValueTask<UnitResult> InstallStagedGeodataAsync(GeodataKind kind, string path, string hash,
@@ -938,6 +1263,22 @@ public sealed class NetworkApplicationUnitTests : IDisposable
         public ValueTask<Result<string?>> ReadBaselineDigestAnchorAsync(CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<Result<IReadOnlyDictionary<string, IReadOnlyList<string>>>> ListProxyGroupsAsync(CancellationToken ct) =>
             throw new NotSupportedException();
+    }
+
+    private sealed class RecordingAudit : ISystemAuditRecorder
+    {
+        public List<(ControlActionKind ActionKind, string Target, bool Succeeded, string? Detail)> Events { get; } = [];
+
+        public ValueTask<Result<bool>> RecordSystemEventAsync(
+            ControlActionKind actionKind, string target, bool succeeded, string? detail = null,
+            CancellationToken cancellationToken = default)
+        {
+            lock (Events)
+            {
+                Events.Add((actionKind, target, succeeded, detail));
+            }
+            return ValueTask.FromResult<Result<bool>>(true);
+        }
     }
 
     private sealed class StubHostValidator(UnitResult response) : IOutboundHostValidator

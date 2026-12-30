@@ -33,6 +33,7 @@ using SwitchBoard.Platform.Application.Messaging;
 using SwitchBoard.Platform.Contracts.Access;
 using SwitchBoard.Platform.Domain.Access;
 using SwitchBoard.Platform.Domain.Audit;
+using SwitchBoard.Platform.Domain.Preferences;
 using SwitchBoard.Platform.Internal.Access;
 using SwitchBoard.Platform.Persistence;
 using SwitchBoard.Release;
@@ -191,13 +192,14 @@ public sealed class DddPatternEnforcementTests
         typeof(NetworkConfiguration),
         typeof(ProxyGroup),
         typeof(RecoveryPolicy),
+        typeof(UserPreferences),
         typeof(MachineBaseline),
     ];
 
     public static TheoryData<string, string[]> ExpectedBoundedContextFolders => new()
     {
-        { "src/platform/SwitchBoard.Platform.Domain", ["Access", "Audit"] },
-        { "src/platform/SwitchBoard.Platform.Internal", ["Access", "Audit"] },
+        { "src/platform/SwitchBoard.Platform.Domain", ["Access", "Audit", "Preferences"] },
+        { "src/platform/SwitchBoard.Platform.Internal", ["Access", "Audit", "Preferences"] },
         { "src/modules/Network/SwitchBoard.Network.Domain", ["Configuration", "Connectivity", "Engine", "Routing"] },
         { "src/modules/Network/SwitchBoard.Network.Internal", ["Configuration", "Connectivity", "Engine", "Routing"] },
         { "src/modules/Machine/SwitchBoard.Machine.Domain", ["Posture", "Tampering"] },

@@ -4,6 +4,7 @@ import {
   type Api, type ApiFailure, type ConnectionState, type DomainEvent, type SessionIdentity, type StreamWatermarkDto,
 } from '../api.ts'
 import { hasCapability } from '../lib/permissions.ts'
+import { resolveSystemTimeZone } from '../lib/time.ts'
 import { CliHint, commands } from '../ui/CliHint.tsx'
 import { ConfirmDialog } from '../ui/ConfirmDialog.tsx'
 import { SignInGate } from './SignInGate.tsx'
@@ -15,6 +16,12 @@ interface Ticks {
   configTick: number
   machineTick: number
   platformTick: number
+  preferencesTick: number
+}
+
+export interface DisplayPreferences {
+  timeZone: string
+  updatedAtUtc: string | null
 }
 
 export interface SessionValue extends Ticks {
@@ -24,6 +31,9 @@ export interface SessionValue extends Ticks {
   streamWatermark: StreamWatermarkDto | null
   exposedCount: number | null
   updateAvailable: boolean
+  preferences: DisplayPreferences
+  systemTimeZone: string
+  setPreferences: (next: DisplayPreferences) => void
   logout: () => void
   reconnect: () => void
 }
@@ -36,20 +46,23 @@ export function useSession(): SessionValue {
 }
 
 const initialTicks: Ticks = {
-  eventSequence: 0, networkTick: 0, routingTick: 0, configTick: 0, machineTick: 0, platformTick: 0,
+  eventSequence: 0, networkTick: 0, routingTick: 0, configTick: 0, machineTick: 0, platformTick: 0, preferencesTick: 0,
 }
 
 function invalidate(ticks: Ticks, kind?: DomainEvent): Ticks {
   const all = !kind || kind === 'runtime.alert' || kind === 'ControlAction'
   const config = all || kind.startsWith('network.config') || kind.startsWith('network.assets')
   const routing = config || kind === 'network.routing.changed' || kind === 'network.engine' || kind === 'network.status.changed'
+  const preferences = all || kind === 'platform.preferences.changed'
+  const platform = all || (kind.startsWith('platform.') && kind !== 'platform.preferences.changed')
   return {
     eventSequence: ticks.eventSequence + 1,
     networkTick: ticks.networkTick + Number(all || kind.startsWith('network.')),
     routingTick: ticks.routingTick + Number(routing),
     configTick: ticks.configTick + Number(config),
     machineTick: ticks.machineTick + Number(all || kind.startsWith('machine.')),
-    platformTick: ticks.platformTick + Number(all || kind.startsWith('platform.')),
+    platformTick: ticks.platformTick + Number(platform),
+    preferencesTick: ticks.preferencesTick + Number(preferences),
   }
 }
 
@@ -68,6 +81,8 @@ function LiveSession({ active, end, children }: {
   const [ticks, setTicks] = useState(initialTicks)
   const [exposedCount, setExposed] = useState<number | null>(null)
   const [updateAvailable, setUpdate] = useState(false)
+  const [preferences, setPreferences] = useState<DisplayPreferences>({ timeZone: 'Local', updatedAtUtc: null })
+  const systemTimeZone = useMemo(() => resolveSystemTimeZone(), [])
   const [attempt, setAttempt] = useState(0)
   const [confirmLogout, setConfirmLogout] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
@@ -187,6 +202,17 @@ function LiveSession({ active, end, children }: {
     return () => { current = false }
   }, [api, awaitingStream, session, ticks.platformTick])
 
+  useEffect(() => {
+    if (awaitingStream || !hasCapability(session, 'platform.preferences.read')) return
+    let current = true
+    void api.getUserPreferences().then(result => {
+      if (current && result.ok) {
+        setPreferences({ timeZone: result.data.timeZone, updatedAtUtc: result.data.updatedAtUtc })
+      }
+    })
+    return () => { current = false }
+  }, [api, awaitingStream, session, ticks.preferencesTick])
+
   function logout() {
     setConfirmLogout(true)
   }
@@ -201,7 +227,7 @@ function LiveSession({ active, end, children }: {
     })
   }
   return <SessionContext.Provider value={{
-    ...ticks, session, api, connection, streamWatermark, exposedCount, updateAvailable, logout,
+    ...ticks, session, api, connection, streamWatermark, exposedCount, updateAvailable, preferences, systemTimeZone, setPreferences, logout,
     reconnect: () => { setAttempt(n => n + 1) },
   }}>
     {children}

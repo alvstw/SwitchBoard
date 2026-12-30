@@ -6,7 +6,7 @@ SwitchBoard 1.0 is in alpha (`v1.0.0-alpha.*`) and supports macOS only.
 
 ## Capabilities
 
-- **Managed Network.** Import, validate, and apply `mihomo` (`v1.19.35`) configurations as numbered revisions with rollback. Every candidate configuration is checked against a strict parameter allowlist in a zero-network sandbox before cutover, and proxy credentials stay separate from readable snapshots and exports.
+- **Managed Network.** Import, validate, and apply `mihomo` (`v1.19.36`) configurations as numbered revisions with rollback. Every candidate configuration is checked against a strict parameter allowlist in a zero-network sandbox before cutover, and proxy credentials stay separate from readable snapshots and exports.
 - **Mac security posture.** Read 18 built-in macOS security protections without administrator privileges. Each check reports its status and flags items that could not be read.
 - **Tampering detection.** Track 8 macOS system areas against an operator-approved baseline anchored by a root-owned checkpoint.
 - **Access control and audit trail.** Separate `Observe`, `Operate`, and `Administer` permissions. Every control action is appended to a tamper-evident hash-chained audit trail.
@@ -76,7 +76,7 @@ User guides ship inside every release archive and live in `release/documents/`:
 | --- | --- |
 | [Install](release/documents/INSTALL.md) | Online and offline install, sandbox dry runs, upgrades, rollback, and uninstall |
 | [Operate](release/documents/OPERATING.md) | Dashboard login, configuration revisions, engine control, Mac security checks, tokens, updates, and `switchboard unseal` |
-| [Engine policy](release/documents/ENGINE-POLICY.md) | Permitted and blocked `mihomo v1.19.35` settings on macOS |
+| [Engine policy](release/documents/ENGINE-POLICY.md) | Permitted and blocked `mihomo v1.19.36` settings on macOS |
 | [Legacy 0.3.x removal](release/documents/LEGACY-UNINSTALL.md) | Backing up configuration and removing legacy 0.3.x services before installing 1.0 |
 | [Third-party licenses](release/documents/THIRD-PARTY-LICENSES.md) | Notices for bundled dependencies and `mihomo` |
 

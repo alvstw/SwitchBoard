@@ -67,6 +67,8 @@ internal sealed class ControlDispatcher(IMessageBus bus, TimeProvider clock)
                     var sync = Read<SyncRequest>();
                     return await request.Send(new SyncProviderCommand(sync.Kind, sync.ProviderName, sync.SourceUri,
                         sync.ExpectedSha256Hex, context));
+                case PlatformPreferencesUpdate:
+                    return await request.Send(new UpdateUserPreferencesCommand(Read<UpdatePreferencesRequest>().TimeZone, context));
             }
 
             _ = Read<EmptyRequest>();
@@ -100,6 +102,7 @@ internal sealed class ControlDispatcher(IMessageBus bus, TimeProvider clock)
                 UiIssueLoginNonce => await request.Send(new IssueLoginNonceCommand(actor)),
                 UpdateGetStatus => await request.Send(new GetUpdateStatusQuery()),
                 UpdateCheck => await request.Send(new CheckForUpdateCommand()),
+                PlatformPreferencesGet => await request.Send(new GetUserPreferencesQuery()),
                 _ => new ForbiddenError("Command not permitted."),
             };
         }

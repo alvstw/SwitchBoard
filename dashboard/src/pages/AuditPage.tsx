@@ -1,27 +1,25 @@
 import { useCallback, useEffect, useState } from 'react'
 import type {
-  AccessTokenDto, ApiFailure, ApiResult, AuditEntrySummary, AuditQueryResultDto, AuditSummary,
-  AuditVerificationResultDto, ControlAuditEntryDto, FsmTransitionRecord,
+  ApiResult, AuditEntrySummary, AuditQueryResultDto, AuditSummary, AuditVerificationResultDto,
+  ControlAuditEntryDto, FsmTransitionRecord,
 } from '../api.ts'
 import {
   auditEntrySummary, filterAuditEntries, filterTransitions, knownTransitionMachines,
   latestAuditAfter, mergeTransitionMachines, nextPageSize, olderAuditAfter, pageSizeOptions,
   transitionDetailSummary, transitionMetaLabel, type AuditOutcomeFilter, type PageSizeOption,
 } from '../components/auditAccessModel.ts'
-import { formatShellArg } from '../components/configPresentation.ts'
 import { useSession } from '../frame/SessionContext.tsx'
 import { actionLabels } from '../lib/address.ts'
 import { hasCapability } from '../lib/permissions.ts'
-import { formatUtc, relativeAge } from '../lib/time.ts'
-import { tip, tips } from '../lib/tooltips.ts'
-import { Badge, ScopeTag } from '../ui/Badge.tsx'
+import { tips } from '../lib/tooltips.ts'
+import { Badge } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Card } from '../ui/Card.tsx'
-import { CliHint } from '../ui/CliHint.tsx'
-import { ConfirmDialog } from '../ui/ConfirmDialog.tsx'
+import { Choices } from '../ui/Choices.tsx'
 import { Kv } from '../ui/Kv.tsx'
 import { RefusalBanner } from '../ui/RefusalBanner.tsx'
 import { Table } from '../ui/Table.tsx'
+import { Timestamp } from '../ui/Timestamp.tsx'
 
 function usePlatformReading<T>(read: () => Promise<ApiResult<T>>, label: string) {
   const { platformTick, connection } = useSession()
@@ -39,188 +37,6 @@ function usePlatformReading<T>(read: () => Promise<ApiResult<T>>, label: string)
   const status = pending ? <p role="status">{result ? 'Refreshing…' : 'Loading…'}</p>
     : !result.ok && <RefusalBanner action={label} error={result.error} onRetry={refresh} />
   return { data: result?.ok ? result.data : null, status, refresh, pending, ready: !pending && result.ok && connection === 'live' }
-}
-
-function active(token: AccessTokenDto, now: number) {
-  return token.revokedAtUtc === null && (token.expiresAtUtc === null || Date.parse(token.expiresAtUtc) > now)
-}
-
-function activeNow(token: AccessTokenDto) {
-  return active(token, Date.now())
-}
-
-function AccessTokens({ now }: { now: number }) {
-  const { api, session } = useSession()
-  const { data, ready, refresh, status } = usePlatformReading(api.listAccessTokens, 'List access tokens')
-  const [selected, select] = useState<string>()
-  const [busy, setBusy] = useState<string>()
-  const [failure, setFailure] = useState<ApiFailure>()
-  const canRevoke = hasCapability(session, 'platform.tokens.revoke')
-  const target = data?.find(item => item.id === selected && active(item, now))
-
-  async function revoke(token: AccessTokenDto) {
-    if (!ready || busy || !activeNow(token) || !hasCapability(session, 'platform.tokens.revoke')) return
-    select(undefined)
-    setBusy(token.id)
-    setFailure(undefined)
-    const result = await api.revokeAccessToken(token.id)
-    if (!result.ok) setFailure(result.error)
-    refresh()
-    setBusy(undefined)
-  }
-
-  return <section className="space-y-3 border-t border-line pt-4 [&_table]:min-w-[710px]">
-    <div className="actions">
-      <h3>Access Tokens</h3>
-      {canRevoke && <ScopeTag kind="live">Applies immediately</ScopeTag>}
-    </div>
-    {status}
-    {failure && <RefusalBanner action="Revoke token" error={failure} />}
-    {data && (data.length ? <Table caption="Issued access tokens"
-      headers={['Label', 'Permission', 'Created', 'Expires', 'Status', ...(canRevoke ? ['Action'] : [])]}>
-      {data.map(token => <tr key={token.id}>
-        <td><details><summary>{token.label}</summary><code>{token.id}</code></details></td>
-        <td>{token.permission}</td><td>{formatUtc(token.createdAtUtc)}</td>
-        <td>{token.expiresAtUtc === null ? 'Never' : formatUtc(token.expiresAtUtc)}</td>
-        <td>{token.revokedAtUtc ? <><Badge>Revoked</Badge><p>{formatUtc(token.revokedAtUtc)}</p></> :
-          active(token, now) ? <Badge tone="ok">Active</Badge> : <Badge tone="warn">Expired</Badge>}</td>
-        {canRevoke && <td>{active(token, now) && <Button variant="danger" immediate
-          tooltip={tips.audit.revokeToken} tooltipAlign="end"
-          busy={busy === token.id}
-          disabled={!ready || !!busy} onClick={() => { select(token.id) }}>Revoke</Button>}</td>}
-      </tr>)}
-    </Table> : <p>No access tokens issued.</p>)}
-    {canRevoke && target && <ConfirmDialog open tone="danger" immediate title="Revoke this token?" confirmLabel="Revoke token"
-      busy={!ready || !!busy} onClose={() => { select(undefined) }} onConfirm={() => { void revoke(target) }}>
-      <strong>{target.label} · {target.permission}</strong>
-      <code className="my-3 block">{target.id}</code>
-      <p>Automation using this token will lose access immediately. Revocation cannot be undone.</p>
-      <CliHint command={'switchboard platform token revoke ' + formatShellArg(target.id)} />
-    </ConfirmDialog>}
-  </section>
-}
-
-// WKWebView reports a style-src-attr violation even for an empty native select under the gateway policy.
-function Choices<T extends string | number>({ label, options, value, change, format, subtle = false, tooltipFor, labelTooltip }: {
-  label: string; options: readonly T[]; value: T; change: (choice: T) => void
-  format?: (choice: T) => string; subtle?: boolean; tooltipFor?: (option: T) => string | undefined; labelTooltip?: string
-}) {
-  const renderLabel = (option: T) => format ? format(option) : option === '' ? 'All' : option
-  if (subtle) {
-    return <div className="actions gap-2">
-      <span className={'text-xs text-secondary' + (labelTooltip ? ' tip-label' : '')} {...tip(labelTooltip, 'top', 'start')}>{label}</span>
-      <div className="seg" role="group" aria-label={label}>
-        {options.map(option => <button key={option} type="button" aria-pressed={value === option}
-          {...tip(tooltipFor?.(option))}
-          onClick={() => { change(option) }}>
-          {renderLabel(option)}
-        </button>)}
-      </div>
-    </div>
-  }
-  return <div className="actions gap-1" role="group" aria-label={label}>
-    <span className={'mr-2 text-sm text-secondary' + (labelTooltip ? ' tip-label' : '')} {...tip(labelTooltip, 'top', 'start')}>{label}</span>
-    {options.map(option => {
-      const optionTip = tooltipFor?.(option)
-      return <Button key={option} aria-pressed={value === option}
-        {...(optionTip ? { tooltip: optionTip } : {})}
-        variant={value === option ? 'primary' : 'ghost'} onClick={() => { change(option) }}>
-        {renderLabel(option)}
-      </Button>
-    })}
-  </div>
-}
-
-const tokenPermissionTips: Record<string, string> = {
-  observe: tips.permission.Observe,
-  operate: tips.permission.Operate,
-  administer: tips.permission.Administer,
-}
-
-function SessionAccess() {
-  const { session, logout } = useSession()
-  const [now, setNow] = useState(Date.now)
-  const [permission, setPermission] = useState('observe')
-  useEffect(() => {
-    const timer = window.setInterval(() => { setNow(Date.now()) }, 15_000)
-    return () => { window.clearInterval(timer) }
-  }, [])
-  return <Card title="Session & Access" actions={<div className="actions">
-    <ScopeTag kind="live">Applies immediately</ScopeTag>
-    <Button variant="caution" immediate tooltip={tips.header.signOut} tooltipAlign="end" onClick={logout}>Sign out</Button>
-  </div>}>
-    <div className="between">
-      <div className="actions"><strong>{session.actor.identifier}</strong><Badge>{session.actor.kind}</Badge><Badge tooltip={tips.permission[session.permission]}>{session.permission}</Badge></div>
-      <p>Expires {formatUtc(session.expiresAtUtc)} · {relativeAge(session.expiresAtUtc, now)}</p>
-    </div>
-    <details>
-      <summary {...tip(tips.audit.capabilities, 'top', 'start')}>Session capabilities ({session.capabilities.length})</summary>
-      <div className="actions mt-3">{session.capabilities.map(cap => <Badge key={cap}><code>{cap}</code></Badge>)}</div>
-    </details>
-    {hasCapability(session, 'platform.tokens.list') ? <AccessTokens now={now} /> :
-      <p>Listing access tokens requires Administer access.</p>}
-    <div className="between">
-      <p>Issue tokens only in Terminal. Replace <code>LABEL</code> with a name.</p>
-      <Choices label="Token permission" options={['observe', 'operate', 'administer']} value={permission} change={setPermission}
-        tooltipFor={option => tokenPermissionTips[option]} />
-    </div>
-    <CliHint command={'switchboard platform token issue LABEL --permission ' + permission} />
-  </Card>
-}
-
-function ReleaseUpdates() {
-  const { api, session } = useSession()
-  const { data, status, pending } = usePlatformReading(api.getUpdateStatus, 'Read update status')
-  const [checking, setChecking] = useState(false)
-  const [failure, setFailure] = useState<ApiFailure>()
-  async function check() {
-    if (checking || !hasCapability(session, 'platform.update.check')) return
-    setChecking(true)
-    setFailure(undefined)
-    const result = await api.checkForUpdate()
-    if (!result.ok) setFailure(result.error)
-    setChecking(false)
-  }
-  return <Card title="Release Updates" actions={hasCapability(session, 'platform.update.check') &&
-    <Button disabled={pending} busy={checking} tooltip={tips.audit.checkUpdates} tooltipAlign="end" onClick={() => { void check() }}>
-      {checking ? 'Checking…' : 'Check for updates'}
-    </Button>}>
-    {status}
-    {failure && <RefusalBanner action="Check for updates" error={failure} />}
-    {data && <>
-      <div className="between">
-        <div className="actions">
-          <span>Signature</span>
-          <Badge tone={data.signatureVerified ? 'ok' : 'warn'}
-            tooltip={data.signatureVerified ? tips.audit.signatureVerified : tips.audit.signatureUnverified}>
-            {data.signatureVerified ? 'Verified' : 'Unverified'}
-          </Badge>
-          <Badge tone={data.updateEligible && data.signatureVerified ? 'ok' : 'neutral'}
-            tooltip={data.updateEligible ? tips.audit.updateEligible : tips.audit.updateNotEligible}>
-            {data.updateEligible ? 'Eligible' : 'Not eligible'}
-          </Badge>
-        </div>
-        <p>{data.lastCheckedAtUtc ? 'Last check · ' + formatUtc(data.lastCheckedAtUtc) : 'No check recorded'}</p>
-      </div>
-      <div className="card-grid">
-        <Kv rows={[
-          ['Channel', data.channel], ['Policy', data.mode], ['Feed', <code>{data.feedBaseUrl ?? 'Not configured'}</code>],
-          ['Sequence', data.manifestSequence],
-        ]} />
-        <Kv rows={[
-          ['Installed', data.currentVersion ?? 'Unknown'], ['Available', data.availableVersion ?? 'None reported'],
-          ['Release channel', data.availableChannel], ['Expires', formatUtc(data.expiresAtUtc)],
-        ]} />
-      </div>
-      {data.lastError && <p role="alert" className="notice tone-alert">Last check · {data.lastError}</p>}
-      {data.releaseNotesSummary && <div className="space-y-2"><h3>Release notes</h3>
-        <p className="whitespace-pre-wrap">{data.releaseNotesSummary}</p></div>}
-      {data.updateEligible && data.signatureVerified && <>
-        <p>Checking does not install a release. Upgrade from the signed release in Terminal.</p>
-        <CliHint command="sudo switchboard-installer upgrade" />
-      </>}
-    </>}
-  </Card>
 }
 
 function AuditDetail({ entry }: { entry: ControlAuditEntryDto }) {
@@ -275,7 +91,7 @@ function AuditTable({ data, outcome, newestFirst, search }: {
         : <div className="max-h-120 overflow-auto [&_table]:min-w-[780px]"><Table caption="Audit entries"
           headers={['Sequence', 'Time', 'Action', ...(full ? ['Actor', 'Target'] : ['Target category']), 'Result', ...(full ? ['Detail'] : [])]}>
           {rows.map(entry => <tr key={entry.sequence}>
-            <td>#{entry.sequence}</td><td className="whitespace-nowrap text-secondary">{formatUtc(entry.occurredAtUtc)}</td>
+            <td>#{entry.sequence}</td><td className="whitespace-nowrap text-secondary"><Timestamp value={entry.occurredAtUtc} /></td>
             <td>{Object.hasOwn(actionLabels, entry.actionKind) ? actionLabels[entry.actionKind] : entry.actionKind}</td>
             {full && <td>{'actor' in entry ? entry.actor : '—'}</td>}
             <td>{'targetCategory' in entry ? entry.targetCategory : full ? entry.target : 'Restricted'}</td>
@@ -405,7 +221,7 @@ function Transitions() {
             const changed = row.fromState !== row.toState
             const meta = transitionMetaLabel(row)
             return <tr key={i}>
-              <td className="whitespace-nowrap text-secondary">{formatUtc(row.atUtc)}</td>
+              <td className="whitespace-nowrap text-secondary"><Timestamp value={row.atUtc} /></td>
               <td>{row.machineName}</td>
               <td className={changed ? 'whitespace-nowrap font-medium text-ink' : 'whitespace-nowrap text-secondary'}>
                 {row.fromState} → {row.toState}
@@ -435,12 +251,11 @@ function Transitions() {
   </Card>
 }
 
-export function AuditAccessPage() {
+export function AuditPage() {
   const { session } = useSession()
   return <div className="grid grid-cols-1 gap-5">
-    <SessionAccess />
-    {hasCapability(session, 'platform.update.read') && <ReleaseUpdates />}
-    {hasCapability(session, 'platform.audit.read_summary') && <AuditTrail />}
+    {hasCapability(session, 'platform.audit.read_summary') ? <AuditTrail />
+      : <Card title="Audit Trail"><p>Audit readings are unavailable with this session.</p></Card>}
     {hasCapability(session, 'platform.transitions.read_summary') && <Transitions />}
   </div>
 }

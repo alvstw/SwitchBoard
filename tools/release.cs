@@ -402,11 +402,11 @@ static void StageBundle(Dictionary<string, string> options)
             throw new InvalidDataException("Upstream engine archive bytes do not match the catalogue.");
         }
 
-        // SECURITY INVARIANT: INV-ENGINE-PINNED. Independent executable pins for mihomo v1.19.35.
+        // SECURITY INVARIANT: INV-ENGINE-PINNED. Independent executable pins for mihomo v1.19.36.
         var expected = rid == "osx-arm64"
-            ? (56_733_090L, "059cdc6ea7b10b4fdbf61be6541160a833a095f53ba1618aec3363a8c37c0f05")
-            : (60_832_800L, "83649fde02efe951e6256e67b657ee69784984480fe9c98710fc599a2ece1c7d");
-        if (engine.Version != "v1.19.35" || new FileInfo(binary).Length != expected.Item1)
+            ? (62_707_602L, "ab7097e9c93227b6f60db8640b3a5057d87e6120ccaaced8f3a4f2381569618d")
+            : (67_137_824L, "a4b9f3608978cf383ec40ab542ffc0112e44e8ecf00ae7c61f57801040449506");
+        if (engine.Version != "v1.19.36" || new FileInfo(binary).Length != expected.Item1)
         {
             throw new InvalidDataException("Unexpected engine version or executable size.");
         }

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -110,6 +111,56 @@ public sealed partial class WorkflowAndInstallScriptSecurityTests
         Assert.Contains("dotnet restore SwitchBoard.slnx --locked-mode --no-http-cache", buildSection, StringComparison.Ordinal);
         Assert.Contains(MihomoReleaseCatalog.Arm64ArchiveSha256Hex, buildSection, StringComparison.Ordinal);
         Assert.Contains(MihomoReleaseCatalog.X64ArchiveSha256Hex, buildSection, StringComparison.Ordinal);
+        Assert.Contains($"mihomo-darwin-$ENGINE_ARCH-{MihomoReleaseCatalog.PinnedVersion}.gz", buildSection, StringComparison.Ordinal);
+        Assert.Contains(
+            $"https://github.com/MetaCubeX/mihomo/releases/download/{MihomoReleaseCatalog.PinnedVersion}/$archive",
+            buildSection,
+            StringComparison.Ordinal);
+
+        var matrixMatches = Regex.Matches(
+            buildSection,
+            @"-\s+rid:\s*(osx-(?:arm64|x64))\s+engine_arch:\s*(arm64|amd64)\s+engine_sha256:\s*([0-9a-f]{64})\s+engine_bin_sha256:\s*([0-9a-f]{64})");
+        Assert.Equal(2, matrixMatches.Count);
+        var releaseMatrix = matrixMatches.ToDictionary(
+            static m => m.Groups[1].Value,
+            static m => (Arch: m.Groups[2].Value, ArchiveSha: m.Groups[3].Value, BinarySha: m.Groups[4].Value),
+            StringComparer.Ordinal);
+        Assert.Equal("arm64", releaseMatrix["osx-arm64"].Arch);
+        Assert.Equal(MihomoReleaseCatalog.Arm64ArchiveSha256Hex, releaseMatrix["osx-arm64"].ArchiveSha);
+        Assert.Equal("amd64", releaseMatrix["osx-x64"].Arch);
+        Assert.Equal(MihomoReleaseCatalog.X64ArchiveSha256Hex, releaseMatrix["osx-x64"].ArchiveSha);
+
+        var releaseTool = File.ReadAllText(Path.Combine(root, "tools/release.cs"));
+        Assert.Contains($"engine.Version != \"{MihomoReleaseCatalog.PinnedVersion}\"", releaseTool, StringComparison.Ordinal);
+        var toolPinsMatch = Regex.Match(
+            releaseTool,
+            @"rid\s*==\s*""osx-arm64""\s*\?\s*\(([0-9_]+)L,\s*""([0-9a-f]{64})""\)\s*:\s*\(([0-9_]+)L,\s*""([0-9a-f]{64})""\)");
+        Assert.True(toolPinsMatch.Success, "tools/release.cs must declare per-RID (size, sha256) engine executable pins.");
+        var armBinSize = long.Parse(toolPinsMatch.Groups[1].Value.Replace("_", "", StringComparison.Ordinal), CultureInfo.InvariantCulture);
+        var armBinSha = toolPinsMatch.Groups[2].Value;
+        var x64BinSize = long.Parse(toolPinsMatch.Groups[3].Value.Replace("_", "", StringComparison.Ordinal), CultureInfo.InvariantCulture);
+        var x64BinSha = toolPinsMatch.Groups[4].Value;
+        Assert.Equal(releaseMatrix["osx-arm64"].BinarySha, armBinSha);
+        Assert.Equal(releaseMatrix["osx-x64"].BinarySha, x64BinSha);
+
+        var thirdPartyLicenses = File.ReadAllText(Path.Combine(root, "release/documents/THIRD-PARTY-LICENSES.md"));
+        Assert.Contains($"## mihomo {MihomoReleaseCatalog.PinnedVersion}", thirdPartyLicenses, StringComparison.Ordinal);
+        Assert.Contains(
+            $"| Apple silicon (`osx-arm64`) | [{MihomoReleaseCatalog.Arm64.ArchiveFileName}]({MihomoReleaseCatalog.Arm64.DownloadUrl}) | {MihomoReleaseCatalog.Arm64.ArchiveSizeBytes.ToString("N0", CultureInfo.InvariantCulture)} | `{MihomoReleaseCatalog.Arm64ArchiveSha256Hex}` |",
+            thirdPartyLicenses,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"| Apple silicon (`osx-arm64`) | `engine/mihomo` | {armBinSize.ToString("N0", CultureInfo.InvariantCulture)} | `{armBinSha}` |",
+            thirdPartyLicenses,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"| Intel (`osx-x64`) | [{MihomoReleaseCatalog.X64.ArchiveFileName}]({MihomoReleaseCatalog.X64.DownloadUrl}) | {MihomoReleaseCatalog.X64.ArchiveSizeBytes.ToString("N0", CultureInfo.InvariantCulture)} | `{MihomoReleaseCatalog.X64ArchiveSha256Hex}` |",
+            thirdPartyLicenses,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"| Intel (`osx-x64`) | `engine/mihomo` | {x64BinSize.ToString("N0", CultureInfo.InvariantCulture)} | `{x64BinSha}` |",
+            thirdPartyLicenses,
+            StringComparison.Ordinal);
         Assert.DoesNotContain("id-token: write", buildSection, StringComparison.Ordinal);
         Assert.DoesNotContain("attestations: write", buildSection, StringComparison.Ordinal);
         Assert.DoesNotContain("SWITCHBOARD_RELEASE_SIGNING_KEY_PEM", buildSection, StringComparison.Ordinal);
@@ -216,7 +267,7 @@ public sealed partial class WorkflowAndInstallScriptSecurityTests
                         1024,
                         pin,
                         $"{Origin}v1.0.0/{zipName}",
-                        new BundleArtifactRecord("osx-arm64", pin, pin, pin, pin, "v1.19.35", pin, pin, 512)),
+                        new BundleArtifactRecord("osx-arm64", pin, pin, pin, pin, "v1.19.36", pin, pin, 512)),
                 ],
                 "SwitchBoard 1.0.0");
             var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(doc, ReleaseJsonContext.Default.ChannelManifestDocument);

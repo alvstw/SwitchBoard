@@ -17,10 +17,11 @@ const status: Record<ConnectionState, string> = {
 const icons: Record<Destination, string> = {
   overview: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   engine: 'M12 2v10M18.36 6.64a9 9 0 1 1-12.73 0',
-  config: 'M3 6h5m4 0h9M3 18h10m4 0h4M8 4h4v4H8zM13 16h4v4h-4z',
+  routing: 'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9',
   recovery: 'M12 2 3 6v6q0 6 9 10 9-4 9-10V6zM7 12h3l2-4 2 8 1-4h2',
   security: 'M3 4h18v13H3zM8 21h8M12 17v4M9 10l2 2 4-4',
   audit: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3',
+  settings: 'M3 6h5m4 0h9M3 18h10m4 0h4M8 4h4v4H8zM13 16h4v4h-4z',
 }
 
 export function Shell({ destination, navigate, children }: {
@@ -82,7 +83,7 @@ export function Shell({ destination, navigate, children }: {
         </Badge></span>
         {updateAvailable && <Button variant="ghost" aria-label="Update available"
           tooltip={tips.header.updateAvailable} tooltipPos="bottom" tooltipAlign="end"
-          onClick={() => { navigate('audit') }}>
+          onClick={() => { navigate('settings') }}>
           <span className="status-dot update-dot" /><span className="update-label">Update available</span>
         </Button>}
         <span className="actor" title={session.actor.identifier}>{session.actor.identifier}</span>

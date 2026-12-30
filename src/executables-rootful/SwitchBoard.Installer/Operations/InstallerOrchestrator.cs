@@ -350,6 +350,7 @@ public sealed class InstallerOrchestrator
                 case InstallStepKind.StageReleaseAndVerifyEngineBinary:
                     RootDirectory(_layout.BaseDir, Modes.PublicDir);
                     RootDirectory(_layout.ReleasesDir, Modes.PublicDir);
+                    var requireCurrentCatalog = operation == InstallOperation.Install || _staging.IsSynthetic(options);
                     if (before?.Previous is { } saved && target is not null && saved.Version == target.Version)
                     {
                         // Re-applying the exact release after rollback can reuse the retained, reverified slot.
@@ -360,12 +361,12 @@ public sealed class InstallerOrchestrator
                         }
 
                         reusingRetained = true;
-                        _staging.VerifyInstalled(target, requireCurrentCatalog: true);
+                        _staging.VerifyInstalled(target, requireCurrentCatalog: requireCurrentCatalog);
                     }
                     else
                     {
                         stagingName = _system.CreateStagingDirectory(_layout.ReleasesDir);
-                        _staging.Stage(options, target!, before?.Current, verifiedPackage, stagingName);
+                        _staging.Stage(options, target!, before?.Current, verifiedPackage, stagingName, requireCurrentCatalog);
                         var targetDir = _layout.ReleaseDir(target!.ParsedVersion());
                         if (_system.ListDirectoryNames(_layout.ReleasesDir).Contains(target.Version, StringComparer.OrdinalIgnoreCase))
                         {

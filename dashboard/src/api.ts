@@ -113,6 +113,7 @@ export type ControlActionKind =
   | 'TamperingDriftDetected'
   | 'BaselineAnchorMismatch'
   | 'RecoveryActionRecorded'
+  | 'PreferencesUpdated'
 export type EngineState =
   | 'Stopped'
   | 'VerifyingBinary'
@@ -184,6 +185,11 @@ export interface UpdateStatusDto extends Snapshot {
   expiresAtUtc: string | null
   lastCheckedAtUtc: string | null
   lastError: string | null
+}
+
+export interface UserPreferencesDto extends Snapshot {
+  timeZone: string
+  updatedAtUtc: string | null
 }
 
 export interface StreamWatermarkDto {
@@ -1225,6 +1231,9 @@ export function createApi(csrfToken: string, options: ClientOptions = {}) {
       }), 'list'),
     getUpdateStatus: () => get<UpdateStatusDto>(platform + '/update/status'),
     checkForUpdate: () => refresh(post<UpdateStatusDto>(platform + '/update/check', undefined, 'snapshot'), 'platform.update.updated'),
+    getUserPreferences: () => get<UserPreferencesDto>(platform + '/preferences'),
+    updateUserPreferences: (timeZone: string) =>
+      refresh(call<UserPreferencesDto>('PUT', platform + '/preferences', 'snapshot', { timeZone }), 'platform.preferences.changed'),
   }
 }
 
@@ -1237,7 +1246,7 @@ export const domainEvents = [
   'network.status.changed', 'network.routing.changed', 'network.config.operation', 'network.config.revision',
   'network.guard.changed', 'network.recovery.changed', 'network.routes.changed', 'network.assets.changed',
   'machine.posture.updated', 'machine.tampering.updated', 'platform.audit.appended', 'platform.audit.verified',
-  'platform.access.changed', 'platform.update.updated', 'network.engine', 'network.config', 'network.diagnosis',
+  'platform.access.changed', 'platform.update.updated', 'platform.preferences.changed', 'network.engine', 'network.config', 'network.diagnosis',
   'network.alert', 'network.recovery', 'network.recovery.proposed', 'machine.posture.regression',
   'machine.posture.alert', 'machine.tampering.drift', 'machine.tampering.anchor', 'ControlAction', 'runtime.alert',
 ] as const

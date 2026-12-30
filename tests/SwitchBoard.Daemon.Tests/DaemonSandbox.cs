@@ -181,7 +181,30 @@ internal sealed class DaemonSandbox : IAsyncDisposable
     public async Task ConfigureAsync(IssuedAccessTokenDto admin)
     {
         var operation = await JsonAsync(HttpMethod.Put, "/v1/network/config", admin, Candidate(), HttpStatusCode.Accepted);
-        Assert.Equal("Committed", operation.GetProperty("outcome").GetString());
+        Assert.Equal("Pending", operation.GetProperty("outcome").GetString());
+        var settled = await WaitForOperationAsync(operation.GetProperty("operationId").GetGuid(), admin);
+        Assert.Equal("Committed", settled.GetProperty("outcome").GetString());
+    }
+
+    public async Task<JsonElement> WaitForOperationAsync(Guid operationId, IssuedAccessTokenDto admin, TimeSpan? timeout = null)
+    {
+        var limit = timeout ?? TimeSpan.FromSeconds(10);
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            var current = await JsonAsync(HttpMethod.Get, $"/v1/network/config/operations/{operationId:D}", admin);
+            if (current.GetProperty("outcome").GetString() != "Pending")
+            {
+                return current;
+            }
+
+            if (elapsed.Elapsed >= limit)
+            {
+                Assert.Fail($"Operation {operationId:D} remained Pending after {limit.TotalSeconds:0.#}s: {current.GetRawText()}");
+            }
+
+            await Task.Delay(25);
+        }
     }
 
     public object Candidate(string key = "first", long revision = 0, string summary = "Set up routing") =>

@@ -156,36 +156,40 @@ public sealed class OperationalScenarioIntegrationTests
             clientRequestKey = "key-rev3",
             summary = "Change work domain",
         };
-        var submission = app.JsonAsync(Put, Config, admin, edit, Accepted);
-        Guid pendingId;
-        JsonElement refusal;
+        var accepted = await app.JsonAsync(Put, Config, admin, edit, Accepted);
+        var pendingId = accepted.GetProperty("operationId").GetGuid();
+        Assert.Equal("Pending", accepted.GetProperty("outcome").GetString());
+        Assert.Equal(3, accepted.GetProperty("candidateRevision").GetInt64());
+        Assert.Equal(2, accepted.GetProperty("activeRevision").GetInt64());
         try
         {
             await gate.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var pendingById = await app.JsonAsync(Get, $"{Config}/operations/{pendingId:D}", admin);
             var pending = await app.JsonAsync(Get, Config + "/operations/by-key/" + edit.clientRequestKey, admin);
-            pendingId = pending.GetProperty("operationId").GetGuid();
+            Assert.Equal(pendingId, pendingById.GetProperty("operationId").GetGuid());
+            Assert.Equal(pendingId, pending.GetProperty("operationId").GetGuid());
+            Assert.Equal("Validating", pendingById.GetProperty("phase").GetString());
+            Assert.Equal("Validating", pending.GetProperty("phase").GetString());
             Assert.Equal("Pending", pending.GetProperty("outcome").GetString());
             Assert.Equal(3, pending.GetProperty("candidateRevision").GetInt64());
             Assert.Equal(2, pending.GetProperty("committedRevision").GetInt64());
             Assert.Equal(3, (await app.LocalStatusAsync()).GetProperty("inFlightRevision").GetInt64());
+
+            var concurrent = await app.JsonAsync(Put, Config, admin, edit with { clientRequestKey = "key-rev3-concurrent" }, Conflict);
+            Assert.Equal("Conflict", concurrent.GetProperty("code").GetString());
         }
         finally
         {
             gate.Reject.SetResult();
             app.Services.HoldValidation = null;
-            refusal = await submission;
         }
-        Assert.Equal(pendingId, refusal.GetProperty("operationId").GetGuid());
-        Assert.Equal("Rejected", refusal.GetProperty("outcome").GetString());
-        Assert.Equal(3, refusal.GetProperty("candidateRevision").GetInt64());
-        Assert.Equal(2, refusal.GetProperty("activeRevision").GetInt64());
+        var operation = await WaitForOperationAsync(app, admin, pendingId);
+        Assert.Equal("Rejected", operation.GetProperty("outcome").GetString());
         var root = await app.LocalStatusAsync();
         Assert.Equal("Rejected", root.GetProperty("lastOutcome").GetProperty("lastOutcome").GetString());
         Assert.Equal(3, root.GetProperty("lastOutcome").GetProperty("inFlightRevision").GetInt64());
         Assert.Equal(JsonValueKind.Null, root.GetProperty("inFlightRevision").ValueKind);
         Assert.Equal(2, root.GetProperty("activeRevision").GetInt64());
-        var operation = await app.JsonAsync(Get, $"{Config}/operations/{pendingId:D}", admin);
-        Assert.Equal("Rejected", operation.GetProperty("outcome").GetString());
         Assert.Equal(2, operation.GetProperty("committedRevision").GetInt64());
         Assert.Equal(2, operation.GetProperty("effectiveRevision").GetInt64());
         Assert.False(operation.GetProperty("liveEvidenceReady").GetBoolean());
@@ -591,8 +595,9 @@ public sealed class OperationalScenarioIntegrationTests
         var location = $"{Config}/operations/{id:D}";
         Assert.Equal(location, response.Headers.Location?.OriginalString);
         Assert.Equal(candidate, receipt.GetProperty("candidateRevision").GetInt64());
-        Assert.Equal(active, receipt.GetProperty("activeRevision").GetInt64());
-        Assert.Equal(outcome, receipt.GetProperty("outcome").GetString());
+        Assert.Equal("Pending", receipt.GetProperty("outcome").GetString());
+        _ = await WaitForOperationAsync(app, admin, id);
+        // Re-read after settlement so both snapshots capture the same post-Publish streamWatermark.
         var operation = await app.JsonAsync(Get, location, admin);
         var byKey = await app.JsonAsync(Get, Config + "/operations/by-key/" + key, admin);
         Assert.True(JsonElement.DeepEquals(operation, byKey));
@@ -603,6 +608,26 @@ public sealed class OperationalScenarioIntegrationTests
         Assert.Equal(outcome, operation.GetProperty("outcome").GetString());
         Assert.Equal(active, (await app.JsonAsync(Get, Config, admin)).GetProperty("activeRevision").GetInt64());
         return id;
+    }
+
+    private static async Task<JsonElement> WaitForOperationAsync(Session app, IssuedAccessTokenDto admin, Guid id)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            var current = await app.JsonAsync(Get, $"{Config}/operations/{id:D}", admin);
+            if (current.GetProperty("outcome").GetString() != "Pending")
+            {
+                return current;
+            }
+
+            if (elapsed.Elapsed >= TimeSpan.FromSeconds(10))
+            {
+                Assert.Fail($"Operation {id:D} remained Pending: {current.GetRawText()}");
+            }
+
+            await Task.Delay(25);
+        }
     }
 
     private static async Task<JsonElement> VerifyAuditAsync(Session app, IssuedAccessTokenDto admin)

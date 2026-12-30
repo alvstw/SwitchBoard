@@ -2,6 +2,7 @@ using SwitchBoard.Kernel;
 using SwitchBoard.Kernel.Fsm;
 using SwitchBoard.Platform.Contracts.Access;
 using SwitchBoard.Platform.Contracts.Audit;
+using SwitchBoard.Platform.Contracts.Preferences;
 
 namespace SwitchBoard.Platform.Abstractions;
 
@@ -299,3 +300,20 @@ public interface IUpdateFeedPort
 public sealed record GetUpdateStatusQuery : IQuery<Result<UpdateStatusDto>>;
 
 public sealed record CheckForUpdateCommand : ICommand<Result<UpdateStatusDto>>;
+
+public sealed record GetUserPreferencesQuery : IQuery<Result<UserPreferencesDto>>;
+
+public sealed record UpdateUserPreferencesCommand(
+    string TimeZone,
+    ControlActionContext Context)
+    : ICommand<Result<UserPreferencesDto>>, IAuditedCommand
+{
+    public ControlActionKind ActionKind => ControlActionKind.PreferencesUpdated;
+
+    public string Target => "platform-preferences";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure) =>
+        failure is null && outcome is UserPreferencesDto updated
+            ? FormattableString.Invariant($"timezone={updated.TimeZone}")
+            : "preferences update";
+}

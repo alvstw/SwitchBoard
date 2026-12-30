@@ -13,7 +13,7 @@ export function matchShortcut(event: Key, typing = false): Shortcut | null {
     case '/': return 'filter'
     case 'j': case 'ArrowDown': return 'next'
     case 'k': case 'ArrowUp': return 'previous'
-    default: return /^[1-6]$/.test(event.key) ? destinations[Number(event.key) - 1]?.id ?? null : null
+    default: return /^[1-7]$/.test(event.key) ? destinations[Number(event.key) - 1]?.id ?? null : null
   }
 }
 

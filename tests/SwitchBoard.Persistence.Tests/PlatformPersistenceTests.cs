@@ -3,6 +3,7 @@ using SwitchBoard.Kernel.Fsm;
 using SwitchBoard.Platform.Contracts.Access;
 using SwitchBoard.Platform.Domain.Access;
 using SwitchBoard.Platform.Domain.Audit;
+using SwitchBoard.Platform.Domain.Preferences;
 using SwitchBoard.Platform.Internal.Audit;
 using SwitchBoard.Platform.Persistence;
 using static SwitchBoard.Persistence.Tests.TestStore;
@@ -30,15 +31,20 @@ public sealed class PlatformPersistenceTests
         Assert.Equal(directoryMode, File.GetUnixFileMode(directory));
         Assert.Equal(fileMode, File.GetUnixFileMode(path));
         Assert.Equal("Machine,Network,Platform", store.Text("""
-            SELECT group_concat(owner_name, ',' ORDER BY owner_name) FROM schema_migrations
+            SELECT group_concat(owner_name, ',' ORDER BY owner_name)
+            FROM (SELECT DISTINCT owner_name FROM schema_migrations)
             """));
         Assert.Equal(3, store.Scalar("""
             SELECT count(*) FROM schema_migrations
             WHERE version = 1 AND applied_at_utc = '2026-05-01T12:34:56.0000000Z'
             """));
-        Assert.Equal(3, store.Scalar("""
+        Assert.Equal(1, store.Scalar("""
+            SELECT count(*) FROM schema_migrations
+            WHERE owner_name = 'Platform' AND version = 2 AND applied_at_utc = '2026-05-01T12:34:56.0000000Z'
+            """));
+        Assert.Equal(4, store.Scalar("""
             SELECT count(*) FROM sqlite_schema WHERE type = 'table'
-            AND name IN ('access_tokens', 'cfg_engine_settings', 'machine_baseline_sets')
+            AND name IN ('access_tokens', 'platform_preferences', 'cfg_engine_settings', 'machine_baseline_sets')
             """));
     }
 
@@ -331,6 +337,64 @@ public sealed class PlatformPersistenceTests
         Assert.Equal([refused, change, heartbeat], (await transitions.QueryRecentAsync(changesOnly: false)).Value);
         Assert.Equal([refused, change], (await transitions.QueryRecentAsync(changesOnly: true)).Value);
         Assert.Equal([change], (await transitions.QueryRecentAsync("NetworkHealthFsm", changesOnly: true)).Value);
+    }
+
+    [Fact]
+    public async Task PreferencesDefaultToLocalRoundTripUtcAndUpgradeFromVersionOne()
+    {
+        using var store = await TestStore.CreateAsync();
+        var preferences = new SqliteUserPreferencesRepository(store.Location);
+        var initial = (await preferences.GetAsync()).Value;
+        Assert.Equal(DisplayTimeZone.Local, initial.TimeZone);
+        Assert.Null(initial.UpdatedAtUtc);
+
+        store.Clock.Advance(TimeSpan.FromMinutes(15));
+        var updatedEvent = initial.UpdateTimeZone(DisplayTimeZone.Create("Asia/Taipei").Value, store.Clock);
+        Assert.True(updatedEvent.IsSuccess);
+        Succeeded(await preferences.SaveAsync(initial));
+
+        var reloaded = (await preferences.GetAsync()).Value;
+        Assert.Equal("Asia/Taipei", reloaded.TimeZone.Value);
+        Assert.Equal(store.Now, reloaded.UpdatedAtUtc);
+
+        // Verify upgrading a v1-only Platform schema cleanly runs v2 without losing existing rows.
+        var v1Root = Path.Combine("/private/tmp", $"switchboard-pref-upgrade-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(v1Root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            var location = new StorageLocation(Path.Combine(v1Root, "data", "switchboard-3.db"));
+            var v1Migrator = new StoreMigrator(location, [new PlatformStoreMigration()], store.Clock);
+            Succeeded(await v1Migrator.MigrateAsync());
+            var tokens = new SqliteAccessTokenRepository(location, store.Clock);
+            var existing = Issue(store, 99);
+            Succeeded(await tokens.SaveAsync(existing));
+
+            var v2Migrator = new StoreMigrator(location, [new PlatformStoreMigration(), new PlatformPreferencesMigration()], store.Clock);
+            Succeeded(await v2Migrator.MigrateAsync());
+            Assert.NotNull((await tokens.FindByIdAsync(existing.Id)).Value);
+            var upgraded = (await new SqliteUserPreferencesRepository(location).GetAsync()).Value;
+            Assert.Equal(DisplayTimeZone.Local, upgraded.TimeZone);
+            Assert.Null(upgraded.UpdatedAtUtc);
+        }
+        finally
+        {
+            Directory.Delete(v1Root, recursive: true);
+        }
+
+        // Removed IANA zones fall back to Local so GET and PUT never lock; corrupt control chars still fail closed.
+        store.Execute("UPDATE platform_preferences SET display_time_zone = 'Mars/Removed_Zone' WHERE id = 1");
+        var fallenBack = (await preferences.GetAsync()).Value;
+        Assert.Equal(DisplayTimeZone.Local, fallenBack.TimeZone);
+        Assert.Equal(store.Now, fallenBack.UpdatedAtUtc);
+
+        store.Clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.True(fallenBack.UpdateTimeZone(DisplayTimeZone.Utc, store.Clock).IsSuccess);
+        Succeeded(await preferences.SaveAsync(fallenBack));
+        Assert.Equal(DisplayTimeZone.Utc, (await preferences.GetAsync()).Value.TimeZone);
+
+        store.Execute("UPDATE platform_preferences SET display_time_zone = 'Bad' || char(10) || 'Zone' WHERE id = 1");
+        var corrupt = await preferences.GetAsync();
+        Assert.True(corrupt.IsFailure);
     }
 
     private static AccessToken Issue(TestStore store, int index, DateTimeOffset? expires = null) =>

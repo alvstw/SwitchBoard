@@ -1,6 +1,6 @@
-# Engine configuration policy (`mihomo v1.19.35`, macOS)
+# Engine configuration policy (`mihomo v1.19.36`, macOS)
 
-SwitchBoard acts as a strict gatekeeper between your configuration and the privileged `mihomo v1.19.35` network engine on macOS. Every configuration compiled for the engine must pass an explicit allowlist and an offline zero-network sandbox check before it can be activated.
+SwitchBoard acts as a strict gatekeeper between your configuration and the privileged `mihomo v1.19.36` network engine on macOS. Every configuration compiled for the engine must pass an explicit allowlist and an offline zero-network sandbox check before it can be activated.
 
 For security reviewers and IT teams, this policy enforces four guarantees:
 
@@ -11,18 +11,18 @@ For security reviewers and IT teams, this policy enforces four guarantees:
 
 ## 1. Strictly forbidden or SwitchBoard-forced parameters
 
-All rules below were audited against upstream `MetaCubeX/mihomo` tag `v1.19.35` on Darwin.
+All rules below were audited against upstream `MetaCubeX/mihomo` tag `v1.19.36` on Darwin.
 
-| Parameter | SwitchBoard rule | Reason (`mihomo v1.19.35`) | Enforcement |
+| Parameter | SwitchBoard rule | Reason (`mihomo v1.19.36`) | Enforcement |
 | --- | --- | --- | --- |
 | `external-controller`, `external-controller-tls`, `external-controller-unix`, `external-controller-pipe`, `external-controller-cors`, `external-controller-routing-mark`, `external-doh-server`, `external-ui`, `external-ui-name`, `external-ui-url`, `secret` | Controller isolation | `switchboard-root` binds the engine controller exclusively to `run/engine/mihomo.sock` (`0700 root:wheel`) via `-ext-ctl-unix`. User-supplied controller listeners, CORS rules, DoH servers, UI bundles, or static secrets bypass access control and expose root engine control. | Rejected case-insensitively at every scope; stripped on legacy import; never emitted on compile. |
 | `tproxy-port`, `redir-port`, `ss-config`, `vmess-config`, `listeners`, `tunnels`, `tuic-server` | Closed inbound surface | Opens unmediated inbound TCP or UDP servers or port-forwarding tunnels inside the root engine process outside SwitchBoard's configured proxy ports. | Rejected globally at every scope; never emitted. |
 | `geo-auto-update` (forced `false`), `geox-url`, `geo-update-interval`, `age-secret-key` | Zero privileged downloads | Root `mihomo` must never download geodata or remote payloads or decrypt remote archives. Unprivileged `switchboard-daemon` fetches and SHA-256-verifies assets; `switchboard-root` verifies offline inside Seatbelt and promotes atomically. | Compiler always emits `geo-auto-update: false`; verifier requires unquoted `geo-auto-update: false` and rejects the remaining keys. |
 | Provider `type: http`, provider `url` on `proxy-providers` or `rule-providers` | Zero privileged downloads | Remote subscription URLs contain credentials and trigger outbound downloads as `root`. The unprivileged daemon downloads and saves providers into `engine/providers/{proxy,rule}/`; compiled YAML uses strictly `type: file` and a fixed local `path` confined by `SAFE_PATHS`. | Verifier requires `type: file`, rejects `url`, confines `path` under the provider root, and verifies promoted provider payloads before they enter `engine/providers/`. |
-| Top-level `tls`; any-scope `certificate`, `client-auth-cert`, `ech-key`, `custom-certifactes`, `custom-certificates`; non-WireGuard `private-key` and `pre-shared-key` | No arbitrary root file reads | In `mihomo v1.19.35`, top-level `tls` and per-proxy `certificate` or `private-key` on `vmess`, `vless`, `trojan`, `tuic`, `socks5`, and `http` read local host files as `root`. Only `wireguard` uses `private-key` and `pre-shared-key` as inline base64 key values. | Top-level `tls` and certificate keys are rejected globally; `private-key` and `pre-shared-key` are permitted only on `type: wireguard`. |
+| Top-level `tls`; any-scope `certificate`, `client-auth-cert`, `ech-key`, `custom-certifactes`, `custom-certificates`; non-WireGuard `private-key` and `pre-shared-key` | No arbitrary root file reads | In `mihomo v1.19.36`, top-level `tls` and per-proxy `certificate` or `private-key` on `vmess`, `vless`, `trojan`, `tuic`, `socks5`, and `http` read local host files as `root`. Only `wireguard` uses `private-key` and `pre-shared-key` as inline base64 key values. | Top-level `tls` and certificate keys are rejected globally; `private-key` and `pre-shared-key` are permitted only on `type: wireguard`. |
 | `ntp` | Least privilege | `ntp.write-to-system: true` mutates the macOS system clock as `root`. macOS owns clock synchronization. | Rejected globally; never emitted. |
 | `iptables`, `clash-for-android`, `routing-mark`, `listen-routing-mark`, `file-descriptor`, `auto-redirect`, `auto-redirect-input-mark`, `auto-redirect-output-mark`, `iproute2-table-index`, `iproute2-rule-index`, `gso`, `gso-max-size`, `include-android-user`, `include-package`, `exclude-package`, `route-address-set`, `route-exclude-address-set` | macOS-only surface | Linux and Android kernel, netfilter, cgroup, or raw file-descriptor options have no effect on macOS and enlarge parser surface. | Rejected globally; legacy `auto-redirect` imports with a warning and is omitted on compile. |
-| `sendmsgx` | macOS kernel stability | Upstream `mihomo v1.19.35` warns that `tun.sendmsgx` can freeze the macOS kernel during multi-threaded downloads. | Rejected globally; never emitted. |
+| `sendmsgx` | macOS kernel stability | Upstream `mihomo v1.19.36` warns that `tun.sendmsgx` can freeze the macOS kernel during multi-threaded downloads. | Rejected globally; never emitted. |
 | `inet4-route-address`, `inet6-route-address`, `inet4-route-exclude-address`, `inet6-route-exclude-address` | Disjoint guard routes | Deprecated alias keys for `tun.route-address` and `tun.route-exclude-address` could bypass route validation. | Rejected globally at every scope. |
 | `tun.dns-mode` (forced `disabled`), `tun.auto-route`, `tun.route-address`, `tun.route-exclude-address` | Session DNS and route ownership | `sing-tun` DNS mutation edits persistent macOS preferences instead of SwitchBoard's temporary session-scoped macOS DNS resolver. Under `GuardTunnel`, `switchboard-root` owns all guard and split routes, so `auto-route` is `false`. Under `GuardMode.Off`, explicit non-zero routes are required when `auto-route` is `true` so `0.0.0.0/0` or `::/0` is never installed. | Enforced identically by the compiler, verifier, and `switchboard-root`. |
 | `allow-lan` and `bind-address` | Loopback default | When `allow-lan` is `false` or omitted, binding a wildcard or non-loopback `bind-address` exposes proxy ports on LAN interfaces. | Non-loopback `bind-address` is rejected unless `allow-lan` is `true`. |
@@ -89,7 +89,7 @@ Before a staged provider file enters `engine/providers/{proxy,rule}/`, `switchbo
 
 ## 3. macOS-safe parameters not yet supported
 
-The following `mihomo v1.19.35` options were audited free of privileged file reads, auto-downloads, and macOS kernel hazards, but remain rejected until SwitchBoard adds support for them:
+The following `mihomo v1.19.36` options were audited free of privileged file reads, auto-downloads, and macOS kernel hazards, but remain rejected until SwitchBoard adds support for them:
 
 - **Basic and network:** `lan-allowed-ips`, `lan-disallowed-ips`, `find-process-mode`, `keep-alive-idle`, `disable-keep-alive`, `geodata-loader`, `geosite-matcher`, `inbound-tfo`, `inbound-mptcp`, `hosts`.
 - **DNS:** `prefer-h3`, `use-hosts`, `use-system-hosts`, `respect-rules`, `direct-nameserver`, `direct-nameserver-follow-policy`, `nameserver-policy`, `proxy-server-nameserver-policy`, `fake-ip-filter-mode`, `fake-ip-ttl`, `ipv6-timeout`, `cache-algorithm`, `cache-max-size`, `fallback-lazy-query`.

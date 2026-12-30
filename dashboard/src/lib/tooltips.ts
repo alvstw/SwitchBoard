@@ -30,7 +30,7 @@ export const tips = {
   } satisfies Record<AccessPermission, string>,
 
   header: {
-    updateAvailable: 'A newer signed SwitchBoard release is available. Open Audit & Access to view release notes and the upgrade command.',
+    updateAvailable: 'A newer signed SwitchBoard release is available. Open Settings to view release notes and the upgrade command.',
     shortcuts: 'Show keyboard shortcuts for navigation, filtering, and dialogs.',
     signOut: 'Ends this browser session immediately and clears any unsaved draft edits in this tab.',
   },
@@ -38,10 +38,11 @@ export const tips = {
   nav: {
     overview: 'At-a-glance status for Managed Network, Mac Security, and Monitor.',
     engine: 'Live Engine status, runtime controls, quick proxy switching, and read-only active rules.',
-    config: 'Edit and apply Managed Network policy, proxy groups, proxies, rules, revisions, and assets.',
+    routing: 'Edit and apply Managed Network policy, proxy groups, proxies, rules, revisions, and assets.',
     recovery: 'Connectivity monitor, automatic recovery mode, Guard tunnel status, leak audit, and Mac routes.',
     security: 'macOS security posture readings and system tampering baseline.',
-    audit: 'Active session, issued access tokens, release updates, audit chain, and state transitions.',
+    audit: 'Chained audit trail, audit verification, and state transitions.',
+    settings: 'Display preferences such as timezone, active session and access tokens, and signed release updates.',
   } satisfies Record<Destination, string>,
 
   scope: {
@@ -62,7 +63,7 @@ export const tips = {
     globalRouting: 'Active target for Global routing mode. All traffic uses this proxy group or proxy while ordered rules are paused.',
     globalSwitch: 'Switches Global routing to this proxy group or proxy immediately (asks for confirmation first).',
     openRecovery: 'Open Recovery & Guard to inspect probes, recovery mode, and Guard tunnel details.',
-    openConfig: 'Open Config to edit policy, proxy groups, proxies, rules, or advanced settings.',
+    openConfig: 'Open Routing to edit policy, proxy groups, proxies, rules, or advanced settings.',
   },
 
   engineState: {
@@ -85,7 +86,7 @@ export const tips = {
     pingAll: 'Measures round-trip latency from the Engine to every proxy listed in your live groups.',
     pingGroup: 'Measures round-trip latency to every proxy in this group.',
     toggleExpand: 'Toggle between compact summary cards and a searchable full list of every group and member.',
-    editInConfig: 'Open Config to add, remove, or reorder proxy groups and their members.',
+    editInConfig: 'Open Routing to add, remove, or reorder proxy groups and their members.',
     editGroups: 'Open the group editor to add, remove, rename, or reorder proxy groups and their members.',
     latencyPill: 'Latest measured round-trip delay through this proxy (green < 60 ms, amber < 120 ms, red ≥ 120 ms or failed).',
     switchMember: 'Switches this group to this proxy immediately (asks for confirmation first).',
@@ -95,7 +96,7 @@ export const tips = {
   routing: {
     mapView: 'Show the visual traffic-flow diagram from rules through proxy groups to destinations.',
     listView: 'Show the searchable ordered rules table.',
-    editInConfig: 'Open Config to add, remove, or reorder routing rules.',
+    editInConfig: 'Open Routing to add, remove, or reorder routing rules.',
     freshness: 'Live means rules reflect the running Engine; Stale means the Engine is stopped or behind the saved revision. Mode shows how rules are evaluated.',
     testRoute: 'Simulates which active rule, proxy group, and proxy a destination host, IP, port, or app would match without sending live traffic.',
     loadMore: 'Fetches the next page of ordered rules from the active routing snapshot.',
@@ -253,7 +254,9 @@ export const tips = {
     loadMoreMembers: 'Fetches the next page of observed members in this watched set.',
   },
 
-  audit: {
+  settings: {
+    timezone: 'Controls how timestamps are displayed across the dashboard. Storage, API payloads, CLI output, and audit digests stay in UTC.',
+    saveTimezone: 'Saves the selected display timezone immediately and updates every open dashboard tab.',
     capabilities: 'Exact permissions granted to your current browser session.',
     revokeToken: 'Invalidates this access token immediately. Any CLI or script using it loses access right away and cannot be restored.',
     checkUpdates: 'Queries the configured update feed for newer signed releases. Does not download or install anything.',
@@ -261,6 +264,9 @@ export const tips = {
     signatureUnverified: 'The update manifest signature could not be verified.',
     updateEligible: 'A newer verified release is available for this Mac and channel.',
     updateNotEligible: 'No eligible newer release is available for this Mac and channel.',
+  },
+
+  audit: {
     verifyAuditChain: 'Recomputes the entire SHA-256 audit log chain and verifies it against the root-pinned tip anchor.',
     tipSequence: 'Sequence number of the most recent recorded audit entry.',
     droppedFloor: 'Entries removed by the size cap while still inside the minimum 7-day retention floor (0 expected under normal operation).',

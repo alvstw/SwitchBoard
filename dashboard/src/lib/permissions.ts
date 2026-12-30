@@ -14,6 +14,7 @@ export const capabilities = [
   'platform.transitions.read_summary',
   'platform.events.stream',
   'platform.update.read',
+  'platform.preferences.read',
   'network.engine.control',
   'network.routing.select',
   'network.routing.delay',
@@ -41,6 +42,7 @@ export const capabilities = [
   'platform.tokens.list',
   'platform.tokens.revoke',
   'platform.update.check',
+  'platform.preferences.write',
 ] as const
 export type Capability = typeof capabilities[number]
 

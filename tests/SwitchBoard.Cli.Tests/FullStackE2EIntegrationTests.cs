@@ -228,7 +228,7 @@ public sealed class FullStackE2EIntegrationTests
     {
         var index = File.ReadAllBytes(Path.Combine(app.Dashboard, "index.html"));
         Assert.NotEmpty(index);
-        foreach (var path in new[] { "/", "/config", "/recovery", "/security", "/audit" })
+        foreach (var path in new[] { "/", "/engine", "/routing", "/recovery", "/security", "/audit", "/settings" })
         {
             using var response = await app.Client.GetAsync(path);
             Assert.Equal(OK, response.StatusCode);
@@ -372,7 +372,7 @@ public sealed class FullStackE2EIntegrationTests
             var identity = await login.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal("BrowserSession", identity.GetProperty("authKind").GetString());
             Assert.Equal("Administer", identity.GetProperty("permission").GetString());
-            Assert.Equal(40, identity.GetProperty("capabilities").GetArrayLength());
+            Assert.Equal(42, identity.GetProperty("capabilities").GetArrayLength());
             _csrf = identity.GetProperty("csrfToken").GetString();
             Assert.False(string.IsNullOrEmpty(_csrf));
         }

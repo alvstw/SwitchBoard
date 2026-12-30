@@ -37,6 +37,7 @@ public enum ControlActionKind
     TamperingDriftDetected = 15,
     BaselineAnchorMismatch = 16,
     RecoveryActionRecorded = 17,
+    PreferencesUpdated = 18,
 }
 
 /// <summary>

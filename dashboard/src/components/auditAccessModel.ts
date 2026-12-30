@@ -58,6 +58,7 @@ function describeFallbackTarget(target: string): string {
   if (target === 'machine:posture') return 'security posture'
   if (target === 'machine:tampering') return 'tampering watch'
   if (target === 'machine:baseline') return 'baseline anchor'
+  if (target === 'platform-preferences') return 'SwitchBoard preferences'
   return target
 }
 
@@ -84,6 +85,7 @@ export function auditEntrySummary(entry: ControlAuditEntryDto): string {
     case 'PostureRegressed': return 'Detected regression in ' + target
     case 'TamperingDriftDetected': return 'Detected change in ' + target
     case 'BaselineAnchorMismatch': return 'Anchor check failed for ' + target
+    case 'PreferencesUpdated': return 'Updated ' + target
     default: {
       const _exhaustive: never = entry.actionKind
       return String(_exhaustive) + ' · ' + target + ' (' + outcome + ')'

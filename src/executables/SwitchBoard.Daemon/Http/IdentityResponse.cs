@@ -16,7 +16,7 @@ internal sealed record IdentityResponse(
         "network.status.read", "network.routing.read", "network.config.read_summary", "network.assets.read",
         "network.recovery.read", "network.guard.read_summary", "network.routes.read_summary",
         "network.leak_audit.run_summary", "machine.posture.read", "platform.audit.read_summary",
-        "platform.transitions.read_summary", "platform.events.stream", "platform.update.read",
+        "platform.transitions.read_summary", "platform.events.stream", "platform.update.read", "platform.preferences.read",
     ];
 
     private static readonly IReadOnlyList<string> Operate =
@@ -36,7 +36,7 @@ internal sealed record IdentityResponse(
         "network.leak_audit.read_detail", "machine.posture.read_admin_names", "machine.tampering.read",
         "machine.tampering.scan", "platform.audit.read_detail", "platform.audit.verify",
         "platform.transitions.read_detail", "platform.tokens.list", "platform.tokens.revoke",
-        "platform.update.check",
+        "platform.update.check", "platform.preferences.write",
     ];
 
     // SECURITY INVARIANT: INV-AUTH-SEPARATION

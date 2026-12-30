@@ -54,19 +54,36 @@ public sealed partial class NetworkConfigHandlers
             return observation.Error;
         var status = observation.IsSuccess ? observation.Value : null;
         var candidate = operation.CandidateRevisionNumber;
-        var outcome = operation.Outcome;
+        var storedOutcome = operation.Outcome;
+        var isFinalizing = IsFinalizing(operation.OperationId);
+        // Keep exposing Pending until global sync, pruning, event publication, completion audit, and lock release finish.
+        var outcome = isFinalizing ? ConfigApplyOutcome.Pending : storedOutcome;
         var pending = outcome == ConfigApplyOutcome.Pending;
         var rollback = false;
-        if (pending && status?.InFlightRevision != candidate
-            || outcome is ConfigApplyOutcome.RolledBack or ConfigApplyOutcome.RollbackFailed)
+        if (pending && status?.InFlightRevision != candidate && storedOutcome == ConfigApplyOutcome.Pending
+            || storedOutcome is ConfigApplyOutcome.RolledBack or ConfigApplyOutcome.RollbackFailed)
         {
             var row = await store.GetRevisionAsync(candidate, ct);
             if (row.IsFailure) return row.Error;
             rollback = row.Value?.MaterializedOnRoot == true;
         }
+        var livePhase = rollback ? ConfigRevisionPhase.RollingBack
+            : status?.InFlightRevision == candidate ? status.RevisionPhase
+            : status is not null && status.ActiveRevision == candidate && status.RevisionPhase == ConfigRevisionPhase.Committed
+                ? ConfigRevisionPhase.Verifying
+            : status is not null && status.LastOutcomeCandidateRevision == candidate
+                && status.LastOutcomeName is "RolledBack" or "RollbackFailed"
+                ? ConfigRevisionPhase.RollingBack
+            : ConfigRevisionPhase.Staging;
         var phase = !pending ? ConfigRevisionPhase.Idle
-            : rollback ? ConfigRevisionPhase.RollingBack
-            : status?.InFlightRevision == candidate ? status.RevisionPhase : ConfigRevisionPhase.Staging;
+            : isFinalizing ? storedOutcome switch
+            {
+                ConfigApplyOutcome.Committed => ConfigRevisionPhase.Verifying,
+                ConfigApplyOutcome.RolledBack or ConfigApplyOutcome.RollbackFailed => ConfigRevisionPhase.RollingBack,
+                ConfigApplyOutcome.Rejected => ConfigRevisionPhase.Validating,
+                _ => livePhase,
+            }
+            : livePhase;
         var committed = status is null ? pointers.Value.ActiveRevisionNumber : Positive(status.ActiveRevision);
         var effective = status?.InFlightRevision ?? committed;
         var previous = status is null ? pointers.Value.PreviousGoodRevisionNumber : Previous(status);
@@ -83,8 +100,9 @@ public sealed partial class NetworkConfigHandlers
         var version = pending ? (long)phase : (long)ConfigRevisionPhase.RollbackFailed + 1;
         return new ConfigOperationStatusDto(operation.OperationId, version, phase.ToString(), outcome,
             candidate, committed, previous, effective, status?.EngineGeneration ?? 0, rollbackTarget, failure,
-            operation.StartedAtUtc, operation.CompletedAtUtc, (int)ConfigRevisionFsm.LiveVerifyWindow.TotalSeconds,
-            verified, clock.GetUtcNow(), operation.Detail);
+            operation.StartedAtUtc, isFinalizing ? null : operation.CompletedAtUtc,
+            (int)ConfigRevisionFsm.LiveVerifyWindow.TotalSeconds,
+            verified, clock.GetUtcNow(), isFinalizing ? null : operation.Detail);
     }
 
     private static bool ValidKey(string key) => !string.IsNullOrWhiteSpace(key) && !key.Any(char.IsControl)
@@ -123,15 +141,17 @@ public sealed partial class NetworkConfigHandlers
             return new ConflictError("Client request key was already used for a different request.");
         var row = await store.GetRevisionAsync(prior.CandidateRevisionNumber, ct);
         if (row.IsFailure) return row.Error;
-        var active = prior.Outcome switch
+        var finalizing = IsFinalizing(prior.OperationId);
+        var outcome = finalizing ? ConfigApplyOutcome.Pending : prior.Outcome;
+        var active = outcome switch
         {
             ConfigApplyOutcome.Committed => prior.CandidateRevisionNumber,
             ConfigApplyOutcome.RolledBack when row.Value?.MaterializedOnRoot == true => prior.CandidateRevisionNumber,
             _ => prior.ExpectedActiveRevisionNumber ?? 0,
         };
-        return new ConfigApplyResultDto(prior.OperationId, prior.CandidateRevisionNumber, active, prior.Outcome,
-            prior.Outcome == ConfigApplyOutcome.RolledBack && row.Value?.MaterializedOnRoot == true
-                || row.Value?.RequiresRestart == true, prior.Detail, []);
+        return new ConfigApplyResultDto(prior.OperationId, prior.CandidateRevisionNumber, active, outcome,
+            outcome == ConfigApplyOutcome.RolledBack && row.Value?.MaterializedOnRoot == true
+                || row.Value?.RequiresRestart == true, finalizing ? null : prior.Detail, []);
     }
 
     private async ValueTask<UnitResult> BindRequestAsync(Guid operation, string actor, string? key, string? digest,

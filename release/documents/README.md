@@ -59,7 +59,7 @@ The same guides are also bundled inside every release `.zip` under `documents/`.
 | [Install SwitchBoard](docs/INSTALL.md) | One-command online install, single-file offline install, health checks, upgrades, repair, rollback, and uninstall |
 | [Operate SwitchBoard](docs/OPERATING.md) | Open the dashboard, import and start network configurations, monitor Mac security health, approve tampering baselines, manage tokens and updates, and run emergency recovery |
 | [Remove legacy SwitchBoard 0.3.x](docs/LEGACY-UNINSTALL.md) | Back up your existing network configuration, clear legacy 0.3.x services, and confirm your Mac is ready for 1.0 |
-| [Engine configuration policy (`mihomo v1.19.35`)](docs/ENGINE-POLICY.md) | Reference list of permitted and blocked network engine settings on macOS and the security reason for each rule |
+| [Engine configuration policy (`mihomo v1.19.36`)](docs/ENGINE-POLICY.md) | Reference list of permitted and blocked network engine settings on macOS and the security reason for each rule |
 | [Third-party licenses](docs/THIRD-PARTY-LICENSES.md) | Software notices for bundled dependencies and the pinned network engine |
 
 ## Release verification and update channels

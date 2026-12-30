@@ -44,7 +44,7 @@ function entryMicroHint(entry: ProxyGroupPanelEntry): string {
       : 'Engine stopped · click to inspect'
   }
   if (entry.switchable) return 'Click to switch proxy'
-  if (entry.live.kind === 'Select') return 'Single member · add more in Config'
+  if (entry.live.kind === 'Select') return 'Single member · add more on Routing'
   return 'Automatic · click to inspect'
 }
 
@@ -56,7 +56,7 @@ function entryDetailText(entry: ProxyGroupPanelEntry, canSelect: boolean): strin
   }
   if (entry.live.kind === 'Select') {
     if (!canSelect) return 'Read-only'
-    if (entry.live.candidates.length <= 1) return 'Single member · edit this group on Config to add more proxies'
+    if (entry.live.candidates.length <= 1) return 'Single member · edit this group on Routing to add more proxies'
     return 'Select a proxy to switch live (asks confirmation)'
   }
   return `Automatic (${entry.live.kind}) · engine picks the active proxy`
@@ -384,7 +384,7 @@ export function ProxyGroupsPanel({
           {collapsed ? 'Show groups' : 'Hide groups'}
         </Button>}
         {onOpenConfig && ((!collapsed && (hasPingAll || entries.length > 0)) || groupsBypassed) && <span className="action-divider" aria-hidden="true" />}
-        {onOpenConfig && <Button variant="ghost" tooltip={tips.groups.editInConfig} tooltipAlign="end" onClick={onOpenConfig}>Edit in Config →</Button>}
+        {onOpenConfig && <Button variant="ghost" tooltip={tips.groups.editInConfig} tooltipAlign="end" onClick={onOpenConfig}>Edit in Routing →</Button>}
       </div>
     </div>
 

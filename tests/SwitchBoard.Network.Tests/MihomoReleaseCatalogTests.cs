@@ -17,25 +17,25 @@ public sealed class MihomoReleaseCatalogTests
     private const long ValidSyntheticBinarySize = 35_000_000L;
 
     [Fact]
-    public void PinnedRelease_MatchesMihomoV1_19_35Constants()
+    public void PinnedRelease_MatchesMihomoV1_19_36Constants()
     {
-        Assert.Equal("v1.19.35", MihomoReleaseCatalog.PinnedVersion);
-        Assert.Equal("https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35", MihomoReleaseCatalog.ReleasePageUrl);
+        Assert.Equal("v1.19.36", MihomoReleaseCatalog.PinnedVersion);
+        Assert.Equal("https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36", MihomoReleaseCatalog.ReleasePageUrl);
         Assert.Equal("GPL-3.0", MihomoReleaseCatalog.LicenseSpdx);
-        Assert.Equal(new DateTimeOffset(2026, 12, 12, 9, 47, 27, TimeSpan.Zero), MihomoReleaseCatalog.PublishedAtUtc);
+        Assert.Equal(new DateTimeOffset(2026, 12, 24, 13, 46, 1, TimeSpan.Zero), MihomoReleaseCatalog.PublishedAtUtc);
 
-        Assert.Equal("mihomo-darwin-arm64-v1.19.35.gz", MihomoReleaseCatalog.Arm64.ArchiveFileName);
-        Assert.Equal("82964a173f0c8741e22cf361dd9b78da1e8840c02ec0a1af6b5aa849a684aed7", MihomoReleaseCatalog.Arm64.ArchiveSha256Hex);
-        Assert.Equal(20_665_854L, MihomoReleaseCatalog.Arm64.ArchiveSizeBytes);
+        Assert.Equal("mihomo-darwin-arm64-v1.19.36.gz", MihomoReleaseCatalog.Arm64.ArchiveFileName);
+        Assert.Equal("49ef7ee8877093f645c1c3b233af7846411591fca2c02c95e9626ae558536acb", MihomoReleaseCatalog.Arm64.ArchiveSha256Hex);
+        Assert.Equal(22_903_729L, MihomoReleaseCatalog.Arm64.ArchiveSizeBytes);
         Assert.Equal(
-            "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-darwin-arm64-v1.19.35.gz",
+            "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-darwin-arm64-v1.19.36.gz",
             MihomoReleaseCatalog.Arm64.DownloadUrl);
 
-        Assert.Equal("mihomo-darwin-amd64-v1.19.35.gz", MihomoReleaseCatalog.X64.ArchiveFileName);
-        Assert.Equal("ead02f9ad65da4d19419a28010c5b08196af80a7861bf947a8eb58682879c0b1", MihomoReleaseCatalog.X64.ArchiveSha256Hex);
-        Assert.Equal(22_200_322L, MihomoReleaseCatalog.X64.ArchiveSizeBytes);
+        Assert.Equal("mihomo-darwin-amd64-v1.19.36.gz", MihomoReleaseCatalog.X64.ArchiveFileName);
+        Assert.Equal("d6a4947b68651be583b503eac1e7bd1f5e3e735e338c373738c6673a423cac95", MihomoReleaseCatalog.X64.ArchiveSha256Hex);
+        Assert.Equal(24_603_785L, MihomoReleaseCatalog.X64.ArchiveSizeBytes);
         Assert.Equal(
-            "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-darwin-amd64-v1.19.35.gz",
+            "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-darwin-amd64-v1.19.36.gz",
             MihomoReleaseCatalog.X64.DownloadUrl);
 
         IEngineBinaryCatalog catalog = new MihomoReleaseCatalog();
@@ -60,8 +60,8 @@ public sealed class MihomoReleaseCatalogTests
     }
 
     [Theory]
-    [InlineData("82964a173f0c8741e22cf361dd9b78da1e8840c02ec0a1af6b5aa849a684aed7", true)]
-    [InlineData("82964A173F0C8741E22CF361DD9B78DA1E8840C02EC0A1AF6B5AA849A684AED7", false)]
+    [InlineData("49ef7ee8877093f645c1c3b233af7846411591fca2c02c95e9626ae558536acb", true)]
+    [InlineData("49EF7EE8877093F645C1C3B233AF7846411591FCA2C02C95E9626AE558536ACB", false)]
     [InlineData("82964a17", false)]
     [InlineData("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", false)]
     [InlineData(null, false)]
@@ -99,7 +99,7 @@ public sealed class MihomoReleaseCatalogTests
     }
 
     [Theory]
-    [InlineData("v1.19.34", MihomoReleaseCatalog.Arm64RuntimeIdentifier, MihomoReleaseCatalog.Arm64ArchiveSha256Hex, ValidSyntheticBinarySha256, ValidSyntheticBinarySize)]
+    [InlineData("v1.19.35", MihomoReleaseCatalog.Arm64RuntimeIdentifier, MihomoReleaseCatalog.Arm64ArchiveSha256Hex, ValidSyntheticBinarySha256, ValidSyntheticBinarySize)]
     [InlineData(MihomoReleaseCatalog.PinnedVersion, "linux-x64", MihomoReleaseCatalog.Arm64ArchiveSha256Hex, ValidSyntheticBinarySha256, ValidSyntheticBinarySize)]
     [InlineData(MihomoReleaseCatalog.PinnedVersion, MihomoReleaseCatalog.Arm64RuntimeIdentifier, MihomoReleaseCatalog.X64ArchiveSha256Hex, ValidSyntheticBinarySha256, ValidSyntheticBinarySize)]
     [InlineData(MihomoReleaseCatalog.PinnedVersion, MihomoReleaseCatalog.Arm64RuntimeIdentifier, "0000000000000000000000000000000000000000000000000000000000000000", ValidSyntheticBinarySha256, ValidSyntheticBinarySize)]

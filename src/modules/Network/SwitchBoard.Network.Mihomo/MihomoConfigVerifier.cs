@@ -19,7 +19,7 @@ public sealed record MihomoVerificationPolicy(
     GuardMode? ExpectedGuardMode = null);
 
 /// <summary>
-/// Closed-schema structural and semantic block-YAML verifier for compiled <c>mihomo v1.19.35</c> configurations,
+/// Closed-schema structural and semantic block-YAML verifier for compiled <c>mihomo v1.19.36</c> configurations,
 /// sharing <see cref="MihomoProjectionWhitelist"/> with <see cref="MihomoConfigCompiler"/> and
 /// <see cref="NetworkPolicyVerifier"/> with <see cref="NetworkConfiguration"/>.
 /// </summary>

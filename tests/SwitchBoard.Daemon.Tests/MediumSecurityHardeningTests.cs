@@ -281,7 +281,7 @@ public sealed class MediumSecurityHardeningTests
         var candidate = app.Candidate();
         var apply = await app.JsonAsync(HttpMethod.Put, "/v1/network/config", admin, candidate, HttpStatusCode.Accepted);
         var opId = apply.GetProperty("operationId").GetGuid();
-        var settled = await app.JsonAsync(HttpMethod.Get, $"/v1/network/config/operations/{opId:D}", admin);
+        var settled = await app.WaitForOperationAsync(opId, admin);
         Assert.Equal("Committed", settled.GetProperty("outcome").GetString());
 
         var audit = await app.JsonAsync(HttpMethod.Post, "/v1/network/leak-audit", admin);
@@ -668,7 +668,7 @@ public sealed class MediumSecurityHardeningTests
         public void Set(ECDsa key, DateTimeOffset now, string version, ReleaseChannel channel, long sequence)
         {
             var bundle = new BundleArtifactRecord(
-                "osx-arm64", new('b', 64), new('c', 64), new('d', 64), new('e', 64), "v1.19.35", new('f', 64), new('1', 64), 2048);
+                "osx-arm64", new('b', 64), new('c', 64), new('d', 64), new('e', 64), "v1.19.36", new('f', 64), new('1', 64), 2048);
             var artifact = new ChannelArtifactRecord(
                 $"switchboard-{version}-osx-arm64.zip", 4096, new('a', 64),
                 $"{PinnedReleaseTrust.DefaultDownloadUrlPrefix}v{version}/switchboard-{version}-osx-arm64.zip",
@@ -822,7 +822,7 @@ public sealed class MediumSecurityHardeningTests
                 GuardPhase.Open, ActiveRevision, 0, Phase == EnginePhase.Running ? 123 : null, 0, 1, 1, 0, null, null, null,
                 EngineFaultKind.None, null, ActiveRevision > 0 ? ActiveRevision : null,
                 ActiveRevision > 0 ? "Committed" : null, null)));
-        public ValueTask<Result<string>> GetVersionAsync(CancellationToken ct) => ValueTask.FromResult(Result.Success("1.19.35"));
+        public ValueTask<Result<string>> GetVersionAsync(CancellationToken ct) => ValueTask.FromResult(Result.Success("1.19.36"));
         public ValueTask<UnitResult> RestartEngineAsync(CancellationToken ct)
         {
             RestartCalls++;

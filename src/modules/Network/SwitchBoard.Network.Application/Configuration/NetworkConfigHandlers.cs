@@ -22,8 +22,141 @@ public sealed partial class NetworkConfigHandlers(
     IEventStreamHub events,
     TimeProvider clock,
     string materializedProviderRootPath,
-    IEngineConfigImporter? importer = null)
+    IEngineConfigImporter? importer = null,
+    ISystemAuditRecorder? audit = null) : IAsyncDisposable
 {
+    private static readonly TimeSpan BackgroundSettleTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan BackgroundSettlePollInterval = TimeSpan.FromMilliseconds(500);
+    private readonly Lock _backgroundLock = new();
+    private readonly CancellationTokenSource _shutdown = new();
+    private Task _activeOperation = Task.CompletedTask;
+    private Task? _drainTask;
+    private Guid? _finalizingOperationId;
+    private bool _shuttingDown;
+
+    public ValueTask DrainAsync()
+    {
+        Task drain;
+        lock (_backgroundLock)
+        {
+            _drainTask ??= DrainCoreAsync();
+            drain = _drainTask;
+        }
+
+        return new ValueTask(drain);
+    }
+
+    private async Task DrainCoreAsync()
+    {
+        Task active;
+        lock (_backgroundLock)
+        {
+            _shuttingDown = true;
+            active = _activeOperation;
+        }
+
+        await _shutdown.CancelAsync();
+        try
+        {
+            await active;
+        }
+        catch (OperationCanceledException)
+        {
+            // Pending operations remain durable and reconcile on the next startup.
+        }
+        finally
+        {
+            _shutdown.Dispose();
+        }
+    }
+
+    public ValueTask DisposeAsync() => DrainAsync();
+
+    private bool IsShuttingDown()
+    {
+        lock (_backgroundLock)
+        {
+            return _shuttingDown;
+        }
+    }
+
+    private bool IsFinalizing(Guid operationId)
+    {
+        lock (_backgroundLock)
+        {
+            return _finalizingOperationId == operationId;
+        }
+    }
+
+    private sealed class TerminalEventSlot
+    {
+        public (long Revision, ConfigApplyOutcome Outcome)? Value { get; set; }
+    }
+
+    private bool TryStartBackgroundOperation(
+        Guid operationId,
+        NetworkMonitorHost.PlannedOperationLease lease,
+        Func<CancellationToken, Task<(long Revision, ConfigApplyOutcome Outcome)?>> work)
+    {
+        lock (_backgroundLock)
+        {
+            if (_shuttingDown)
+            {
+                return false;
+            }
+
+            _finalizingOperationId = operationId;
+            var token = _shutdown.Token;
+            _activeOperation = RunBackgroundAsync(operationId, lease, work, token);
+            return true;
+        }
+    }
+
+    private async Task RunBackgroundAsync(
+        Guid operationId,
+        NetworkMonitorHost.PlannedOperationLease lease,
+        Func<CancellationToken, Task<(long Revision, ConfigApplyOutcome Outcome)?>> work,
+        CancellationToken shutdownToken)
+    {
+        (long Revision, ConfigApplyOutcome Outcome)? terminalEvent = null;
+        await Task.Yield();
+        try
+        {
+            terminalEvent = await work(shutdownToken);
+        }
+        catch (OperationCanceledException) when (shutdownToken.IsCancellationRequested)
+        {
+            // Leave the pending operation durable for startup reconciliation (INV-CONFIG-DURABLE-RECONCILE).
+        }
+        catch (Exception)
+        {
+            events.Publish(new("runtime.alert", AccessPermission.Administer, clock.GetUtcNow(),
+                "Background configuration operation failed unexpectedly."));
+        }
+        finally
+        {
+            // Release the planned operation lock (and record its FSM transition) before publishing or exposing the terminal outcome.
+            try
+            {
+                await lease.DisposeAsync();
+            }
+            finally
+            {
+                if (terminalEvent is { } settled)
+                {
+                    Publish(settled.Revision, settled.Outcome);
+                }
+
+                lock (_backgroundLock)
+                {
+                    if (_finalizingOperationId == operationId)
+                    {
+                        _finalizingOperationId = null;
+                    }
+                }
+            }
+        }
+    }
     public async ValueTask<Result<NetworkConfigSummaryDto>> GetConfigAsync(
         GetNetworkConfigQuery query, CancellationToken cancellationToken = default)
     {
@@ -44,7 +177,7 @@ public sealed partial class NetworkConfigHandlers(
         }
 
         var summaryWarnings = config is { Basic: { Mode: RoutingMode.Global, GlobalTarget: null } }
-            ? config.Warnings.Append("Active legacy Global configuration has no configured Global target. Choose a Global target in Config and apply.").ToArray()
+            ? config.Warnings.Append("Active legacy Global configuration has no configured Global target. Configure a Global target and apply.").ToArray()
             : config?.Warnings ?? [];
 
         return new NetworkConfigSummaryDto(state.Value.ActiveRevisionNumber, state.Value.PreviousGoodRevisionNumber,
@@ -306,9 +439,21 @@ public sealed partial class NetworkConfigHandlers(
 
     public ValueTask<Result<ConfigApplyResultDto>> ApplyConfigAsync(
         ApplyNetworkConfigCommand command, CancellationToken cancellationToken = default) =>
-        monitor.PlannedAsync(true, ct => ApplyAsync(command, ct), cancellationToken);
+        ApplyCoreAsync(command, waitForCompletion: true, cancellationToken);
 
-    private async ValueTask<Result<ConfigApplyResultDto>> ApplyAsync(ApplyNetworkConfigCommand command, CancellationToken ct)
+    public ValueTask<Result<ConfigApplyResultDto>> BeginApplyConfigAsync(
+        BeginApplyNetworkConfigCommand command, CancellationToken cancellationToken = default) =>
+        ApplyCoreAsync(new ApplyNetworkConfigCommand(
+            command.CanonicalSnapshotJson,
+            command.Summary,
+            command.Context,
+            command.NewSecretPayloads,
+            command.ExpectedActiveRevision,
+            command.ClientRequestKey,
+            command.SecretChanges), waitForCompletion: false, cancellationToken);
+
+    private async ValueTask<Result<ConfigApplyResultDto>> ApplyCoreAsync(
+        ApplyNetworkConfigCommand command, bool waitForCompletion, CancellationToken ct)
     {
         if (command.Summary is null || command.Summary.Any(char.IsControl) || Encoding.UTF8.GetByteCount(command.Summary) > 256)
             return new InvalidValueError("Invalid revision summary.");
@@ -332,41 +477,122 @@ public sealed partial class NetworkConfigHandlers(
             if (existing.IsFailure) return existing.Error;
             if (existing.Value is { } prior) return prior;
         }
-        var state = await store.GetRevisionStateAsync(ct);
-        if (state.IsFailure) return state.Error;
-        if (command.ExpectedActiveRevision is { } expectedRevision && expectedRevision != (state.Value.ActiveRevisionNumber ?? 0))
-            return RevisionConflict(state.Value.ActiveRevisionNumber);
-        var active = await store.LoadActiveAsync(ct);
-        if (active.IsFailure) return active.Error;
-        var changes = command.SecretChanges is null ? null : new SecretChanges(active.Value, command.SecretChanges, clock);
-        var parsed = CanonicalConfigJsonCodec.Deserialize(command.CanonicalSnapshotJson, changes is null ? null : changes.Bind);
-        if (parsed.IsFailure) return parsed.Error;
-        var config = parsed.Value;
-        var prepared = await PrepareAsync(config, changes?.Payloads ?? command.NewSecretPayloads, active.Value, ct);
-        if (prepared.IsFailure) return prepared.Error;
-        var candidate = prepared.Value;
-        var compiled = candidate.Compiled;
-        var transportSize = supervisor.ValidateRevisionTransportSize(candidate.Snapshot, candidate.ExitSecrets);
-        if (transportSize.IsFailure) return transportSize.Error;
-        var operationId = EntityId.NewGuidV7(clock);
+        if (!waitForCompletion && IsShuttingDown())
+            return new UnavailableError("Service is shutting down.");
 
-        // SECURITY INVARIANT: INV-CONFIG-DURABLE-RECONCILE
-        // Only the store allocates revision numbers. A lost reply leaves durable intent for reconciliation.
-        var staged = await store.StageCandidateAsync(operationId, config, candidate.Snapshot, candidate.NewSecrets,
-            candidate.Digest, compiled.RequiresProcessRestart, command.Context.Actor.Identifier, command.Summary,
-            clock.GetUtcNow(), ct);
-        if (staged.IsFailure) return staged.Error;
-        var binding = await BindRequestAsync(operationId, actor, command.ClientRequestKey, digest,
-            staged.Value.ExpectedActiveRevisionNumber, state.Value.ActiveRevisionNumber ?? 0);
-        if (binding.IsFailure) return binding.Error;
-        var revision = staged.Value.CandidateRevisionNumber;
-        var expected = staged.Value.ExpectedActiveRevisionNumber ?? 0;
+        var begun = await monitor.BeginPlannedAsync(configuration: true, failImmediatelyIfBusy: !waitForCompletion, ct);
+        if (begun.IsFailure)
+        {
+            if (!waitForCompletion && begun.Error is ConflictError && command.ClientRequestKey is { } retryKey)
+            {
+                var raced = await ReplayAsync(actor, retryKey, digest!, ct);
+                if (raced.IsFailure) return raced.Error;
+                if (raced.Value is { } prior) return prior;
+            }
+            return begun.Error;
+        }
+
+        var lease = begun.Value;
+        var leaseTransferred = false;
+        try
+        {
+            if (command.ClientRequestKey is { } lockedKey)
+            {
+                var existing = await ReplayAsync(actor, lockedKey, digest!, ct);
+                if (existing.IsFailure) return existing.Error;
+                if (existing.Value is { } prior) return prior;
+            }
+
+            var state = await store.GetRevisionStateAsync(ct);
+            if (state.IsFailure) return state.Error;
+            if (command.ExpectedActiveRevision is { } expectedRevision && expectedRevision != (state.Value.ActiveRevisionNumber ?? 0))
+                return RevisionConflict(state.Value.ActiveRevisionNumber);
+            var active = await store.LoadActiveAsync(ct);
+            if (active.IsFailure) return active.Error;
+            var changes = command.SecretChanges is null ? null : new SecretChanges(active.Value, command.SecretChanges, clock);
+            var parsed = CanonicalConfigJsonCodec.Deserialize(command.CanonicalSnapshotJson, changes is null ? null : changes.Bind);
+            if (parsed.IsFailure) return parsed.Error;
+            var config = parsed.Value;
+            var prepared = await PrepareAsync(config, changes?.Payloads ?? command.NewSecretPayloads, active.Value, ct);
+            if (prepared.IsFailure) return prepared.Error;
+            var candidate = prepared.Value;
+            var compiled = candidate.Compiled;
+            var transportSize = supervisor.ValidateRevisionTransportSize(candidate.Snapshot, candidate.ExitSecrets);
+            if (transportSize.IsFailure) return transportSize.Error;
+            var operationId = EntityId.NewGuidV7(clock);
+
+            // SECURITY INVARIANT: INV-CONFIG-DURABLE-RECONCILE
+            // Only the store allocates revision numbers. A lost reply leaves durable intent for reconciliation.
+            var staged = await store.StageCandidateAsync(operationId, config, candidate.Snapshot, candidate.NewSecrets,
+                candidate.Digest, compiled.RequiresProcessRestart, command.Context.Actor.Identifier, command.Summary,
+                clock.GetUtcNow(), ct);
+            if (staged.IsFailure) return staged.Error;
+            var binding = await BindRequestAsync(operationId, actor, command.ClientRequestKey, digest,
+                staged.Value.ExpectedActiveRevisionNumber, state.Value.ActiveRevisionNumber ?? 0);
+            if (binding.IsFailure) return binding.Error;
+            var revision = staged.Value.CandidateRevisionNumber;
+            var expected = staged.Value.ExpectedActiveRevisionNumber ?? 0;
+
+            if (!waitForCompletion)
+            {
+                if (!TryStartBackgroundOperation(operationId, lease, token => CompleteBackgroundApplyAsync(
+                        operationId, revision, expected, candidate, config, active.Value, token)))
+                {
+                    _ = await store.CompleteApplyOperationAsync(operationId, ConfigApplyOutcome.Rejected, null,
+                        state.Value.ActiveRevisionNumber, clock.GetUtcNow(), cancellationToken: CancellationToken.None);
+                    _ = await store.PruneUnreferencedHistoryAndSecretsAsync(CancellationToken.None);
+                    return new UnavailableError("Service is shutting down.");
+                }
+
+                leaseTransferred = true;
+                return new ConfigApplyResultDto(operationId, revision, state.Value.ActiveRevisionNumber ?? 0,
+                    ConfigApplyOutcome.Pending, compiled.RequiresProcessRestart, null, config.Warnings);
+            }
+
+            return await ExecuteStagedApplyAsync(operationId, revision, expected, candidate, config, active.Value,
+                recordCompletionAudit: false, terminal: null, ct);
+        }
+        finally
+        {
+            if (!leaseTransferred)
+            {
+                await lease.DisposeAsync();
+            }
+        }
+    }
+
+    private async Task<(long Revision, ConfigApplyOutcome Outcome)?> CompleteBackgroundApplyAsync(
+        Guid operationId, long revision, long expected, Candidate candidate, NetworkConfiguration config,
+        NetworkConfiguration? previousActive, CancellationToken ct)
+    {
+        var terminal = new TerminalEventSlot();
+        var result = await ExecuteStagedApplyAsync(operationId, revision, expected, candidate, config, previousActive,
+            recordCompletionAudit: true, terminal, ct);
+        if (result.IsFailure && terminal.Value is null)
+        {
+            events.Publish(new("runtime.alert", AccessPermission.Administer, clock.GetUtcNow(),
+                $"Background configuration operation did not settle ({result.Error.Code})."));
+        }
+
+        return terminal.Value;
+    }
+
+    private async ValueTask<Result<ConfigApplyResultDto>> ExecuteStagedApplyAsync(
+        Guid operationId, long revision, long expected, Candidate candidate, NetworkConfiguration config,
+        NetworkConfiguration? previousActive, bool recordCompletionAudit, TerminalEventSlot? terminal, CancellationToken ct)
+    {
+        var compiled = candidate.Compiled;
         var reply = await supervisor.SubmitRevisionAsync(revision, expected, candidate.Digest.Value,
             candidate.Snapshot, candidate.ExitSecrets, ct);
         var observation = reply.IsSuccess ? reply : await supervisor.GetStatusAsync(ct);
         if (observation.IsFailure) return reply.Error;
         var status = observation.Value;
         var outcome = Observe(status, revision);
+        if (outcome == ConfigApplyOutcome.Pending && recordCompletionAudit
+            && (status.InFlightRevision == revision || status.LastOutcomeName == "Pending"))
+        {
+            (status, outcome) = await WaitForSupervisorSettlementAsync(revision, status, ct);
+        }
         if (outcome == ConfigApplyOutcome.Pending)
         {
             if (reply.IsFailure)
@@ -379,9 +605,16 @@ public sealed partial class NetworkConfigHandlers(
                     && status.ActiveRevision != revision
                     && status.LastOutcomeCandidateRevision != revision)
                 {
-                    _ = await store.CompleteApplyOperationAsync(operationId, ConfigApplyOutcome.Rejected, null,
+                    var retired = await store.CompleteApplyOperationAsync(operationId, ConfigApplyOutcome.Rejected, null,
                         Positive(status.ActiveRevision), clock.GetUtcNow(), cancellationToken: CancellationToken.None);
                     _ = await store.PruneUnreferencedHistoryAndSecretsAsync(CancellationToken.None);
+                    if (retired.IsSuccess && recordCompletionAudit)
+                    {
+                        if (terminal is not null) terminal.Value = (revision, ConfigApplyOutcome.Rejected);
+                        else Publish(revision, ConfigApplyOutcome.Rejected);
+                        await RecordOperationCompletionAuditAsync(ControlActionKind.ConfigurationApplied, "network-config",
+                            succeeded: false, FormattableString.Invariant($"outcome=Rejected, rev {revision} (active {status.ActiveRevision})"));
+                    }
                 }
 
                 return reply.Error;
@@ -393,18 +626,91 @@ public sealed partial class NetworkConfigHandlers(
         // A client disconnect cannot undo an observed outcome. Finish the local transaction independently.
         ct = CancellationToken.None;
         var committed = outcome == ConfigApplyOutcome.Committed;
+        var detail = outcome == ConfigApplyOutcome.RollbackFailed
+            ? "Rollback failed. Verify the active configuration before repair." : null;
         var complete = await store.CompleteApplyOperationAsync(operationId, outcome, committed ? config : null,
-            Positive(status.ActiveRevision), clock.GetUtcNow(), cancellationToken: ct);
+            Positive(status.ActiveRevision), clock.GetUtcNow(), detail: detail, cancellationToken: ct);
         if (complete.IsFailure) return complete.Error;
         var warnings = new List<string>(config.Warnings);
         var pruned = await store.PruneUnreferencedHistoryAndSecretsAsync(ct);
         if (pruned.IsFailure) warnings.Add("Revision history maintenance failed.");
         if (committed)
-            await SyncGlobalTargetIfNeededAsync(config, status, active.Value, forceSync: false, warnings, "Applied", ct);
-        Publish(revision, outcome);
+            await SyncGlobalTargetIfNeededAsync(config, status, previousActive, forceSync: false, warnings, "Applied", ct);
+        if (terminal is not null) terminal.Value = (revision, outcome);
+        else Publish(revision, outcome);
+        if (recordCompletionAudit)
+        {
+            await RecordOperationCompletionAuditAsync(ControlActionKind.ConfigurationApplied, "network-config",
+                succeeded: committed,
+                FormattableString.Invariant($"outcome={outcome}, rev {revision} (active {status.ActiveRevision})"));
+        }
         return new ConfigApplyResultDto(operationId, revision, status.ActiveRevision, outcome,
-            compiled.RequiresProcessRestart, outcome == ConfigApplyOutcome.RollbackFailed
-                ? "Rollback failed. Verify the active configuration before repair." : null, warnings);
+            compiled.RequiresProcessRestart, detail, warnings);
+    }
+
+    private async ValueTask<(SupervisorStatusSnapshot Status, ConfigApplyOutcome Outcome)> WaitForSupervisorSettlementAsync(
+        long revision, SupervisorStatusSnapshot current, CancellationToken ct)
+    {
+        var started = clock.GetTimestamp();
+        var status = current;
+        var outcome = Observe(status, revision);
+        while (outcome == ConfigApplyOutcome.Pending
+            && (status.InFlightRevision == revision || status.LastOutcomeName == "Pending")
+            && clock.GetElapsedTime(started) < BackgroundSettleTimeout)
+        {
+            await Task.Delay(BackgroundSettlePollInterval, clock, ct);
+            var poll = await supervisor.GetStatusAsync(ct);
+            if (poll.IsFailure) continue;
+            status = poll.Value;
+            outcome = Observe(status, revision);
+        }
+
+        return (status, outcome);
+    }
+
+    private async ValueTask<SupervisorStatusSnapshot> WaitForRollbackSettlementAsync(
+        long target, SupervisorStatusSnapshot current, CancellationToken ct)
+    {
+        var started = clock.GetTimestamp();
+        var status = current;
+        while (!IsRollbackSettled(status, target)
+            && (status.InFlightRevision == target || status.RevisionPhase == ConfigRevisionPhase.RollingBack
+                || status.LastOutcomeName == "Pending")
+            && clock.GetElapsedTime(started) < BackgroundSettleTimeout)
+        {
+            await Task.Delay(BackgroundSettlePollInterval, clock, ct);
+            var poll = await supervisor.GetStatusAsync(ct);
+            if (poll.IsFailure) continue;
+            status = poll.Value;
+        }
+
+        return status;
+    }
+
+    private static bool IsRollbackSettled(SupervisorStatusSnapshot status, long target) =>
+        status.RevisionPhase == ConfigRevisionPhase.RollbackFailed
+        || IsRollbackSucceeded(status, target);
+
+    private static bool IsRollbackSucceeded(SupervisorStatusSnapshot status, long target) =>
+        status.ActiveRevision == target
+        && status.InFlightRevision is null
+        && status.RevisionPhase is ConfigRevisionPhase.RolledBack or ConfigRevisionPhase.Committed;
+
+    private async ValueTask RecordOperationCompletionAuditAsync(
+        ControlActionKind actionKind, string target, bool succeeded, string detail)
+    {
+        if (audit is null) return;
+        var recorded = await audit.RecordSystemEventAsync(actionKind, target, succeeded, detail, CancellationToken.None);
+        if (recorded.IsFailure)
+        {
+            events.Publish(new("network.audit.degraded", AccessPermission.Administer,
+                clock.GetUtcNow(), "Configuration completion audit append failed."));
+        }
+        else if (!recorded.Value)
+        {
+            events.Publish(new("network.audit.degraded", AccessPermission.Administer,
+                clock.GetUtcNow(), "Configuration completion audit anchor lagged."));
+        }
     }
 
     private static long? Positive(long value) => value > 0 ? value : null;
@@ -443,9 +749,18 @@ public sealed partial class NetworkConfigHandlers(
 
     public ValueTask<Result<ConfigApplyResultDto>> RollbackConfigAsync(
         RollbackNetworkConfigCommand command, CancellationToken cancellationToken = default) =>
-        monitor.PlannedAsync(true, ct => RollbackAsync(command, ct), cancellationToken);
+        RollbackCoreAsync(command, waitForCompletion: true, cancellationToken);
 
-    private async ValueTask<Result<ConfigApplyResultDto>> RollbackAsync(RollbackNetworkConfigCommand command, CancellationToken ct)
+    public ValueTask<Result<ConfigApplyResultDto>> BeginRollbackConfigAsync(
+        BeginRollbackNetworkConfigCommand command, CancellationToken cancellationToken = default) =>
+        RollbackCoreAsync(new RollbackNetworkConfigCommand(
+            command.TargetRevision,
+            command.Context,
+            command.ExpectedActiveRevision,
+            command.ClientRequestKey), waitForCompletion: false, cancellationToken);
+
+    private async ValueTask<Result<ConfigApplyResultDto>> RollbackCoreAsync(
+        RollbackNetworkConfigCommand command, bool waitForCompletion, CancellationToken ct)
     {
         var actor = command.Context.Actor.Identifier;
         string? digest = null;
@@ -456,54 +771,170 @@ public sealed partial class NetworkConfigHandlers(
             if (existing.IsFailure) return existing.Error;
             if (existing.Value is { } prior) return prior;
         }
-        var state = await store.GetRevisionStateAsync(ct);
-        if (state.IsFailure) return state.Error;
-        if (command.ExpectedActiveRevision is { } expected && expected != (state.Value.ActiveRevisionNumber ?? 0))
-            return RevisionConflict(state.Value.ActiveRevisionNumber);
-        var target = command.TargetRevision ?? state.Value.PreviousGoodRevisionNumber;
-        if (target is not > 0 || target == state.Value.ActiveRevisionNumber)
-            return new ConflictError("No distinct rollback target.");
-        var revision = await store.GetRevisionAsync(target.Value, ct);
-        if (revision.IsFailure) return revision.Error;
-        if (revision.Value is not { MaterializedOnRoot: true } row || row.RevisionNumber != target)
-            return new NotFoundError("Rollback revision is not materialized on the supervisor.");
-        var config = CanonicalConfigJsonCodec.DeserializeStored(row.CanonicalSnapshotJson);
-        if (config.IsFailure) return config.Error;
-        var operation = EntityId.NewGuidV7(clock);
-        var staged = await store.StageRollbackAsync(operation, target.Value, state.Value.ActiveRevisionNumber,
-            clock.GetUtcNow(), ct);
-        if (staged.IsFailure) return staged.Error;
-        var binding = await BindRequestAsync(operation, actor, command.ClientRequestKey, digest,
-            state.Value.ActiveRevisionNumber, command.ExpectedActiveRevision);
-        if (binding.IsFailure) return binding.Error;
+        if (!waitForCompletion && IsShuttingDown())
+            return new UnavailableError("Service is shutting down.");
+
+        var begun = await monitor.BeginPlannedAsync(configuration: true, failImmediatelyIfBusy: !waitForCompletion, ct);
+        if (begun.IsFailure)
+        {
+            if (!waitForCompletion && begun.Error is ConflictError && command.ClientRequestKey is { } retryKey)
+            {
+                var raced = await ReplayAsync(actor, retryKey, digest!, ct);
+                if (raced.IsFailure) return raced.Error;
+                if (raced.Value is { } prior) return prior;
+            }
+            return begun.Error;
+        }
+
+        var lease = begun.Value;
+        var leaseTransferred = false;
+        try
+        {
+            if (command.ClientRequestKey is { } lockedKey)
+            {
+                var existing = await ReplayAsync(actor, lockedKey, digest!, ct);
+                if (existing.IsFailure) return existing.Error;
+                if (existing.Value is { } prior) return prior;
+            }
+
+            var state = await store.GetRevisionStateAsync(ct);
+            if (state.IsFailure) return state.Error;
+            if (command.ExpectedActiveRevision is { } expected && expected != (state.Value.ActiveRevisionNumber ?? 0))
+                return RevisionConflict(state.Value.ActiveRevisionNumber);
+            var target = command.TargetRevision ?? state.Value.PreviousGoodRevisionNumber;
+            if (target is not > 0 || target == state.Value.ActiveRevisionNumber)
+                return new ConflictError("No distinct rollback target.");
+            var revision = await store.GetRevisionAsync(target.Value, ct);
+            if (revision.IsFailure) return revision.Error;
+            if (revision.Value is not { MaterializedOnRoot: true } row || row.RevisionNumber != target)
+                return new NotFoundError("Rollback revision is not materialized on the supervisor.");
+            var config = CanonicalConfigJsonCodec.DeserializeStored(row.CanonicalSnapshotJson);
+            if (config.IsFailure) return config.Error;
+            var operation = EntityId.NewGuidV7(clock);
+            var staged = await store.StageRollbackAsync(operation, target.Value, state.Value.ActiveRevisionNumber,
+                clock.GetUtcNow(), ct);
+            if (staged.IsFailure) return staged.Error;
+            var binding = await BindRequestAsync(operation, actor, command.ClientRequestKey, digest,
+                state.Value.ActiveRevisionNumber, command.ExpectedActiveRevision);
+            if (binding.IsFailure) return binding.Error;
+
+            if (!waitForCompletion)
+            {
+                if (!TryStartBackgroundOperation(operation, lease, token => CompleteBackgroundRollbackAsync(
+                        operation, target.Value, config.Value, token)))
+                {
+                    _ = await store.CompleteApplyOperationAsync(operation, ConfigApplyOutcome.Rejected, null,
+                        state.Value.ActiveRevisionNumber, clock.GetUtcNow(), cancellationToken: CancellationToken.None);
+                    return new UnavailableError("Service is shutting down.");
+                }
+
+                leaseTransferred = true;
+                return new ConfigApplyResultDto(operation, target.Value, state.Value.ActiveRevisionNumber ?? 0,
+                    ConfigApplyOutcome.Pending, true, null, []);
+            }
+
+            return await ExecuteStagedRollbackAsync(operation, target.Value, config.Value,
+                recordCompletionAudit: false, terminal: null, ct);
+        }
+        finally
+        {
+            if (!leaseTransferred)
+            {
+                await lease.DisposeAsync();
+            }
+        }
+    }
+
+    private async Task<(long Revision, ConfigApplyOutcome Outcome)?> CompleteBackgroundRollbackAsync(
+        Guid operation, long target, NetworkConfiguration config, CancellationToken ct)
+    {
+        var terminal = new TerminalEventSlot();
+        var result = await ExecuteStagedRollbackAsync(operation, target, config,
+            recordCompletionAudit: true, terminal, ct);
+        if (result.IsFailure && terminal.Value is null)
+        {
+            events.Publish(new("runtime.alert", AccessPermission.Administer, clock.GetUtcNow(),
+                $"Background configuration operation did not settle ({result.Error.Code})."));
+        }
+
+        return terminal.Value;
+    }
+
+    private async ValueTask<Result<ConfigApplyResultDto>> ExecuteStagedRollbackAsync(
+        Guid operation, long target, NetworkConfiguration config, bool recordCompletionAudit,
+        TerminalEventSlot? terminal, CancellationToken ct)
+    {
         var reply = await supervisor.RollbackRevisionAsync(target, ct);
         var observation = reply.IsSuccess ? reply : await supervisor.GetStatusAsync(ct);
         if (observation.IsFailure) return reply.Error;
         var status = observation.Value;
-        if (status.ActiveRevision != target || status.InFlightRevision is not null ||
-            status.RevisionPhase is not (ConfigRevisionPhase.RolledBack or ConfigRevisionPhase.Committed))
+        if (recordCompletionAudit
+            && !IsRollbackSettled(status, target)
+            && (status.InFlightRevision == target || status.RevisionPhase == ConfigRevisionPhase.RollingBack
+                || status.LastOutcomeName == "Pending"))
         {
-            if (reply.IsFailure && status.RevisionPhase != ConfigRevisionPhase.RollbackFailed) return reply.Error;
+            status = await WaitForRollbackSettlementAsync(target, status, ct);
+        }
+        if (!IsRollbackSucceeded(status, target))
+        {
+            if (reply.IsFailure && status.RevisionPhase != ConfigRevisionPhase.RollbackFailed)
+            {
+                if (recordCompletionAudit
+                    && IsDefinitivePreStageRefusal(reply.Error)
+                    && status.InFlightRevision is null
+                    && status.LastOutcomeName != "Pending"
+                    && status.LastOutcomeCandidateRevision != target)
+                {
+                    var retired = await store.CompleteApplyOperationAsync(operation, ConfigApplyOutcome.Rejected, null,
+                        Positive(status.ActiveRevision), clock.GetUtcNow(), cancellationToken: CancellationToken.None);
+                    if (retired.IsSuccess)
+                    {
+                        if (terminal is not null) terminal.Value = (target, ConfigApplyOutcome.Rejected);
+                        else Publish(target, ConfigApplyOutcome.Rejected);
+                        await RecordOperationCompletionAuditAsync(ControlActionKind.ConfigurationRolledBack,
+                            $"network-config:rev-{target}", succeeded: false,
+                            FormattableString.Invariant($"target rev {target}, outcome=Rejected (active {status.ActiveRevision})"));
+                    }
+                }
+
+                return reply.Error;
+            }
             var outcome = status.RevisionPhase == ConfigRevisionPhase.RollbackFailed
                 ? ConfigApplyOutcome.RollbackFailed : ConfigApplyOutcome.Pending;
             if (outcome == ConfigApplyOutcome.RollbackFailed)
             {
+                const string detail = "Rollback failed. Verify the active configuration before repair.";
                 var failed = await store.CompleteApplyOperationAsync(operation, outcome, null,
-                    Positive(status.ActiveRevision), clock.GetUtcNow(), cancellationToken: CancellationToken.None);
+                    Positive(status.ActiveRevision), clock.GetUtcNow(), detail: detail, cancellationToken: CancellationToken.None);
                 if (failed.IsFailure) return failed.Error;
+                if (terminal is not null) terminal.Value = (target, outcome);
+                else Publish(target, outcome);
+                if (recordCompletionAudit)
+                {
+                    await RecordOperationCompletionAuditAsync(ControlActionKind.ConfigurationRolledBack,
+                        $"network-config:rev-{target}", succeeded: false,
+                        FormattableString.Invariant($"target rev {target}, outcome=RollbackFailed (active {status.ActiveRevision})"));
+                }
             }
-            return new ConfigApplyResultDto(operation, target.Value, status.ActiveRevision, outcome, true, null, []);
+            return new ConfigApplyResultDto(operation, target, status.ActiveRevision, outcome, true, null, []);
         }
         ct = CancellationToken.None;
-        var result = await store.ReconcileActiveRevisionAsync(target.Value, config.Value, Previous(status), clock.GetUtcNow(), ct);
+        var result = await store.ReconcileActiveRevisionAsync(target, config, Previous(status), clock.GetUtcNow(), ct);
         if (result.IsFailure) return result.Error;
         var complete = await store.CompleteApplyOperationAsync(operation, ConfigApplyOutcome.RolledBack, null,
-            target.Value, clock.GetUtcNow(), cancellationToken: ct);
+            target, clock.GetUtcNow(), cancellationToken: ct);
         if (complete.IsFailure) return complete.Error;
-        var warnings = new List<string>(config.Value.Warnings);
-        await SyncGlobalTargetIfNeededAsync(config.Value, status, null, forceSync: true, warnings, "Rolled back", ct);
-        Publish(target.Value, ConfigApplyOutcome.RolledBack);
-        return new ConfigApplyResultDto(operation, target.Value, target.Value, ConfigApplyOutcome.RolledBack, true, null, warnings);
+        var warnings = new List<string>(config.Warnings);
+        await SyncGlobalTargetIfNeededAsync(config, status, null, forceSync: true, warnings, "Rolled back", ct);
+        if (terminal is not null) terminal.Value = (target, ConfigApplyOutcome.RolledBack);
+        else Publish(target, ConfigApplyOutcome.RolledBack);
+        if (recordCompletionAudit)
+        {
+            await RecordOperationCompletionAuditAsync(ControlActionKind.ConfigurationRolledBack,
+                $"network-config:rev-{target}", succeeded: true,
+                FormattableString.Invariant($"target rev {target}, outcome=RolledBack (active {target})"));
+        }
+        return new ConfigApplyResultDto(operation, target, target, ConfigApplyOutcome.RolledBack, true, null, warnings);
     }
 
     public async ValueTask<UnitResult> ReconcileStartupAsync(

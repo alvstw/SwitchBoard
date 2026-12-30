@@ -21,7 +21,7 @@ public static class MihomoGeodataCatalog
 
     public static IReadOnlyList<MihomoGeodataAsset> All { get; } =
     [
-        // Upstream mihomo v1.19.35 constant/path.go uses "Country.mmdb" (case-sensitive on APFS case-sensitive volumes).
+        // Upstream mihomo v1.19.36 constant/path.go uses "Country.mmdb" (case-sensitive on APFS case-sensitive volumes).
         new(GeodataKind.CountryMmdb, "country.mmdb", "Country.mmdb"),
         new(GeodataKind.GeoIp, "geoip.dat", "geoip.dat"),
         new(GeodataKind.GeoSite, "geosite.dat", "geosite.dat"),
@@ -32,7 +32,7 @@ public static class MihomoGeodataCatalog
         [0xAB, 0xCD, 0xEF, (byte)'M', (byte)'a', (byte)'x', (byte)'M', (byte)'i', (byte)'n', (byte)'d', (byte)'.', (byte)'c', (byte)'o', (byte)'m'];
 
     // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
-    // Upstream mihomo v1.19.35 downloads replacement geodata when a local file is either missing OR fails format parsing.
+    // Upstream mihomo v1.19.36 downloads replacement geodata when a local file is either missing OR fails format parsing.
     // Decode MaxMind DB v2 binary metadata + search-tree separator and full V2Ray GeoIPList/GeoSiteList protobufs
     // before promoting, staging, or launching with any geodata file.
     public static UnitResult VerifyGeodataIntegrity(GeodataKind kind, ReadOnlySpan<byte> bytes)
@@ -488,7 +488,7 @@ public static class MihomoGeodataCatalog
     {
         // GeoIPList / GeoSiteList protobufs consist strictly of repeated field 1 length-delimited records (tag 0x0A),
         // every nested field inside each record is validated completely to exact EOF, and at least one "CN" entry
-        // must be present because upstream mihomo v1.19.35 (component/geodata/utils.go) verifies both datasets by
+        // must be present because upstream mihomo v1.19.36 (component/geodata/utils.go) verifies both datasets by
         // loading the "cn" matcher and triggers a privileged download if "cn" is missing or fails to compile.
         var offset = 0;
         var records = 0;
@@ -887,7 +887,7 @@ public static class MihomoGeodataCatalog
     }
 
     // SECURITY INVARIANT: INV-NO-PRIV-DOWNLOADS
-    // Upstream mihomo v1.19.35 parses classical rule-provider entries through the general rule parser, where
+    // Upstream mihomo v1.19.36 parses classical rule-provider entries through the general rule parser, where
     // GEOIP/SRC-GEOIP/GEOSITE/IP-ASN/SRC-IP-ASN initialize geodata and trigger privileged downloads if absent.
     public static IReadOnlyList<MihomoGeodataAsset> RequiredAssetsForRuleProvider(
         string fileName,

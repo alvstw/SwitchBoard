@@ -8,35 +8,34 @@ import { hasCapability } from '../lib/permissions.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
 import { RefusalBanner } from '../ui/RefusalBanner.tsx'
+import { deriveOperationView, operationPollIntervalMs, type OperationKind } from './configOperationModel.ts'
 
 interface Submission {
   key: string
+  kind: OperationKind
   response: Promise<ApiResult<ConfigApplyResultDto>>
 }
 
 // Remember only the caller's receipt while navigating within this session. Never replay a write.
 const outstanding = new WeakMap<Api, Submission>()
 
-export function OperationStepper({ status, accepted, error, requestKey, onRetry, onDismiss }: {
+export function OperationStepper({ status, accepted, error, requestKey, kind = 'apply', onRetry, onDismiss }: {
   status?: ConfigOperationStatusDto
   accepted?: ConfigApplyResultDto
   error?: ApiFailure
   requestKey?: string
+  kind?: OperationKind
   onRetry: () => void
   onDismiss?: () => void
 }) {
-  const outcome = status?.outcome
-  const phase = status?.phase ?? ''
-  const failed = outcome === 'Rejected' || outcome === 'RolledBack' || outcome === 'RollbackFailed' || (!!error && !status)
-  const done = outcome === 'Committed'
-  const verifying = outcome === 'Pending' && (phase === 'Verifying' || phase === 'Applying')
+  const view = deriveOperationView({ status, accepted, error, requestKey, kind })
 
-  if (done && !error && !accepted?.warnings.length && !status?.detail) {
+  if (view.compact) {
     return <div className="between rounded-xl border border-edge bg-raised px-4 py-2.5" role="status">
       <div className="actions">
-        <Badge tone="ok">Committed</Badge>
-        <strong className="text-sm">Revision {String(status?.committedRevision ?? status?.candidateRevision ?? '')} is active</strong>
-        <small className="text-xs">Validated · Applied · Health verified</small>
+        <Badge tone={view.badgeTone}>{view.badgeLabel}</Badge>
+        <strong className="text-sm">{view.headline}</strong>
+        <small className="text-xs">{view.compactDetail}</small>
       </div>
       {onDismiss && <Button variant="ghost" aria-label="Dismiss status" onClick={onDismiss}>×</Button>}
     </div>
@@ -45,28 +44,13 @@ export function OperationStepper({ status, accepted, error, requestKey, onRetry,
   const stepClass = (state: 'idle' | 'active' | 'done' | 'alert') =>
     'apply-step' + (state === 'idle' ? '' : ' apply-step-' + state)
 
-  const s1: 'idle' | 'active' | 'done' | 'alert' = failed && (phase === 'Validating' || !status) ? 'alert'
-    : (status || accepted) ? 'done' : 'active'
-  const s2: 'idle' | 'active' | 'done' | 'alert' = failed && phase === 'Applying' ? 'alert'
-    : done || verifying ? 'done' : (status || accepted) ? 'active' : 'idle'
-  const s3: 'idle' | 'active' | 'done' | 'alert' = outcome === 'RolledBack' || outcome === 'RollbackFailed' ? 'alert'
-    : done ? 'done' : verifying ? 'active' : 'idle'
-  const s4: 'idle' | 'active' | 'done' | 'alert' = done ? 'done'
-    : failed ? 'alert' : 'idle'
+  const { validate: s1, apply: s2, verify: s3, active: s4 } = view.steps
 
   return <div className="space-y-3 rounded-xl border border-edge bg-raised p-4" role="status">
     <div className="between">
-      <strong>
-        {done ? `Revision ${String(status?.committedRevision ?? status?.candidateRevision ?? '')} is active`
-          : outcome === 'RolledBack' ? 'Automatically rolled back to previous good revision'
-            : outcome === 'RollbackFailed' ? 'Rollback failed — manual check required'
-              : outcome === 'Rejected' ? 'Configuration rejected'
-                : 'Applying configuration…'}
-      </strong>
+      <strong>{view.headline}</strong>
       <div className="actions">
-        <Badge tone={done ? 'ok' : failed ? 'alert' : 'warn'}>
-          {outcome ?? (accepted ? 'Applying' : error ? 'Refused' : 'Submitting')}
-        </Badge>
+        <Badge tone={view.badgeTone}>{view.badgeLabel}</Badge>
         {onDismiss && <Button variant="ghost" aria-label="Dismiss status" onClick={onDismiss}>×</Button>}
       </div>
     </div>
@@ -80,7 +64,7 @@ export function OperationStepper({ status, accepted, error, requestKey, onRetry,
       </div>
       <div className={stepClass(s4)}>
         <span>4. Active</span>
-        <span>{done ? `Rev ${String(status?.committedRevision ?? '')}` : failed ? (outcome ?? 'Error') : '—'}</span>
+        <span>{view.done ? `Rev ${String(status?.committedRevision ?? accepted?.activeRevision ?? accepted?.candidateRevision ?? '')}` : view.failed ? (status?.outcome ?? 'Error') : '—'}</span>
       </div>
     </div>
 
@@ -111,7 +95,11 @@ export function useConfigOperation() {
   function submit(input: ApplyConfigRequest | RollbackRequest) {
     const apply = 'canonicalSnapshotJson' in input
     if (locked || outstanding.has(api) || !hasCapability(session, apply ? 'network.config.write' : 'network.config.rollback')) return
-    const job = { key: input.clientRequestKey, response: apply ? api.applyNetworkConfig(input) : api.rollbackNetworkConfig(input) }
+    const job: Submission = {
+      key: input.clientRequestKey,
+      kind: apply ? 'apply' : 'rollback',
+      response: apply ? api.applyNetworkConfig(input) : api.rollbackNetworkConfig(input),
+    }
     outstanding.set(api, job)
     setRequest(job)
     setAccepted(undefined)
@@ -154,7 +142,7 @@ export function useConfigOperation() {
       }
       setError(undefined)
       if (status && next.operationVersion < status.operationVersion) {
-        timer = window.setTimeout(() => { void follow() }, 1500)
+        timer = window.setTimeout(() => { void follow() }, operationPollIntervalMs(status))
         return
       }
       if (next.outcome !== 'Pending') {
@@ -164,7 +152,7 @@ export function useConfigOperation() {
       }
       setObservation({ status: next, tick: configTick })
     }
-    timer = window.setTimeout(() => { void follow() }, observation?.tick === configTick ? 1500 : 0)
+    timer = window.setTimeout(() => { void follow() }, observation?.tick === configTick ? operationPollIntervalMs(status) : 0)
     return () => { current = false; window.clearTimeout(timer) }
   }, [api, request, status, observation, pending, configTick, retry])
 
@@ -181,7 +169,7 @@ export function useConfigOperation() {
     {...(status === undefined ? {} : { status })}
     {...(accepted === undefined ? {} : { accepted })}
     {...(error === undefined ? {} : { error })}
-    {...(request === undefined ? {} : { requestKey: request.key })}
+    {...(request === undefined ? {} : { requestKey: request.key, kind: request.kind })}
     onRetry={() => { setRetry(n => n + 1) }}
     {...(dismissible ? { onDismiss: dismiss } : {})}
   /> : null

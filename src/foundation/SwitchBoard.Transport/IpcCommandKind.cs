@@ -64,4 +64,6 @@ public enum IpcCommandKind
     ConfigImportApply = 58,
     RoutingGetGlobal = 59,
     RoutingSelectGlobal = 60,
+    PlatformPreferencesGet = 61,
+    PlatformPreferencesUpdate = 62,
 }

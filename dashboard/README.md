@@ -2,7 +2,7 @@
 
 Run `switchboard ui` on this Mac to open the Dashboard through the installed service. The single-use link expires in 30 seconds. The Dashboard removes the fragment before exchanging it for a secure session. Retry checks the existing session. For a new link, run the command again.
 
-Signal uses six destinations and a dark workspace. Use 1–6 to navigate and ? for shortcuts. The frame shows session access, stream state, exposed protections and verified update availability. The task pages are placeholders. Flow’s routing layout follows selected members, with separate bands at shared destinations. Width conveys no traffic measurement.
+Signal uses seven destinations and a dark workspace. Use 1–7 to navigate and ? for shortcuts. The frame shows session access, stream state, exposed protections and verified update availability. The task pages are placeholders. Flow’s routing layout follows selected members, with separate bands at shared destinations. Width conveys no traffic measurement.
 
 ## Development
 

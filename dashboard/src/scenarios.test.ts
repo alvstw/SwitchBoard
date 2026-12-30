@@ -32,7 +32,7 @@ const observe = [
   'network.status.read', 'network.routing.read', 'network.config.read_summary', 'network.assets.read',
   'network.recovery.read', 'network.guard.read_summary', 'network.routes.read_summary',
   'network.leak_audit.run_summary', 'machine.posture.read', 'platform.audit.read_summary',
-  'platform.transitions.read_summary', 'platform.events.stream', 'platform.update.read',
+  'platform.transitions.read_summary', 'platform.events.stream', 'platform.update.read', 'platform.preferences.read',
 ]
 const operate = [...observe, 'network.engine.control', 'network.routing.select', 'network.routing.delay',
   'network.guard.unseal', 'machine.posture.scan']
@@ -43,6 +43,7 @@ const administer = [
   'network.routes.read_detail', 'network.leak_audit.read_detail', 'machine.posture.read_admin_names',
   'machine.tampering.read', 'machine.tampering.scan', 'platform.audit.read_detail', 'platform.audit.verify',
   'platform.transitions.read_detail', 'platform.tokens.list', 'platform.tokens.revoke', 'platform.update.check',
+  'platform.preferences.write',
 ]
 const grants = { Observe: observe, Operate: operate, Administer: administer }
 
@@ -533,7 +534,7 @@ for (const permission of ['Observe', 'Operate', 'Administer'] as const) {
     const updates: DomainEvent[] = []
     const api = createApi(session.csrfToken, { onInvalidate: event => { updates.push(event) } })
     assert.deepEqual(new Set(capabilities), new Set(administer))
-    assert.equal(capabilities.length, 40)
+    assert.equal(capabilities.length, 42)
     for (const capability of capabilities) {
       assert.equal(hasCapability(session, capability), grants[permission].includes(capability), capability)
       assert.equal(hasCapability(session, capability, Date.parse(session.expiresAtUtc)), false)
@@ -613,11 +614,17 @@ for (const permission of ['Observe', 'Operate', 'Administer'] as const) {
     const token = { id, label: 'Example', permission: 'Observe', createdAtUtc: at, expiresAtUtc: null, revokedAtUtc: null as string | null }
     route('GET /v1/platform/tokens', 'platform.tokens.list', () => Response.json([token]))
     route('DELETE /v1/platform/tokens/' + id, 'platform.tokens.revoke', () => { token.revokedAtUtc = at; return empty() })
+    route('GET /v1/platform/preferences', 'platform.preferences.read', () => Response.json({ timeZone: 'Local', updatedAtUtc: null, streamWatermark }))
+    route('PUT /v1/platform/preferences', 'platform.preferences.write', () => Response.json({ timeZone: 'Asia/Taipei', updatedAtUtc: at, streamWatermark }))
+    assert.equal(success(await api.getUserPreferences()).timeZone, 'Local')
     if (!full) {
       denied(await api.listAccessTokens())
       denied(await api.revokeAccessToken(id))
+      denied(await api.updateUserPreferences('Asia/Taipei'))
       return
     }
+    assert.equal(success(await api.updateUserPreferences('Asia/Taipei')).timeZone, 'Asia/Taipei')
+    assert.ok(updates.includes('platform.preferences.changed'))
     const comparison = success(await api.getMachineTampering())
     const page1 = success(await api.getWatchedSetMembers('LaunchItems', undefined, 1))
     assert.deepEqual(page1.members.map(m => m.identity), ['system-daemon/a.plist'])

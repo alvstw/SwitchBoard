@@ -9,7 +9,7 @@ import { build } from 'vite'
 import { destinations } from './lib/address.ts'
 
 const root = resolve(import.meta.dirname, '..')
-const pages = ['/', '/engine', '/config', '/recovery', '/security', '/audit']
+const pages = ['/', '/engine', '/routing', '/recovery', '/security', '/audit', '/settings']
 const jargon = /\b(?:mihomo|bounded\s*context[s]?|SwitchBoard\.(?:Network|Machine|Platform|Daemon)|aggregate root|command handler)\b/i
 
 void test('browser sources keep credentials in memory, use external styles and speak dashboard language', async () => {

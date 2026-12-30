@@ -10,7 +10,6 @@ import {
 import { useSession } from '../frame/SessionContext.tsx'
 import { standingLabels, tamperingLabels } from '../lib/address.ts'
 import { hasCapability, type Capability } from '../lib/permissions.ts'
-import { formatUtc } from '../lib/time.ts'
 import { tip, tips } from '../lib/tooltips.ts'
 import { Badge, type Tone } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -20,6 +19,7 @@ import { Dialog } from '../ui/Dialog.tsx'
 import { Kv } from '../ui/Kv.tsx'
 import { RefusalBanner } from '../ui/RefusalBanner.tsx'
 import { Table } from '../ui/Table.tsx'
+import { Timestamp } from '../ui/Timestamp.tsx'
 
 const tone: Record<ReadingStanding | SetState, Tone> = {
   Exposed: 'alert', NotRead: 'warn', Unverified: 'warn', Protected: 'ok', NotJudged: 'neutral',
@@ -80,7 +80,7 @@ function ReadingDetails({ reading, names, close }: { reading: ProtectionReadingD
     <Badge tone={tone[reading.standing]}>{standingLabels[reading.standing]}</Badge>
     <Kv rows={[
       ['Protection', reading.protection], ['Reading', readingValue(reading, names)], ['Source', reading.source],
-      ['Verified on macOS', reading.verifiedOnRange], ['Observed', formatUtc(reading.atUtc)],
+      ['Verified on macOS', reading.verifiedOnRange], ['Observed', <Timestamp value={reading.atUtc} />],
     ]} />
     <p className="my-4">{reading.detail}</p>
     {reading.state === 'Members' && <p className="mb-4">Only named members count. Nested groups and ID-only memberships are excluded.</p>}
@@ -107,7 +107,7 @@ function Posture({ data }: { data: MachinePostureDto }) {
   return <>
     <div className="between">
       <div className="actions"><Badge tone={data.exposedCount ? 'alert' : data.unverifiedCount || data.notReadCount ? 'warn' : 'neutral'}>{data.phase}</Badge>This Mac · macOS {data.runningMacOsVersion ?? 'unknown'}</div>
-      <p>{data.lastScanAtUtc ? 'Last scan · ' + formatUtc(data.lastScanAtUtc) : 'No scan recorded'}</p>
+      <p>{data.lastScanAtUtc ? <>Last scan · <Timestamp value={data.lastScanAtUtc} /></> : 'No scan recorded'}</p>
     </div>
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-[112px_repeat(5,minmax(0,1fr))]"
       role="group" aria-label="Filter protections by standing">
@@ -150,7 +150,7 @@ function Posture({ data }: { data: MachinePostureDto }) {
         <td><Badge tone={tone[row.standing]} tooltip={tips.standing[row.standing]}>{standingLabels[row.standing]}</Badge></td>
         <td>{readingValue(row, names)}</td>
         <td className={row.verified ? 'text-secondary' : 'text-warn'}>{row.verified ? 'Verified' : 'Unverified'}</td>
-        <td className="whitespace-nowrap text-secondary">{formatUtc(row.atUtc)}</td>
+        <td className="whitespace-nowrap text-secondary"><Timestamp value={row.atUtc} /></td>
       </tr>)}
     </Table> : <p>{ordered.length ? 'No protections match these filters.' : 'No protection readings yet.'}</p>}
     <details className="text-sm text-secondary">
@@ -235,10 +235,10 @@ function WatchedSetRow({ item, observedInventoryDigest, onInventoryChanged }: {
       </span>
     </summary>
     <div className="mt-3 space-y-3 rounded-lg bg-raised p-4">
-      <div className="between"><code>{item.set} · {item.source}</code><p>{formatUtc(item.observedAtUtc)}</p></div>
+      <div className="between"><code>{item.set} · {item.source}</code><p><Timestamp value={item.observedAtUtc} /></p></div>
       <p>{item.verified ? 'Verified' : 'Unverified'} on this macOS version {item.verifiedOnRange && '· Verified range ' + item.verifiedOnRange}</p>
       {item.notReadReason && <p className="text-warn">{item.notReadReason}</p>}
-      {item.approvedAtUtc && <p>Approved {formatUtc(item.approvedAtUtc)} · {item.approvedBy} · macOS {item.approvedOnMacOsVersion ?? 'unknown'}</p>}
+      {item.approvedAtUtc && <p>Approved <Timestamp value={item.approvedAtUtc} /> · {item.approvedBy} · macOS {item.approvedOnMacOsVersion ?? 'unknown'}</p>}
       {item.withNewMacOs && <p className="text-warn">macOS has changed since approval.</p>}
       {item.changes.length ? <Table caption={setNames[item.set] + ' differences'}
         headers={['Change', 'Member', 'Approved fingerprint', 'Current fingerprint']}>
@@ -311,7 +311,7 @@ function Tampering({ data, onRefresh }: { data: MachineTamperingDto; onRefresh: 
   return <>
     <div className="between">
       <div className="actions"><Badge>{data.phase}</Badge>{data.sets.length} watched sets</div>
-      <p>{data.lastScanAtUtc ? 'Last scan · ' + formatUtc(data.lastScanAtUtc) : 'No scan recorded'}</p>
+      <p>{data.lastScanAtUtc ? <>Last scan · <Timestamp value={data.lastScanAtUtc} /></> : 'No scan recorded'}</p>
     </div>
     <Kv rows={[
       ['Root anchor', <Badge tone={matched ? 'ok' : anchor === 'Mismatch' || anchor === 'BaselineInvalid' ? 'alert' : 'warn'}>

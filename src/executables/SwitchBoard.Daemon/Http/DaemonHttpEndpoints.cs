@@ -54,6 +54,9 @@ internal sealed class DaemonHttpEndpoints(WebApplication app, SwitchBoardRuntime
                 Projection(r).Transitions));
         Map("GET", "/v1/platform/update/status", Observe, r => r.Send(new GetUpdateStatusQuery(), Projection(r).Snapshot));
         Map("POST", "/v1/platform/update/check", Administer, r => r.Send(new CheckForUpdateCommand(), Projection(r).Snapshot));
+        Map("GET", "/v1/platform/preferences", Observe, r => r.Send(new GetUserPreferencesQuery(), Projection(r).Snapshot));
+        Body<UpdatePreferencesRequest>("PUT", "/v1/platform/preferences", Administer, (r, body) =>
+            r.Send(new UpdateUserPreferencesCommand(body.TimeZone, r.Context), Projection(r).Snapshot));
 
         Map("GET", "/v1/network/status", Observe, r => r.Send(new GetNetworkStatusQuery(), Projection(r).Snapshot));
         Map("POST", "/v1/network/engine/start", Operate, r => r.Send(new StartEngineCommand(r.Context)));
@@ -82,7 +85,7 @@ internal sealed class DaemonHttpEndpoints(WebApplication app, SwitchBoardRuntime
             var key = RequestKey(http, body.ClientRequestKey);
             if (body.ExpectedActiveRevision is not >= 0 || string.IsNullOrWhiteSpace(key))
                 return new InvalidValueError("Expected a nonnegative active revision and a client request key.");
-            var command = r.ApplyCommand(HttpProjection.Candidate(body) with { ClientRequestKey = key });
+            var command = r.BeginApplyCommand(HttpProjection.Candidate(body) with { ClientRequestKey = key });
             return await r.Send(command, result => Accepted(http, result));
         }, large: true, acceptsBody: true);
         Map("POST", "/v1/network/config/rollback", Administer, async (r, http) =>
@@ -91,7 +94,7 @@ internal sealed class DaemonHttpEndpoints(WebApplication app, SwitchBoardRuntime
             var key = RequestKey(http, body.ClientRequestKey);
             if (body.ExpectedActiveRevision is not >= 0 || body.TargetRevision is not > 0 || string.IsNullOrWhiteSpace(key))
                 return new InvalidValueError("Expected an active revision, a positive rollback target and a client request key.");
-            return await r.Send(r.RollbackCommand(body with { ClientRequestKey = key }), result => Accepted(http, result));
+            return await r.Send(r.BeginRollbackCommand(body with { ClientRequestKey = key }), result => Accepted(http, result));
         }, acceptsBody: true);
         Body<ValidateConfigRequest>("POST", "/v1/network/config/validate", Administer, (r, body) =>
         {

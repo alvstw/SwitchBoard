@@ -11,7 +11,7 @@ namespace SwitchBoard.Network.Mihomo;
 
 /// <summary>
 /// Deterministic zero-NuGet compiler translating a validated <see cref="NetworkConfiguration"/> aggregate
-/// and in-memory resolved exit secrets into a closed block-YAML <c>mihomo v1.19.35</c> configuration payload,
+/// and in-memory resolved exit secrets into a closed block-YAML <c>mihomo v1.19.36</c> configuration payload,
 /// strictly aligned with <see cref="MihomoProjectionWhitelist"/> and self-verified through <see cref="IEngineConfigVerifier"/>.
 /// </summary>
 public sealed class MihomoConfigCompiler : IEngineConfigCompiler

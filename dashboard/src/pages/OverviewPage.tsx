@@ -8,7 +8,6 @@ import { deriveFirstRunSetup } from '../components/setupModel.ts'
 import { useSession } from '../frame/SessionContext.tsx'
 import { destinationLabel, engineLabels, guardLabels, recoveryLabels } from '../lib/address.ts'
 import { hasCapability } from '../lib/permissions.ts'
-import { formatUtc } from '../lib/time.ts'
 import { tip, tips } from '../lib/tooltips.ts'
 import { Badge, ScopeTag } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -17,6 +16,7 @@ import { CliHint } from '../ui/CliHint.tsx'
 import { ConfirmDialog } from '../ui/ConfirmDialog.tsx'
 import { Kv } from '../ui/Kv.tsx'
 import { RefusalBanner } from '../ui/RefusalBanner.tsx'
+import { Timestamp } from '../ui/Timestamp.tsx'
 import type { PageProps } from './types.ts'
 
 type FocusedStep = 1 | 2 | 3
@@ -106,9 +106,9 @@ export function OverviewPage({
     if (alsoExitFocused) skipFocusedSetup()
   }
 
-  const jump = (target: 'security' | 'engine' | 'config' | 'recovery' | 'audit') =>
+  const jump = (target: 'security' | 'engine' | 'routing' | 'recovery' | 'audit' | 'settings') =>
     <Button variant="ghost" tooltip={tips.nav[target]} tooltipAlign="end" onClick={() => { navigate(target) }}>
-      {target === 'config' ? 'Configure' : destinationLabel(target)} →
+      {destinationLabel(target)} →
     </Button>
 
   const watchConfirmDialog = watchConfirm && <ConfirmDialog open immediate title="Enable Watch recovery mode?"
@@ -179,12 +179,12 @@ export function OverviewPage({
           installedRuleProviders={providers.data?.ruleProviders ?? []}
           onOpenAssets={() => {
             if (openConfigAssets) openConfigAssets()
-            else navigate('config')
+            else navigate('routing')
           }}
           onSubmitConfig={operation.submit}
           onOpenInEditor={draft => {
             if (openConfigWithDraft) openConfigWithDraft(draft)
-            else navigate('config')
+            else navigate('routing')
           }}
         />
       </Card>}
@@ -280,7 +280,7 @@ export function OverviewPage({
                 Rev {n?.activeRevision ?? '—'} · {n ? engineLabels[n.enginePhase] : '—'}{state ? ` · ${guardLabels[state]}` : ''}
               </Badge>
             </div>
-            <Button variant="ghost" onClick={() => { navigate('config') }}>Configure →</Button>
+            <Button variant="ghost" onClick={() => { navigate('routing') }}>Routing →</Button>
           </div>
         </div>
 
@@ -326,7 +326,7 @@ export function OverviewPage({
       </div>
     </Card>}
 
-    <Card title="Managed Network" actions={<div className="actions">{jump('engine')}{jump('config')}{jump('recovery')}{jump('security')}</div>}>
+    <Card title="Managed Network" actions={<div className="actions">{jump('engine')}{jump('routing')}{jump('recovery')}{jump('security')}</div>}>
       {network.notice}{config.notice}
       <div className="between">
         <div {...tip(tips.engineState.process, 'top', 'start')}>Engine <Badge tone={n?.enginePhase === 'Running' ? 'ok' : 'warn'}>{n ? engineLabels[n.enginePhase] : '—'}</Badge></div>
@@ -344,8 +344,8 @@ export function OverviewPage({
     {hasActiveConfig ? <>
       {map.notice}
       {map.data && <RoutingMap key={map.data.snapshotId} snapshot={map.data} refresh={map.refresh} disabled={!map.fresh} />}
-    </> : n && <Card title="Routing paths" actions={jump('config')}>
-      <p>No configuration applied yet. Build or import Revision 1 on Config to inspect routing paths.</p>
+    </> : n && <Card title="Routing paths" actions={jump('routing')}>
+      <p>No configuration applied yet. Build or import Revision 1 on Routing to inspect routing paths.</p>
     </Card>}
     <div className="card-grid">
       <Card title="This Mac" actions={jump('security')}>
@@ -359,7 +359,7 @@ export function OverviewPage({
           </div>
           {mac.exposedCount > 0 && <p className="text-alert">{mac.readings.filter(r => r.standing === 'Exposed')
             .slice(0, 3).map(r => r.name).join(' · ')}</p>}
-          <small>Last scan · {formatUtc(mac.lastScanAtUtc)}</small>
+          <small>Last scan · <Timestamp value={mac.lastScanAtUtc} /></small>
         </>}
       </Card>
       <Card title="Monitor" actions={jump('recovery')}>
@@ -370,7 +370,7 @@ export function OverviewPage({
         {recovery.data?.circuitTripped && <Badge tone="alert">Recovery circuit tripped</Badge>}
       </Card>
       {update.notice}
-      {release && (release.availableVersion || release.lastError) && <Card title="Release" actions={jump('audit')}>
+      {release && (release.availableVersion || release.lastError) && <Card title="Release" actions={jump('settings')}>
         <div className="between"><strong>{release.currentVersion ?? 'Unknown'} → {release.availableVersion ?? 'Unknown'}</strong>
           <Badge tone={release.signatureVerified ? 'ok' : 'warn'}>{release.signatureVerified ? 'Signature verified' : 'Signature unverified'}</Badge>
         </div>

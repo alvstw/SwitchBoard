@@ -110,6 +110,8 @@ public static class IpcSocketPolicy
         IpcCommandKind.UpdateGetStatus,
         IpcCommandKind.UpdateCheck,
         IpcCommandKind.ConfigImportApply,
+        IpcCommandKind.PlatformPreferencesGet,
+        IpcCommandKind.PlatformPreferencesUpdate,
     ]);
 
     public static int MaxFrameBytes(IpcSocketKind socket) => socket switch

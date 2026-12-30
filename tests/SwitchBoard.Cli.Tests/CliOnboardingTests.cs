@@ -518,7 +518,7 @@ public sealed class CliOnboardingTests
     private static BundleArtifactRecord BuildBundleArtifact(string rid)
     {
         var pin = new string('a', 64);
-        return new BundleArtifactRecord(rid, pin, pin, pin, pin, "v1.19.35", new string('f', 64), pin, 1024);
+        return new BundleArtifactRecord(rid, pin, pin, pin, pin, "v1.19.36", new string('f', 64), pin, 1024);
     }
 
     private static byte[] BuildReleaseZip(string prefix, byte[] manifestJson, byte[] manifestSig)

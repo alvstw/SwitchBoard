@@ -112,7 +112,69 @@ public sealed record ApplyNetworkConfigCommand(
     public override string ToString() => $"ApplyNetworkConfigCommand(Summary={Summary})";
 }
 
+public sealed record BeginApplyNetworkConfigCommand(
+    string CanonicalSnapshotJson,
+    string Summary,
+    ControlActionContext Context,
+    IReadOnlyDictionary<Guid, string>? NewSecretPayloads = null,
+    long? ExpectedActiveRevision = null,
+    string? ClientRequestKey = null,
+    IReadOnlyList<SecretChangeDto>? SecretChanges = null)
+    : ICommand<Result<ConfigApplyResultDto>>, IAuditedCommand
+{
+    public ControlActionKind ActionKind => ControlActionKind.ConfigurationApplied;
+
+    public string Target => "network-config";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure)
+    {
+        if (failure is null && outcome is ConfigApplyResultDto applied)
+        {
+            var summary = string.IsNullOrWhiteSpace(Summary) ? "unnamed" : Summary.Trim();
+            var restart = applied.RequiresRestart ? "restart required" : "hot reload";
+            return FormattableString.Invariant(
+                $"summary={summary}, outcome={applied.Outcome}, rev {applied.CandidateRevision} (active {applied.ActiveRevision}), {restart}");
+        }
+
+        return ExpectedActiveRevision.HasValue
+            ? FormattableString.Invariant($"apply network config (expected rev {ExpectedActiveRevision.Value})")
+            : "apply network config";
+    }
+
+    public override string ToString() => $"BeginApplyNetworkConfigCommand(Summary={Summary})";
+}
+
 public sealed record RollbackNetworkConfigCommand(
+    long? TargetRevision,
+    ControlActionContext Context,
+    long? ExpectedActiveRevision = null,
+    string? ClientRequestKey = null)
+    : ICommand<Result<ConfigApplyResultDto>>, IAuditedCommand
+{
+    public ControlActionKind ActionKind => ControlActionKind.ConfigurationRolledBack;
+
+    public string Target => TargetRevision.HasValue ? $"network-config:rev-{TargetRevision.Value}" : "network-config:previous-good";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure)
+    {
+        var target = TargetRevision.HasValue
+            ? FormattableString.Invariant($"target rev {TargetRevision.Value}")
+            : "target previous-good";
+        if (failure is null && outcome is ConfigApplyResultDto applied)
+        {
+            var restart = applied.RequiresRestart ? "restart required" : "hot reload";
+            return FormattableString.Invariant(
+                $"{target}, outcome={applied.Outcome}, rev {applied.CandidateRevision} (active {applied.ActiveRevision}), {restart}");
+        }
+
+        var expected = ExpectedActiveRevision.HasValue
+            ? FormattableString.Invariant($"expected rev {ExpectedActiveRevision.Value}")
+            : "no expected rev";
+        return FormattableString.Invariant($"{target}, {expected}");
+    }
+}
+
+public sealed record BeginRollbackNetworkConfigCommand(
     long? TargetRevision,
     ControlActionContext Context,
     long? ExpectedActiveRevision = null,

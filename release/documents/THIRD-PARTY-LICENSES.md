@@ -2,11 +2,11 @@
 
 SwitchBoard itself is licensed under the Apache License, Version 2.0 (see `LICENSE` and `NOTICE`, bundled as `documents/LICENSE.md` and `documents/NOTICE.md` inside release archives). This document covers the third-party components shipped alongside SwitchBoard.
 
-## mihomo v1.19.35
+## mihomo v1.19.36
 
 This bundle contains the unmodified executable from the
 [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo)
-[v1.19.35 release](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.35).
+[v1.19.36 release](https://github.com/MetaCubeX/mihomo/releases/tag/v1.19.36).
 Copyright belongs to the mihomo authors and contributors. SwitchBoard runs
 `engine/mihomo` as a separate operating system process. Its executables
 communicate with the engine only through configuration files and interprocess
@@ -23,8 +23,8 @@ The complete license below governs.
 ### Written offer of Corresponding Source
 
 Anyone who receives this executable can obtain the source at no charge.
-[Download the source for tag v1.19.35](https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.35.tar.gz)
-or [browse that tag](https://github.com/MetaCubeX/mihomo/tree/v1.19.35).
+[Download the source for tag v1.19.36](https://github.com/MetaCubeX/mihomo/archive/refs/tags/v1.19.36.tar.gz)
+or [browse that tag](https://github.com/MetaCubeX/mihomo/tree/v1.19.36).
 The tree includes the build instructions in `Makefile`, release workflows,
 and the dependency versions and checksums in `go.mod` and `go.sum`.
 Run `go mod download` in the extracted source directory to retrieve those
@@ -44,10 +44,10 @@ extracted SwitchBoard directory run `shasum -a 256 engine/mihomo` and
 
 | macOS target | File | Bytes | SHA-256 |
 | --- | --- | ---: | --- |
-| Apple silicon (`osx-arm64`) | [mihomo-darwin-arm64-v1.19.35.gz](https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-darwin-arm64-v1.19.35.gz) | 20,665,854 | `82964a173f0c8741e22cf361dd9b78da1e8840c02ec0a1af6b5aa849a684aed7` |
-| Apple silicon (`osx-arm64`) | `engine/mihomo` | 56,733,090 | `059cdc6ea7b10b4fdbf61be6541160a833a095f53ba1618aec3363a8c37c0f05` |
-| Intel (`osx-x64`) | [mihomo-darwin-amd64-v1.19.35.gz](https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-darwin-amd64-v1.19.35.gz) | 22,200,322 | `ead02f9ad65da4d19419a28010c5b08196af80a7861bf947a8eb58682879c0b1` |
-| Intel (`osx-x64`) | `engine/mihomo` | 60,832,800 | `83649fde02efe951e6256e67b657ee69784984480fe9c98710fc599a2ece1c7d` |
+| Apple silicon (`osx-arm64`) | [mihomo-darwin-arm64-v1.19.36.gz](https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-darwin-arm64-v1.19.36.gz) | 22,903,729 | `49ef7ee8877093f645c1c3b233af7846411591fca2c02c95e9626ae558536acb` |
+| Apple silicon (`osx-arm64`) | `engine/mihomo` | 62,707,602 | `ab7097e9c93227b6f60db8640b3a5057d87e6120ccaaced8f3a4f2381569618d` |
+| Intel (`osx-x64`) | [mihomo-darwin-amd64-v1.19.36.gz](https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-darwin-amd64-v1.19.36.gz) | 24,603,785 | `d6a4947b68651be583b503eac1e7bd1f5e3e735e338c373738c6673a423cac95` |
+| Intel (`osx-x64`) | `engine/mihomo` | 67,137,824 | `a4b9f3608978cf383ec40ab542ffc0112e44e8ecf00ae7c61f57801040449506` |
 
 ## .NET and macOS
 

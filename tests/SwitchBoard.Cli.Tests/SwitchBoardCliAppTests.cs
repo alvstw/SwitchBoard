@@ -46,6 +46,8 @@ public sealed class SwitchBoardCliAppTests
     [InlineData("platform token revoke bad-id", "Provide a token UUID.")]
     [InlineData("platform token issue ops", "Use --permission Observe, Operate or Administer.")]
     [InlineData("platform token issue ops --permission 2", "Use --permission Observe, Operate or Administer.")]
+    [InlineData("platform preferences set", "Provide --timezone with Local, UTC, or an IANA timezone.")]
+    [InlineData("platform preferences set --timezone", "Provide a value for --timezone.")]
     [InlineData("machine tampering approve", "Provide --seen-digest with 64 hexadecimal characters.")]
     [InlineData("ui --port", "Provide a value for --port.")]
     [InlineData("ui --port 65536", "Use --port 1..65535.")]

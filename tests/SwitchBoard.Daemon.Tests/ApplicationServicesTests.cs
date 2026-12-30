@@ -421,7 +421,9 @@ public sealed class ApplicationServicesTests
                 canonicalSnapshotJson = app.Snapshot(RoutingMode.Global),
             },
             System.Net.HttpStatusCode.Accepted);
-        Assert.Equal("Committed", applyGlobal.GetProperty("outcome").GetString());
+        Assert.Equal("Pending", applyGlobal.GetProperty("outcome").GetString());
+        var applyGlobalSettled = await app.WaitForOperationAsync(applyGlobal.GetProperty("operationId").GetGuid(), admin);
+        Assert.Equal("Committed", applyGlobalSettled.GetProperty("outcome").GetString());
         Assert.Equal("Work", app.Engine.GlobalSelected);
         Assert.True(app.Engine.GlobalSelectCalls >= 1);
 
@@ -501,14 +503,18 @@ public sealed class ApplicationServicesTests
                 canonicalSnapshotJson = app.Snapshot(RoutingMode.Rule),
             },
             System.Net.HttpStatusCode.Accepted);
-        Assert.Equal("Committed", applySecond.GetProperty("outcome").GetString());
+        Assert.Equal("Pending", applySecond.GetProperty("outcome").GetString());
+        var applySecondSettled = await app.WaitForOperationAsync(applySecond.GetProperty("operationId").GetGuid(), admin);
+        Assert.Equal("Committed", applySecondSettled.GetProperty("outcome").GetString());
         var rollback = await app.JsonAsync(
             HttpMethod.Post,
             "/v1/network/config/rollback",
             admin,
             new { clientRequestKey = "global-rb", expectedActiveRevision = 3, targetRevision = 2 },
             System.Net.HttpStatusCode.Accepted);
-        Assert.Equal("RolledBack", rollback.GetProperty("outcome").GetString());
+        Assert.Equal("Pending", rollback.GetProperty("outcome").GetString());
+        var rollbackSettled = await app.WaitForOperationAsync(rollback.GetProperty("operationId").GetGuid(), admin);
+        Assert.Equal("RolledBack", rollbackSettled.GetProperty("outcome").GetString());
         Assert.Equal("Work", app.Engine.GlobalSelected);
         Assert.True(app.Engine.GlobalSelectCalls > callsBeforeReconcile);
         Assert.True(app.Engine.Observations > observationsBeforeReconcile);

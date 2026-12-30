@@ -95,6 +95,8 @@ internal sealed class CliArguments
         new("platform update check", UpdateCheck),
         new("platform update apply", null, Options: UpgradeOptions, Local: LocalCommandKind.Upgrade, Description: UpgradeDescription),
         new("platform update download", null, Options: DownloadOptions, Local: LocalCommandKind.UpdateDownload, Description: DownloadDescription),
+        new("platform preferences show", PlatformPreferencesGet),
+        new("platform preferences set", PlatformPreferencesUpdate, Options: "--timezone TZ"),
     ];
 
     private readonly Dictionary<string, string> _options = new(StringComparer.Ordinal);
@@ -149,7 +151,7 @@ internal sealed class CliArguments
             {
                 if (name is not ("--sandbox-root" or "--port" or "--revision" or "--expected-revision" or
                     "--summary" or "--limit" or "--sha256" or "--version" or "--permission" or
-                    "--expires-in-days" or "--after" or "--seen-digest" or "--channel" or "--output"))
+                    "--expires-in-days" or "--after" or "--seen-digest" or "--channel" or "--output" or "--timezone"))
                     return new InvalidValueError("Unknown option. Run switchboard --help.");
                 if (++i >= args.Length || string.IsNullOrWhiteSpace(args[i]) || args[i].StartsWith('-') || args[i].Any(char.IsControl))
                     return new InvalidValueError($"Provide a value for {name}.");
@@ -336,6 +338,10 @@ internal sealed class CliArguments
                 if (!Number("--limit", 1, 500, out var count) || !Number("--after", 0, long.MaxValue, out var after))
                     return new InvalidValueError("Use --limit 1..500 and a non-negative --after sequence.");
                 return JsonSerializer.Serialize(new AuditRequest(after ?? 0, (int)(count ?? 100)), json.AuditRequest);
+            case PlatformPreferencesUpdate:
+                if (!_options.TryGetValue("--timezone", out var timeZone))
+                    return new InvalidValueError("Provide --timezone with Local, UTC, or an IANA timezone.");
+                return JsonSerializer.Serialize(new UpdatePreferencesRequest(timeZone), json.UpdatePreferencesRequest);
         }
         return "{}";
     }

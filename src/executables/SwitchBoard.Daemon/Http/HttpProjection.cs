@@ -62,6 +62,7 @@ internal sealed class HttpProjection(AccessPermission permission, StreamWatermar
         ControlActionKind.TamperingDriftDetected => "MachineTampering",
         ControlActionKind.BaselineAnchorMismatch => "MachineBaseline",
         ControlActionKind.RecoveryActionRecorded => "Recovery",
+        ControlActionKind.PreferencesUpdated => "Preferences",
         _ => "Unknown",
     };
 

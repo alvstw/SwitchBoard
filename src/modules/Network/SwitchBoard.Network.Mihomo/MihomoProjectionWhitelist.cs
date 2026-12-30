@@ -4,7 +4,7 @@ using SwitchBoard.Network.Contracts.Configuration;
 namespace SwitchBoard.Network.Mihomo;
 
 /// <summary>
-/// Single authoritative closed projection whitelist and forbidden-key table for <c>mihomo v1.19.35</c> on macOS.
+/// Single authoritative closed projection whitelist and forbidden-key table for <c>mihomo v1.19.36</c> on macOS.
 /// Shared 1:1 by <see cref="MihomoConfigCompiler"/> and <see cref="MihomoConfigVerifier"/>.
 /// </summary>
 // SECURITY INVARIANT: INV-ROOT-CLOSED-CONFIG & INV-NO-PRIV-DOWNLOADS
@@ -49,7 +49,7 @@ public static class MihomoProjectionWhitelist
     public readonly record struct FieldSpec(ValueKind Kind, SchemaId ChildSchema);
 
     /// <summary>
-    /// Keys forbidden at any mapping scope across the projected <c>mihomo v1.19.35</c> configuration
+    /// Keys forbidden at any mapping scope across the projected <c>mihomo v1.19.36</c> configuration
     /// (controllers, UI, secrets, extra inbound servers, privileged downloads, root cert file reads,
     /// clock/firewall mutations, non-macOS kernel features, and macOS kernel hazards such as <c>sendmsgx</c>).
     /// </summary>

@@ -17,5 +17,5 @@ void test('only known, current, explicitly listed grants enable actions', () => 
   assert.equal(hasCapability(session, 'platform.tokens.issue', expiry - 1), false)
   assert.equal(hasCapability(session, 'platform.tokens.revoke', expiry - 1), false)
   assert.equal(hasCapability(null, 'platform.events.stream'), false)
-  assert.equal(new Set(capabilities).size, 40)
+  assert.equal(new Set(capabilities).size, 42)
 })

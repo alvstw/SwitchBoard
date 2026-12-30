@@ -6,10 +6,11 @@ import type {
 export const destinations = [
   { id: 'overview', path: '/', label: 'Overview', short: 'Overview' },
   { id: 'engine', path: '/engine', label: 'Engine', short: 'Engine' },
-  { id: 'config', path: '/config', label: 'Config', short: 'Config' },
+  { id: 'routing', path: '/routing', label: 'Routing', short: 'Routing' },
   { id: 'recovery', path: '/recovery', label: 'Recovery & Guard', short: 'Recovery' },
   { id: 'security', path: '/security', label: 'Mac Security', short: 'Security' },
-  { id: 'audit', path: '/audit', label: 'Audit & Access', short: 'Audit' },
+  { id: 'audit', path: '/audit', label: 'Audit', short: 'Audit' },
+  { id: 'settings', path: '/settings', label: 'Settings', short: 'Settings' },
 ] as const
 export type Destination = typeof destinations[number]['id']
 export function parseDestination(pathname: string): Destination {
@@ -38,6 +39,7 @@ export const actionLabels: Record<ControlActionKind, string> = {
   GuardUnsealed: 'Unseal guard', BaselineApproved: 'Approve baseline',
   PostureRegressed: 'Posture regressed', TamperingDriftDetected: 'Tampering drift',
   BaselineAnchorMismatch: 'Anchor mismatch', RecoveryActionRecorded: 'Recovery action',
+  PreferencesUpdated: 'Update preferences',
 }
 export const standingLabels: Record<ProtectionStanding, string> = {
   Protected: 'Protected', Exposed: 'Exposed', NotRead: 'Not read', NotJudged: 'Not judged', Unverified: 'Unverified',

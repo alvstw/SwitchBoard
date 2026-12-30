@@ -26,6 +26,7 @@ internal sealed record AnchorRequest(string DigestSha256Hex);
 internal sealed record IssueRequest(string Label, AccessPermission Permission, DateTimeOffset? ExpiresAtUtc);
 internal sealed record RevokeRequest(Guid TokenId);
 internal sealed record AuditRequest(long AfterSequence, int Limit);
+internal sealed record UpdatePreferencesRequest(string TimeZone);
 internal sealed record UserCaTrustResultDto(string Action, string Host, string CaSha256Hex, string KeychainPath, bool Trusted);
 internal sealed record CaTrustStatusDto(bool Trusted, string Scope, string? CaSha256Hex, string? Detail);
 internal sealed record DoctorCheckDto(string Name, string Status, string Detail);
@@ -93,6 +94,7 @@ internal sealed record LoginNonce(string Nonce, DateTimeOffset ExpiresAtUtc)
 [JsonSerializable(typeof(IssueRequest))]
 [JsonSerializable(typeof(RevokeRequest))]
 [JsonSerializable(typeof(AuditRequest))]
+[JsonSerializable(typeof(UpdatePreferencesRequest))]
 [JsonSerializable(typeof(UserCaTrustResultDto))]
 [JsonSerializable(typeof(CaTrustStatusDto))]
 [JsonSerializable(typeof(DoctorCheckDto))]

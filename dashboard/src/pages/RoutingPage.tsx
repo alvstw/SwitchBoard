@@ -11,7 +11,6 @@ import { renderReadableYaml } from '../components/configPresentation.ts'
 import { useReading } from '../components/RoutingMap.tsx'
 import { useSession } from '../frame/SessionContext.tsx'
 import { hasCapability } from '../lib/permissions.ts'
-import { formatUtc } from '../lib/time.ts'
 import { tips } from '../lib/tooltips.ts'
 import { Badge, ScopeTag } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -22,6 +21,7 @@ import { Dialog } from '../ui/Dialog.tsx'
 import { Kv } from '../ui/Kv.tsx'
 import { RefusalBanner } from '../ui/RefusalBanner.tsx'
 import { Table } from '../ui/Table.tsx'
+import { Timestamp } from '../ui/Timestamp.tsx'
 import type { PageProps } from './types.ts'
 
 function RevisionDetail({ number, close }: { number: number; close: () => void }) {
@@ -34,7 +34,7 @@ function RevisionDetail({ number, close }: { number: number; close: () => void }
     {notice}
     {data && <div className="space-y-3">
       <p>{data.summary}</p>
-      <Kv rows={[['Created', formatUtc(data.createdAtUtc)], ['By', data.createdBy], ['Available on this Mac', data.materializedOnRoot ? 'Yes' : 'No']]} />
+      <Kv rows={[['Created', <Timestamp value={data.createdAtUtc} />], ['By', data.createdBy], ['Available on this Mac', data.materializedOnRoot ? 'Yes' : 'No']]} />
       {snapshot ? <>
         <div className="seg" role="group" aria-label="Revision view format">
           <button type="button" aria-pressed={format === 'yaml'} onClick={() => { setFormat('yaml') }}>Readable YAML</button>
@@ -66,7 +66,7 @@ function Revisions({ rows, revision, disabled, submit }: {
     {!rows.length ? <p>No revisions yet.</p> : <Table caption="Configuration revisions" headers={['Revision', 'Created', 'Summary', 'Status', 'Restore']}>
       {rows.map(row => <tr key={row.revisionNumber}>
         <td>{read ? <Button variant="ghost" tooltip={tips.config.inspectRevision} tooltipAlign="start" onClick={() => { setInspect(row.revisionNumber) }}>Rev {row.revisionNumber}</Button> : `Rev ${String(row.revisionNumber)}`}</td>
-        <td>{formatUtc(row.createdAtUtc)}<p>{row.createdBy}</p></td>
+        <td><Timestamp value={row.createdAtUtc} /><p>{row.createdBy}</p></td>
         <td>{row.summary}{row.requiresRestart && <p>Restart required</p>}</td>
         <td><Badge tone={row.isActive ? 'ok' : 'neutral'}
           tooltip={row.isActive
@@ -240,7 +240,7 @@ function Assets({
       {items.length ? <Table caption="Installed geodata and providers" headers={['Kind', 'Name', 'Version', 'Bytes', 'Promoted', 'SHA-256']}>
         {items.map(item => <tr key={item.assetKind + item.name}>
           <td>{item.assetKind}</td><td>{item.name}</td><td>{item.sourcePinnedVersion ?? '—'}</td><td>{item.sizeBytes}</td>
-          <td>{formatUtc(item.promotedAtUtc)}</td><td><code>{item.sha256Hex}</code></td>
+          <td><Timestamp value={item.promotedAtUtc} /></td><td><code>{item.sha256Hex}</code></td>
         </tr>)}
       </Table> : geo.fresh && providers.fresh && <p>No installed assets.</p>}
       {manage && <div className="actions">{assetActions.map(label =>
@@ -250,12 +250,12 @@ function Assets({
           onClick={() => { setAction(label) }}>{label}</Button>)}</div>}
       {manage && action && <AssetForm action={action} disabled={disabled} close={() => { setAction(undefined) }}
         finish={item => { setAction(undefined); setResult(item); geo.refresh(); providers.refresh() }} />}
-      {result && <p role="status">{result.name} · {result.sizeBytes} bytes · {formatUtc(result.promotedAtUtc)}</p>}
+      {result && <p role="status">{result.name} · {result.sizeBytes} bytes · <Timestamp value={result.promotedAtUtc} /></p>}
     </div>
   </details>
 }
 
-export function ConfigPage({
+export function RoutingPage({
   stagedSetupDraft, consumeStagedSetupDraft, pendingOpenAssets, consumeOpenAssets,
 }: PageProps) {
   const { api, session, routingTick, configTick, connection } = useSession()

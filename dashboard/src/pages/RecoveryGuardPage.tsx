@@ -5,7 +5,6 @@ import type {
 import { useSession } from '../frame/SessionContext.tsx'
 import { guardLabels, recoveryLabels } from '../lib/address.ts'
 import { hasCapability } from '../lib/permissions.ts'
-import { formatUtc } from '../lib/time.ts'
 import { tip, tips } from '../lib/tooltips.ts'
 import { Badge, ScopeTag, type Tone } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -15,6 +14,7 @@ import { ConfirmDialog } from '../ui/ConfirmDialog.tsx'
 import { Kv } from '../ui/Kv.tsx'
 import { RefusalBanner } from '../ui/RefusalBanner.tsx'
 import { Table } from '../ui/Table.tsx'
+import { Timestamp } from '../ui/Timestamp.tsx'
 
 function useNetworkReading<T>(read: () => Promise<ApiResult<T>>, label: string) {
   const { networkTick, connection } = useSession()
@@ -45,7 +45,7 @@ function LastTransition({ tick }: { tick: number }) {
   if (!history) return 'Loading…'
   if (!history.ok) return 'History unavailable'
   const last = history.data.find(row => row.accepted && row.fromState !== row.toState)
-  return last ? formatUtc(last.atUtc) : 'None in recent history'
+  return last ? <Timestamp value={last.atUtc} /> : 'None in recent history'
 }
 
 function Monitor() {
@@ -89,7 +89,7 @@ function Monitor() {
       </Table> : <p>{data.mode === 'Off' ? 'Monitoring is off.' : 'No probe readings yet.'}</p>}
       <Kv rows={[
         ['Last transition', hasCapability(session, 'platform.transitions.read_summary') ? <LastTransition tick={tick} /> : 'Unavailable'],
-        ['Policy updated', formatUtc(data.updatedAtUtc)],
+        ['Policy updated', <Timestamp value={data.updatedAtUtc} />],
         ['Actions in 15 min', <>{data.recentActionCount} / 3 · Level {data.escalationLevel}</>, tips.recovery.actionsWindow],
         ['Circuit breaker', <Badge tone={data.circuitTripped ? 'alert' : 'neutral'}>{data.circuitTripped ? 'Tripped' : 'Not tripped'}</Badge>, tips.recovery.circuitBreaker],
       ]} />
@@ -245,7 +245,7 @@ function LeakAudit() {
           : !data.missingEvidence.length && (data.clean
             ? <Badge tone="ok" tooltip={tips.recovery.auditPassed}>Passed</Badge>
             : <Badge tone="warn" tooltip={tips.recovery.auditInconclusive}>Inconclusive</Badge>)}
-        <p>{formatUtc(data.evaluatedAtUtc)}</p>
+        <p><Timestamp value={data.evaluatedAtUtc} /></p>
       </div>
       {data.missingEvidence.length > 0 && <p className="text-warn">Missing evidence · {data.missingEvidence.join(', ')}</p>}
       {data.findings.map((finding, index) => <div className="space-y-2 border-t border-line pt-3" key={index}>
@@ -273,7 +273,7 @@ function Routes({ data }: { data: RouteSummary | RouteSurveyDto }) {
   return <>
     <div className="between">
       <div className="actions"><Badge>{data.routeCount} {data.routeCount === 1 ? 'route' : 'routes'}</Badge>{data.truncated && <Badge tone="warn" tooltip={tips.recovery.routeTruncated}>Truncated</Badge>}</div>
-      <p>{formatUtc(data.observedAtUtc)}</p>
+      <p><Timestamp value={data.observedAtUtc} /></p>
     </div>
     {'primaryInterfacePresent' in data ? <>
       <Kv rows={[

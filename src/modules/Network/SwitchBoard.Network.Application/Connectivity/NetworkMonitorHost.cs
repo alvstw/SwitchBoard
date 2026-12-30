@@ -163,11 +163,33 @@ public sealed class NetworkMonitorHost(
             .Select(at => now.UtcNow - (now.MonotonicNow - at)).ToArray(), ct);
 
     // One gate covers both lifecycle and revision changes. Suppression also fences an in-flight probe round.
-    internal async ValueTask<Result<T>> PlannedAsync<T>(bool configuration,
-        Func<CancellationToken, ValueTask<Result<T>>> execute, CancellationToken ct)
+    internal sealed class PlannedOperationLease(NetworkMonitorHost host, long operationId, bool configuration) : IAsyncDisposable
     {
-        await _mutations.WaitAsync(ct);
+        private int _disposed;
+
+        public ValueTask DisposeAsync() =>
+            Interlocked.Exchange(ref _disposed, 1) == 0
+                ? host.ReleasePlannedAsync(operationId, configuration)
+                : ValueTask.CompletedTask;
+    }
+
+    internal async ValueTask<Result<PlannedOperationLease>> BeginPlannedAsync(
+        bool configuration, bool failImmediatelyIfBusy, CancellationToken ct)
+    {
+        if (failImmediatelyIfBusy)
+        {
+            if (!await _mutations.WaitAsync(0, ct))
+            {
+                return new ConflictError("Another network operation is already in progress.");
+            }
+        }
+        else
+        {
+            await _mutations.WaitAsync(ct);
+        }
+
         long id = 0;
+        var handedOff = false;
         try
         {
             await _state.WaitAsync(ct);
@@ -190,16 +212,33 @@ public sealed class NetworkMonitorHost(
             }
             finally { _state.Release(); }
 
-            return await execute(ct);
+            handedOff = true;
+            return new PlannedOperationLease(this, id, configuration);
         }
         finally
         {
-            try
-            {
-                if (id > 0) await EndPlannedAsync(id, configuration);
-            }
-            finally { _mutations.Release(); }
+            if (!handedOff) await ReleasePlannedAsync(id, configuration);
         }
+    }
+
+    internal async ValueTask<Result<T>> PlannedAsync<T>(bool configuration,
+        Func<CancellationToken, ValueTask<Result<T>>> execute, CancellationToken ct)
+    {
+        var begun = await BeginPlannedAsync(configuration, failImmediatelyIfBusy: false, ct);
+        if (begun.IsFailure) return begun.Error;
+        await using (begun.Value)
+        {
+            return await execute(ct);
+        }
+    }
+
+    private async ValueTask ReleasePlannedAsync(long id, bool configuration)
+    {
+        try
+        {
+            if (id > 0) await EndPlannedAsync(id, configuration);
+        }
+        finally { _mutations.Release(); }
     }
 
     private async ValueTask EndPlannedAsync(long id, bool configuration)

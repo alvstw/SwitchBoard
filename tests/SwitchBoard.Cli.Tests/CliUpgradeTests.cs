@@ -558,7 +558,7 @@ public sealed class CliUpgradeTests
             var ring = PinnedReleaseTrust.CreatePinnedTrustRing("active", key.ExportSubjectPublicKeyInfoPem()).Value;
             var rid = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "osx-arm64" : "osx-x64";
             var pin = new string('a', 64);
-            var bundleArtifact = new BundleArtifactRecord(rid, pin, pin, pin, pin, "v1.19.35", new string('f', 64), pin, 1024);
+            var bundleArtifact = new BundleArtifactRecord(rid, pin, pin, pin, pin, "v1.19.36", new string('f', 64), pin, 1024);
             var bundleDoc = new BundleManifestDocument(2, version, channel, oldest, Clock.GetUtcNow().AddMinutes(-5), bundleArtifact, notes, sequence);
             var bundleJson = JsonSerializer.SerializeToUtf8Bytes(bundleDoc, ReleaseJsonContext.Default.BundleManifestDocument);
             var bundleSig = ReleaseSignatureVerifier.SignManifestForTooling(bundleJson, "active", key).Value;

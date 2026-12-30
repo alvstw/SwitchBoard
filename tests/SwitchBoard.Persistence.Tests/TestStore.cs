@@ -26,7 +26,7 @@ internal sealed class TestStore : IDisposable
     {
         Location = new(Path.Combine(_root.FullName, "data", "switchboard-3.db"));
         Migrator = new(Location,
-            [new PlatformStoreMigration(), new NetworkStoreMigration(), new MachineStoreMigration()], Clock);
+            [new PlatformStoreMigration(), new PlatformPreferencesMigration(), new NetworkStoreMigration(), new MachineStoreMigration()], Clock);
     }
 
     internal StorageLocation Location { get; }

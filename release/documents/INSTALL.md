@@ -99,14 +99,6 @@ Running bare `sudo switchboard-installer upgrade` without a path does not downlo
 
 Re-running the online `install.sh` command above detects the existing installation, verifies the new archive, and runs the new release's `switchboard-installer` directly in upgrade mode (it refuses `--operator`; add operators after install with `sudo switchboard-installer ops add <user>`).
 
-> **Upgrading from `1.0.0-alpha.9` through `1.0.0-alpha.12`:** The `switchboard-installer` bundled in `1.0.0-alpha.9` and `1.0.0-alpha.10` fails live release pruning and hashing with `Release file shrank while hashing`, and `1.0.0-alpha.9` through `1.0.0-alpha.12` refuse upgrades after a Mac reboot with a release directory identity mismatch. Upgrade to `1.0.0-alpha.13` or later either by re-running the online `install.sh` command above or by unpacking the new archive and running its bundled installer directly:
->
-> ```sh
-> sudo ./switchboard-<VERSION>-<RID>/bin/switchboard-installer upgrade ./switchboard-<VERSION>-<RID>.zip
-> ```
->
-> Once `1.0.0-alpha.13` or later is installed, use `switchboard upgrade` for future releases.
-
 Before cutover, the installer verifies the archive's signature against its compiled-in key and validates your active network configuration offline against the new engine inside a zero-network sandbox. If validation or health checks fail, SwitchBoard automatically restores the previous version.
 
 ### Repair or roll back

@@ -165,6 +165,86 @@ public sealed class InstallerSandboxRehearsalTests
         Assert.Equal(Hash(s.Layout.CaPemPath), Hash(s.Layout.PublicCaPemPath));
     });
 
+    [Fact]
+    public void SignedUpgradeAcceptsNewerEngineVersionFromSignedManifestAndRollsBackCleanly()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+        var altArchiveSha = new string('9', 64);
+
+        // Fresh install must still reject an engine release that differs from MihomoReleaseCatalog.
+        Rehearse(fresh =>
+        {
+            var installer = fresh.WithTrust(key);
+            var mismatched = fresh.SignedSource(
+                key, "1.0.0", sequence: 1, machO: true,
+                sourceDir: fresh.Layout.RootPrefix + "/src-bad-fresh",
+                engineVersion: "v1.19.37",
+                engineArchiveSha256: altArchiveSha);
+            var err = Assert.IsType<SecurityViolationError>(installer.Install(mismatched).Error);
+            Assert.Contains("Engine release differs from the pinned catalog.", err.Message, StringComparison.Ordinal);
+        });
+
+        Rehearse(s =>
+        {
+            var installer = s.WithTrust(key);
+            var v100 = s.SignedSource(
+                key, "1.0.0", sequence: 1, machO: true,
+                sourceDir: s.Layout.RootPrefix + "/src-1.0.0");
+            Success(installer.Install(v100));
+            Assert.Equal(MihomoReleaseCatalog.PinnedVersion, s.State.Current.Artifact.EngineVersion);
+
+            var v110 = s.SignedSource(
+                key, "1.1.0", sequence: 2, machO: true,
+                sourceDir: s.Layout.RootPrefix + "/src-1.1.0",
+                engineVersion: "v1.19.37",
+                engineArchiveSha256: altArchiveSha);
+            var expectedV110EngineHash = Hash(v110.SourcePath! + "/engine/mihomo");
+            Success(installer.Upgrade(v110));
+            Assert.Equal("1.1.0", s.State.Current.Version);
+            Assert.Equal("v1.19.37", s.State.Current.Artifact.EngineVersion);
+            Assert.Equal(altArchiveSha, s.State.Current.Artifact.EngineArchiveSha256Hex);
+            Assert.Equal("v1.19.37", s.State.Current.Engine.VersionLabel);
+            Assert.Equal(expectedV110EngineHash, s.State.Current.Engine.PinnedSha256Hex);
+            Assert.Equal(expectedV110EngineHash, Hash(s.Release("1.1.0") + "/engine/mihomo"));
+
+            Success(installer.Rollback(new()));
+            Assert.Equal("1.0.0", s.State.Current.Version);
+            Assert.Equal(MihomoReleaseCatalog.PinnedVersion, s.State.Current.Artifact.EngineVersion);
+            Assert.Equal("1.1.0", s.State.Previous!.Version);
+
+            // Re-applying the retained 1.1.0 slot after rollback must also accept the signed v1.19.37 engine.
+            Success(installer.Upgrade(v110));
+            Assert.Equal("1.1.0", s.State.Current.Version);
+            Assert.Equal("v1.19.37", s.State.Current.Artifact.EngineVersion);
+            Assert.Equal(expectedV110EngineHash, Hash(s.Release("1.1.0") + "/engine/mihomo"));
+
+            // Tampering with engine/mihomo bytes in a signed cross-version upgrade must still fail closed.
+            var tampered = s.SignedSource(
+                key, "1.2.0", sequence: 3, machO: true,
+                sourceDir: s.Layout.RootPrefix + "/src-1.2.0",
+                engineVersion: "v1.19.38",
+                engineArchiveSha256: new string('8', 64));
+            var tamperedEnginePath = tampered.SourcePath! + "/engine/mihomo";
+            var bytes = File.ReadAllBytes(tamperedEnginePath);
+            bytes[^1] ^= 0xFF;
+            File.WriteAllBytes(tamperedEnginePath, bytes);
+            var tamperErr = Assert.IsType<SecurityViolationError>(installer.Upgrade(tampered).Error);
+            Assert.Contains("Executable digest mismatch.", tamperErr.Message, StringComparison.Ordinal);
+            Assert.Equal("1.1.0", s.State.Current.Version);
+
+            // A signed cross-version upgrade whose binary digest matches but declared size differs must fail closed.
+            var wrongSize = s.SignedSource(
+                key, "1.2.0", sequence: 3, machO: true,
+                sourceDir: s.Layout.RootPrefix + "/src-1.2.0-size",
+                engineVersion: "v1.19.38",
+                engineArchiveSha256: new string('8', 64),
+                engineBinarySizeBytesOverride: new FileInfo(tamperedEnginePath).Length + 1);
+            var sizeErr = Assert.IsType<SecurityViolationError>(installer.Upgrade(wrongSize).Error);
+            Assert.Contains("Bundled engine size or runtime mismatch.", sizeErr.Message, StringComparison.Ordinal);
+            Assert.Equal("1.1.0", s.State.Current.Version);
+        });
+    }
+
     // SECURITY INVARIANT: INV-STATE-LEAST-PRIVILEGE
     [Fact]
     public void OnlyUpdateMetadataIsDaemonReadableAcrossReleaseAndPolicyChanges() => Rehearse(s =>
@@ -1654,7 +1734,9 @@ public sealed class InstallerSandboxRehearsalTests
 
         internal InstallerOptions SignedSource(ECDsa key, string version, long? sequence,
             bool machO = false, string? sourceDir = null, string? oldestUpgradable = null,
-            bool includeDashboard = false, bool includeNestedDashboardAsset = false)
+            bool includeDashboard = false, bool includeNestedDashboardAsset = false,
+            string? engineVersion = null, string? engineArchiveSha256 = null,
+            long? engineBinarySizeBytesOverride = null)
         {
             var source = sourceDir ?? Layout.RootPrefix + "/source";
             Directory.CreateDirectory(source + "/bin");
@@ -1689,8 +1771,8 @@ public sealed class InstallerSandboxRehearsalTests
             var parsedVersion = ReleaseVersion.Parse(version).Value;
             var artifact = new BundleArtifactRecord(rid,
                 Write("bin/switchboard-installer"), Write("bin/switchboard-root"), Write("bin/switchboard-daemon"),
-                Write("bin/switchboard"), engine.Version, engine.ArchiveSha256Hex, enginePin,
-                new FileInfo(source + "/engine/mihomo").Length, DashboardAssets: dashboardAssets);
+                Write("bin/switchboard"), engineVersion ?? engine.Version, engineArchiveSha256 ?? engine.ArchiveSha256Hex,
+                enginePin, engineBinarySizeBytesOverride ?? new FileInfo(source + "/engine/mihomo").Length, DashboardAssets: dashboardAssets);
             var doc = new BundleManifestDocument(2, version, parsedVersion.NaturalChannel, oldestUpgradable ?? "1.0.0",
                 Clock.GetUtcNow().AddHours(-1), artifact, ManifestSequence: sequence);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(doc, ReleaseJsonContext.Default.BundleManifestDocument);

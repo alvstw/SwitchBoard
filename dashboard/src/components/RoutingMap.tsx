@@ -7,7 +7,6 @@ import { useSession } from '../frame/SessionContext.tsx'
 import { protocolLabels } from '../lib/address.ts'
 import { hasCapability } from '../lib/permissions.ts'
 import { connectedPath, routingLayout, ruleId } from '../lib/routingLayout.ts'
-import { formatUtc } from '../lib/time.ts'
 import { tip, tips } from '../lib/tooltips.ts'
 import { Badge, ScopeTag } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -17,6 +16,7 @@ import { ConfirmDialog } from '../ui/ConfirmDialog.tsx'
 import { Kv } from '../ui/Kv.tsx'
 import { RefusalBanner } from '../ui/RefusalBanner.tsx'
 import { Table } from '../ui/Table.tsx'
+import { Timestamp } from '../ui/Timestamp.tsx'
 import { formatSelectProxyCommand } from './configPresentation.ts'
 import { appendPage, routingIndex } from './routingMapModel.ts'
 
@@ -88,7 +88,7 @@ export function SelectMember({ name, candidates, selected, refresh, disabled }: 
       </div>
     </ConfirmDialog>
     {result && (result.ok ? <p role="status">{result.data.selectionSource} · {result.data.selectedProxy} · version {result.data.selectionVersion}
-      {result.data.manualOverridePauseUntilUtc && <> · Recovery paused until {formatUtc(result.data.manualOverridePauseUntilUtc)}</>}</p>
+      {result.data.manualOverridePauseUntilUtc && <> · Recovery paused until <Timestamp value={result.data.manualOverridePauseUntilUtc} /></>}</p>
       : <RefusalBanner action="Switch proxy" error={result.error} />)}
   </div>
 }
@@ -270,7 +270,7 @@ export function RoutingMap({
       {rulesCollapsed ? 'Show paused rules' : 'Hide rules'}
     </Button>}
     {((allowList && !rulesCollapsed) || paused) && onOpenConfig && <span className="action-divider" aria-hidden="true" />}
-    {onOpenConfig && <Button variant="ghost" tooltip={tips.routing.editInConfig} tooltipAlign="end" onClick={onOpenConfig}>Edit in Config →</Button>}
+    {onOpenConfig && <Button variant="ghost" tooltip={tips.routing.editInConfig} tooltipAlign="end" onClick={onOpenConfig}>Edit in Routing →</Button>}
   </div> : undefined
   return <Card className={paused ? 'border-dashed border-line/80' : ''}
     title={draft ? 'Draft routing'
@@ -376,7 +376,7 @@ export function RoutingMap({
         ['Target', rule.targetKind + ' · ' + label(rule.targetRef)], ['Path', path(rule.targetRef).text]]} />}
       {group && <>
         <Kv rows={[[ 'Selection', <Badge tone={group.selectionSource === 'Observed' ? 'ok' : 'warn'}>{group.selectionSource}</Badge>],
-          ['Kind', group.kind], ['Observed', formatUtc(group.selectedObservedAtUtc)], ['Members', group.memberRefs.map(label).join(', ')],
+          ['Kind', group.kind], ['Observed', <Timestamp value={group.selectedObservedAtUtc} />], ['Members', group.memberRefs.map(label).join(', ')],
           ['Path', path(group.id).text], ['Resolution', group.resolutionStatus]]} />
         {!readOnly && !draft && group.kind === 'Select' && hasCapability(session, 'network.routing.select') &&
           <QuickSelect key={group.id} group={group} index={index} disabled={disabled} refresh={refresh} />}
@@ -387,7 +387,7 @@ export function RoutingMap({
       {!destination && !group && !rule && <p>Load more rules to inspect this match.</p>}
     </div>}
     </div>}
-    {draft ? <small>Preview only · Live group selections are excluded.</small> : <small className="block">Configuration {formatUtc(data.configUpdatedAtUtc)} · Selections {formatUtc(data.selectionObservedAtUtc)}
+    {draft ? <small>Preview only · Live group selections are excluded.</small> : <small className="block">Configuration <Timestamp value={data.configUpdatedAtUtc} /> · Selections <Timestamp value={data.selectionObservedAtUtc} />
       {' · '}Active {data.activeRevision ?? '—'} · Effective {data.effectiveRevision ?? '—'}</small>}
   </Card>
 }

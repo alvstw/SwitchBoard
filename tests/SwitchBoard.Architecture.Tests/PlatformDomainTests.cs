@@ -3,6 +3,7 @@ using SwitchBoard.Platform.Contracts.Access;
 using SwitchBoard.Platform.Contracts.Audit;
 using SwitchBoard.Platform.Domain.Access;
 using SwitchBoard.Platform.Domain.Audit;
+using SwitchBoard.Platform.Domain.Preferences;
 
 namespace SwitchBoard.Architecture.Tests;
 
@@ -286,6 +287,78 @@ public sealed class PlatformDomainTests
             withNull.Actor, withNull.ActionKind, withNull.Target, withNull.Succeeded, withNull.Detail,
             withNull.PreviousDigest, withNull.EntryDigest).Value;
         Assert.False(subMsTampered.VerifyDigest());
+    }
+
+    [Theory]
+    [InlineData("Local")]
+    [InlineData("UTC")]
+    [InlineData("Asia/Taipei")]
+    [InlineData("America/Los_Angeles")]
+    [InlineData("America/Argentina/Buenos_Aires")]
+    [InlineData("Asia/Calcutta")]
+    [InlineData("Europe/Kiev")]
+    [InlineData("Etc/UTC")]
+    public void DisplayTimeZone_AcceptsCanonicalValuesAndCldrLinks(string raw)
+    {
+        var result = DisplayTimeZone.Create(raw);
+        Assert.True(result.IsSuccess, result.IsFailure ? result.Error.Message : null);
+        Assert.Equal(raw, result.Value.Value);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("../UTC")]
+    [InlineData("/etc/passwd")]
+    [InlineData("Asia/../Taipei")]
+    [InlineData("Pacific Standard Time")]
+    [InlineData("local")]
+    [InlineData("utc")]
+    [InlineData("asia/taipei")]
+    [InlineData("Asia/TAIPEI")]
+    [InlineData("Mars/Olympus")]
+    [InlineData("Asia/Taipei\n")]
+    [InlineData("Asia/CAlcutta")]
+    [InlineData("Europe/kIeV")]
+    [InlineData("Etc/uTc")]
+    [InlineData("US/eAsTeRn")]
+    public void DisplayTimeZone_RejectsInvalidTraversalAndNonCanonicalValues(string? raw)
+    {
+        var result = DisplayTimeZone.Create(raw);
+        Assert.True(result.IsFailure);
+        var error = Assert.IsType<InvalidValueError>(result.Error);
+        Assert.Equal("timeZone", error.Detail);
+    }
+
+    [Fact]
+    public void DisplayTimeZone_RejectsOverlongValues()
+    {
+        var overlong = "America/" + new string('A', 60);
+        var result = DisplayTimeZone.Create(overlong);
+        Assert.True(result.IsFailure);
+        Assert.IsType<InvalidValueError>(result.Error);
+    }
+
+    [Fact]
+    public void UserPreferences_DefaultsToLocalAndUpdatesWithUtcTimestampAndEvent()
+    {
+        var clock = new FixedTimeProvider(BaseUtc);
+        var preferences = UserPreferences.CreateDefault();
+        Assert.Equal(DisplayTimeZone.Local, preferences.TimeZone);
+        Assert.Null(preferences.UpdatedAtUtc);
+
+        var offsetUpdated = UserPreferences.Rehydrate(DisplayTimeZone.Utc, BaseUtc.ToOffset(TimeSpan.FromHours(8)));
+        Assert.True(offsetUpdated.IsFailure);
+        Assert.IsType<InvalidValueError>(offsetUpdated.Error);
+
+        var updated = preferences.UpdateTimeZone(DisplayTimeZone.Create("Asia/Taipei").Value, clock);
+        Assert.True(updated.IsSuccess);
+        Assert.Equal(DisplayTimeZone.Local, updated.Value.PreviousTimeZone);
+        Assert.Equal("Asia/Taipei", updated.Value.CurrentTimeZone.Value);
+        Assert.Equal(BaseUtc, updated.Value.OccurredAtUtc);
+        Assert.Equal("Asia/Taipei", preferences.TimeZone.Value);
+        Assert.Equal(BaseUtc, preferences.UpdatedAtUtc);
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider

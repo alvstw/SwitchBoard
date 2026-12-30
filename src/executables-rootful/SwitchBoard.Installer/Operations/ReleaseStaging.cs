@@ -144,6 +144,8 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
         }
     }
 
+    internal bool IsSynthetic(InstallerOptions options) => Synthetic(options);
+
     private bool Synthetic(InstallerOptions options) => system.IsSandbox && options.SourcePath is null;
 
     private static string Source(InstallerOptions options) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(
@@ -181,7 +183,8 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
         InstalledRelease target,
         InstalledRelease? previous,
         IReleasePackageReader? package,
-        string stagingName)
+        string stagingName,
+        bool requireCurrentCatalog = true)
     {
         var stagingDir = layout.ReleasesDir + "/" + stagingName;
         system.EnsureDirectory(stagingDir + "/bin", Modes.PublicDir, RootUser, WheelGroup);
@@ -227,7 +230,7 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
                 target.Engine.PinnedSha256Hex);
         }
 
-        VerifyInstalledAt(stagingDir, target, requireCurrentCatalog: true, repairPermissions: false);
+        VerifyInstalledAt(stagingDir, target, requireCurrentCatalog, repairPermissions: false);
     }
 
     // SECURITY INVARIANT: INV-SIGNED-RELEASES. Recheck the entire allowlist before using any path,
@@ -345,6 +348,16 @@ internal sealed class ReleaseStaging(ISystem system, InstallerLayout layout, Tim
                 if (artifact.RuntimeIdentifier != Rid || artifact.EngineBinarySizeBytes != bytes.Length)
                 {
                     throw new InstallerFailure(new SecurityViolationError("Bundled engine size or runtime mismatch."));
+                }
+
+                // SECURITY INVARIANT: INV-ENGINE-PINNED
+                // Fresh installs and synthetic rehearsals enforce the installer's compiled MihomoReleaseCatalog.
+                // Signed upgrades authenticated by compiled PinnedReleaseTrust (ECDSA-P384-SHA384) trust the signed
+                // manifest's dual engine pins so an older installed installer can upgrade across future mihomo bumps.
+                if (!MihomoReleaseCatalog.IsSha256Hex(artifact.EngineArchiveSha256Hex) ||
+                    string.IsNullOrWhiteSpace(artifact.EngineVersion))
+                {
+                    throw new InstallerFailure(new SecurityViolationError("Bundled engine release metadata is invalid."));
                 }
 
                 if (requireCurrentCatalog)

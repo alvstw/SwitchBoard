@@ -22,7 +22,7 @@ namespace SwitchBoard.Root.Tests;
 
 public sealed class MihomoControlTests : IDisposable
 {
-    private const string Version = """{"version":"v1.19.35","meta":true}""";
+    private const string Version = """{"version":"v1.19.36","meta":true}""";
     private const string Diagnostic = "synthetic-private-diagnostic";
     private const string Probe = "https://example.invalid/check?a=1&b=2";
     private const string Listing = """
@@ -48,7 +48,7 @@ public sealed class MihomoControlTests : IDisposable
         var request = server.ReplyAsync(Version);
         var version = await server.Client.GetVersionAsync();
         Assert.Equal(new Request("GET /version HTTP/1.1", ""), await request);
-        Assert.Equal("v1.19.35", version.Value);
+        Assert.Equal("v1.19.36", version.Value);
     }
 
     [Theory]
@@ -63,7 +63,7 @@ public sealed class MihomoControlTests : IDisposable
         await request;
         if (accepted)
         {
-            Assert.Equal("v1.19.35", version.Value);
+            Assert.Equal("v1.19.36", version.Value);
         }
         else
         {
@@ -684,7 +684,7 @@ public sealed class MihomoControlTests : IDisposable
             Assert.IsType<UnavailableError>(MacNetworkAdapter.VerifyEngineProxyListenersCore(pid.Value, unusedPort, null).Error);
             Assert.IsType<UnavailableError>(MacNetworkAdapter.VerifyEngineProxyListenersCore(Environment.ProcessId, proxyPort, null).Error);
 
-            // 2. GET /configs (6th allowlisted read-only call: confirms real mihomo v1.19.35 JSON passes strict validation)
+            // 2. GET /configs (6th allowlisted read-only call: confirms real mihomo v1.19.36 JSON passes strict validation)
             var tunnelDevice = await client.GetTunnelDeviceAsync(deadline.Token);
             Assert.True(tunnelDevice.IsSuccess, tunnelDevice.IsFailure ? tunnelDevice.Error.Message : null);
             Assert.Null(tunnelDevice.Value);

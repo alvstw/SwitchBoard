@@ -193,7 +193,18 @@ switchboard platform audit show --limit 50
 switchboard platform audit verify
 ```
 
-Confirm `chainValid: true` and `anchorMatched: true`. In the dashboard under **Audit & Access**, **Audit Trail** opens on the latest entries with inline action details (and folded digest metadata), and **State Transitions** defaults to state changes and refused transitions with an option to show all events.
+Confirm `chainValid: true` and `anchorMatched: true`. In the dashboard under **Audit**, **Audit Trail** opens on the latest entries with inline action details (and folded digest metadata), and **State Transitions** defaults to state changes and refused transitions with an option to show all events. Managed Network configuration and revisions live under **Routing**. Display preferences (such as timezone), **Session & Access**, and **Release Updates** live under **Settings**.
+
+### Manage display preferences
+
+Display timestamps default to `Local` (system local time) and can be switched to `UTC` or any canonical IANA timezone. Storage, API payloads, CLI output, and audit digests remain strictly in UTC.
+
+```sh
+switchboard platform preferences show
+switchboard platform preferences set --timezone Asia/Taipei
+switchboard platform preferences set --timezone UTC
+switchboard platform preferences set --timezone Local
+```
 
 ### Check for and apply signed updates
 

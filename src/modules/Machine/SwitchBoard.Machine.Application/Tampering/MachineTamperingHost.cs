@@ -1,3 +1,4 @@
+using System.Globalization;
 using SwitchBoard.Kernel;
 using SwitchBoard.Kernel.Fsm;
 using SwitchBoard.Machine.Abstractions;
@@ -25,14 +26,84 @@ public sealed class MachineTamperingHost(
     private readonly long _origin = clock.GetTimestamp();
     private MachineTamperingState _state = MachineTamperingState.Initial;
     private string? _awaitingPin;
-    private volatile MachineTamperingDto? _latest;
+    private volatile CachedObservation? _latest;
 
     public ValueTask<Result<MachineTamperingDto>> GetTamperingAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         return _latest is { } cached
-            ? ValueTask.FromResult(Result.Success(cached))
+            ? ValueTask.FromResult(Result.Success(cached.Dto))
             : ReadAsync(false, cancellationToken);
+    }
+
+    public async ValueTask<Result<WatchedSetMembersDto>> GetWatchedSetMembersAsync(
+        GetWatchedSetMembersQuery query, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!Enum.IsDefined(query.Set))
+        {
+            return new InvalidValueError("Unknown watched set.", nameof(query.Set));
+        }
+
+        var observation = _latest;
+        if (observation is null)
+        {
+            var loaded = await ReadObservationAsync(false, cancellationToken);
+            if (loaded.IsFailure)
+            {
+                return loaded.Error;
+            }
+
+            observation = loaded.Value;
+        }
+
+        var comparison = observation.Comparisons[query.Set];
+        var reading = comparison.Reading;
+        var digest = observation.Inventory.Digest.Value;
+
+        var offset = 0;
+        if (query.Cursor is { } cursor)
+        {
+            var separator = cursor.IndexOf(':');
+            if (separator <= 0
+                || cursor.IndexOf(':', separator + 1) >= 0
+                || !Fingerprint.IsDigest(cursor[..separator])
+                || !int.TryParse(cursor.AsSpan(separator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out offset))
+            {
+                return new InvalidValueError("Invalid member cursor.", nameof(query.Cursor));
+            }
+
+            if (!string.Equals(cursor[..separator], digest, StringComparison.Ordinal))
+            {
+                return new ConflictError("Tampering inventory changed since this list was opened. Reload from the first page.");
+            }
+
+            if (!reading.IsRead || offset >= reading.Members.Count)
+            {
+                return new ConflictError("Tampering member cursor is out of range for the current inventory.");
+            }
+        }
+
+        var limit = Math.Clamp(query.Limit, 1, TamperingLimits.MaxMembersPageLimit);
+        if (!reading.IsRead)
+        {
+            return new WatchedSetMembersDto(reading.Set, comparison.State, reading.Source, reading.At,
+                digest, reading.NotReadBecause?.ToString(), 0, 0, null, false, []);
+        }
+
+        var count = Math.Min(limit, reading.Members.Count - offset);
+        var items = new WatchedMemberDto[count];
+        for (var index = 0; index < count; index++)
+        {
+            var member = reading.Members[offset + index];
+            items[index] = new WatchedMemberDto(member.Identity.Value, member.Fingerprint.Value, member.Detail);
+        }
+
+        var end = offset + items.Length;
+        var more = end < reading.Members.Count;
+        var nextCursor = more ? FormattableString.Invariant($"{digest}:{end}") : null;
+        return new WatchedSetMembersDto(reading.Set, comparison.State, reading.Source, reading.At,
+            digest, null, reading.Members.Count, items.Length, nextCursor, more, Array.AsReadOnly(items));
     }
 
     public ValueTask<Result<MachineTamperingDto>> ScanNowAsync(CancellationToken cancellationToken = default) =>
@@ -58,6 +129,13 @@ public sealed class MachineTamperingHost(
     }
 
     private async ValueTask<Result<MachineTamperingDto>> ReadAsync(
+        bool forceScan, CancellationToken cancellationToken)
+    {
+        var observation = await ReadObservationAsync(forceScan, cancellationToken);
+        return observation.IsFailure ? observation.Error : observation.Value.Dto;
+    }
+
+    private async ValueTask<Result<CachedObservation>> ReadObservationAsync(
         bool forceScan, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -228,7 +306,9 @@ public sealed class MachineTamperingHost(
                 return completed.Error;
             }
 
-            _latest = ToDto(_state, inventory, digest, pinnedDigest, status);
+            var dto = ToDto(_state, inventory, digest, pinnedDigest, status);
+            var comparisons = _state.LastComparisons!.ToDictionary(static comparison => comparison.Reading.Set);
+            _latest = new CachedObservation(dto, inventory, comparisons);
             var persist = completed.Value.OfType<PersistBaselineEffect>().SingleOrDefault();
             return new Observation(inventory, baseline, persist);
         }
@@ -262,7 +342,7 @@ public sealed class MachineTamperingHost(
                     break;
                 case WriteTamperingDriftAuditEffect drift when audit is not null:
                     var driftAudit = await audit.RecordSystemEventAsync(ControlActionKind.TamperingDriftDetected, "machine:tampering",
-                        succeeded: true, $"ChangedSetCount={drift.ChangedSetCount}", CancellationToken.None);
+                        succeeded: true, drift.Summary ?? FormattableString.Invariant($"ChangedSetCount={drift.ChangedSetCount}"), CancellationToken.None);
                     if (driftAudit.IsFailure)
                     {
                         auditError ??= driftAudit.Error;
@@ -341,6 +421,11 @@ public sealed class MachineTamperingHost(
                 return new MemberChangeDto(kind, identity.Value, previous?.Value, current?.Value);
             }).ToArray()));
     }
+
+    private sealed record CachedObservation(
+        MachineTamperingDto Dto,
+        Inventory Inventory,
+        IReadOnlyDictionary<WatchedSet, SetComparison> Comparisons);
 
     private sealed record Observation(Inventory Inventory, MachineBaseline Baseline, PersistBaselineEffect? Persist);
 }

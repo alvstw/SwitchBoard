@@ -141,7 +141,7 @@ switchboard machine posture scan
 
 ### Tampering baseline approval
 
-SwitchBoard monitors 8 sensitive macOS system sets (including launch items, administrator accounts, and DNS configuration). Approving a baseline scans this Mac, shows every watched set and the exact SHA-256 inventory digest, and pins the confirmed digest in a root-owned verification checkpoint.
+SwitchBoard monitors 8 sensitive macOS system sets (including launch items, administrator accounts, and DNS configuration). Approving a baseline scans this Mac, shows every watched set and the exact SHA-256 inventory digest, and pins the confirmed digest in a root-owned verification checkpoint. In the Dashboard under **Mac Security**, administrators can expand each watched set to inspect its current members (identifier, fingerprint, and safe summary details) with filtering and pagination before approving.
 
 1. Run an interactive scan and approval:
 
@@ -191,7 +191,7 @@ switchboard platform audit show --limit 50
 switchboard platform audit verify
 ```
 
-Confirm `chainValid: true` and `anchorMatched: true`.
+Confirm `chainValid: true` and `anchorMatched: true`. In the Dashboard under **Audit & Access**, **Audit Trail** opens on the latest entries with inline action details (and folded digest metadata), and **State Transitions** defaults to state changes and refused transitions with an option to show all events.
 
 ### Check for and apply signed updates
 

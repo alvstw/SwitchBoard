@@ -51,7 +51,7 @@ public sealed class SqliteFsmTransitionStore : IFsmTransitionStore
         });
 
     public ValueTask<Result<IReadOnlyList<FsmTransitionRecord>>> QueryRecentAsync(
-        string? machineName = null, int limit = 100, CancellationToken cancellationToken = default) =>
+        string? machineName = null, int limit = 100, bool changesOnly = false, CancellationToken cancellationToken = default) =>
         SqliteStoreConnection.Read<IReadOnlyList<FsmTransitionRecord>>(_location, cancellationToken, db =>
         {
             if (limit is < 1 or > 500)
@@ -63,9 +63,19 @@ public sealed class SqliteFsmTransitionStore : IFsmTransitionStore
                 SELECT machine_name, from_state, event_name, to_state, at_utc, accepted, operation_id, engine_generation, detail
                 FROM fsm_transitions
                 """;
-            using var rows = db.Prepare(machineName is null
-                ? select + " ORDER BY at_utc DESC, id DESC LIMIT ?1;"
-                : select + " WHERE machine_name = ?2 ORDER BY at_utc DESC, id DESC LIMIT ?1;");
+            var filters = new List<string>(2);
+            if (machineName is not null)
+            {
+                filters.Add("machine_name = ?2");
+            }
+
+            if (changesOnly)
+            {
+                filters.Add("(from_state != to_state OR accepted = 0)");
+            }
+
+            var where = filters.Count == 0 ? string.Empty : " WHERE " + string.Join(" AND ", filters);
+            using var rows = db.Prepare(select + where + " ORDER BY at_utc DESC, id DESC LIMIT ?1;");
             rows.Bind(1, limit);
             if (machineName is not null)
             {

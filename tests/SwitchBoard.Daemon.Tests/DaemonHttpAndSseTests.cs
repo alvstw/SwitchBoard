@@ -7,6 +7,7 @@ using System.Text.Json;
 using SwitchBoard.Kernel;
 using SwitchBoard.Platform.Abstractions;
 using SwitchBoard.Platform.Contracts.Access;
+using SwitchBoard.Platform.Persistence;
 using SwitchBoard.Transport;
 using static System.Net.Http.HttpMethod;
 using static System.Net.HttpStatusCode;
@@ -103,6 +104,15 @@ public sealed class DaemonHttpAndSseTests
         Assert.Contains("platform.update.read", grants);
         Assert.Equal(permission >= Operate, grants.Contains("machine.posture.scan"));
         await app.JsonAsync(Post, "/v1/machine/posture/scan", caller, expected: permission >= Operate ? OK : Forbidden);
+        await app.JsonAsync(Get, "/v1/machine/tampering/sets/LaunchItems/members", caller, expected: permission == Administer ? OK : Forbidden);
+        if (permission == Administer)
+        {
+            foreach (var invalid in new[] { "1", "launchitems", "Unknown" })
+            {
+                var err = await app.JsonAsync(Get, $"/v1/machine/tampering/sets/{invalid}/members", caller, expected: BadRequest);
+                Assert.Equal("InvalidValue", err.GetProperty("code").GetString());
+            }
+        }
         foreach (var local in new[] { Tokens, "/v1/machine/tampering/approve", "/v1/platform/update/apply" })
             await app.JsonAsync(Post, local, caller, expected: NotFound);
         var allowed = permission == Administer;
@@ -271,6 +281,62 @@ public sealed class DaemonHttpAndSseTests
         var reply = IpcFraming.DecodeResponsePayload(replyBytes, IpcSocketKind.DaemonControl).Value;
         Assert.False(reply.Ok);
         Assert.Equal(ErrorCode.ProtocolViolation, reply.Error?.Code);
+    }
+
+    [Fact]
+    public async Task TransitionsEndpointFiltersChangesOnlyValidatesFlagAndRedactsDetail()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        const string machine = "TransitionsFilterTestFsm";
+        var transitions = new SqliteFsmTransitionStore(new StorageLocation(app.StorePath), app.Clock);
+        Assert.True((await transitions.RecordAsync(new(machine, "Healthy", "ProbeSampled", "Healthy",
+            app.Clock.GetUtcNow().AddSeconds(-1), true, Detail: "heartbeat detail"))).IsSuccess);
+        Assert.True((await transitions.RecordAsync(new(machine, "Probing", "ProbeSampled", "Healthy",
+            app.Clock.GetUtcNow(), true, Detail: "state detail"))).IsSuccess);
+
+        var observer = await app.IssueAsync(Observe);
+        var op = await app.IssueAsync(Operate);
+        var admin = await app.IssueAsync(Administer);
+
+        await app.JsonAsync(Get, $"/v1/platform/transitions?machine={machine}&changesOnly=invalid", admin, expected: BadRequest);
+
+        var all = await app.JsonAsync(Get, $"/v1/platform/transitions?machine={machine}&changesOnly=false", admin);
+        Assert.Equal(2, all.EnumerateArray().Count());
+
+        var changedAdmin = await app.JsonAsync(Get, $"/v1/platform/transitions?machine={machine}&changesOnly=true", admin);
+        var onlyAdmin = Assert.Single(changedAdmin.EnumerateArray());
+        Assert.Equal("state detail", onlyAdmin.GetProperty("detail").GetString());
+
+        foreach (var limited in new[] { observer, op })
+        {
+            var changedLimited = await app.JsonAsync(Get, $"/v1/platform/transitions?machine={machine}&changesOnly=true", limited);
+            var onlyLimited = Assert.Single(changedLimited.EnumerateArray());
+            Assert.Equal(JsonValueKind.Null, onlyLimited.GetProperty("detail").ValueKind);
+        }
+    }
+
+    [Fact]
+    public async Task RefusedProxySelectWithLongNonBmpNameStillAuditsAndKeepsChainValid()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        var admin = await app.IssueAsync(Administer);
+        var op = await app.IssueAsync(Operate);
+        await app.ConfigureAsync(admin);
+
+        var before = (await app.Runtime.Bus.SendAsync(new QueryAuditLogQuery())).Value.TipSequence;
+        var longEmojiProxy = "a" + string.Concat(Enumerable.Repeat("😀", 400));
+        using var response = await app.SendAsync(Put, "/v1/network/routing/groups/Work/select", op,
+            new { proxyName = longEmojiProxy });
+        Assert.NotEqual(ServiceUnavailable, response.StatusCode);
+        Assert.InRange((int)response.StatusCode, 400, 499);
+
+        var after = (await app.Runtime.Bus.SendAsync(new QueryAuditLogQuery(AfterSequence: before))).Value;
+        var refused = Assert.Single(after.Entries);
+        Assert.False(refused.Succeeded);
+        Assert.Equal(ControlActionKind.ProxySelected, refused.ActionKind);
+        Assert.NotNull(refused.Detail);
+        Assert.DoesNotContain("😀", refused.Detail, StringComparison.Ordinal);
+        Assert.True((await app.Runtime.Bus.SendAsync(new VerifyAuditChainCommand())).Value.ChainValid);
     }
 
     private static async Task FrameAsync(StreamReader reader, string kind, string? id = null)

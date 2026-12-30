@@ -44,7 +44,8 @@ internal sealed class SystemExtensionsSource(
             }
 
             var identity = string.IsNullOrEmpty(team) ? identifier : $"{team}:{identifier}";
-            var added = WatchedProperties.Add(members, identity, WatchedProperties.Select(extension, Fields));
+            var fields = WatchedProperties.Select(extension, Fields);
+            var added = WatchedProperties.Add(members, identity, fields, DescribeExtension(fields));
             if (added.IsFailure)
             {
                 return added;
@@ -53,4 +54,36 @@ internal sealed class SystemExtensionsSource(
 
         return UnitResult.Success();
     }
+
+    private static string? DescribeExtension(IReadOnlyDictionary<string, PropertyListValue> fields)
+    {
+        var parts = new List<string>(3);
+        if (fields.GetValueOrDefault("state") is PropertyListText { Value: var state } && !string.IsNullOrWhiteSpace(state))
+        {
+            parts.Add(state.Trim());
+        }
+
+        var version = fields.GetValueOrDefault("version") is PropertyListText { Value: var direct }
+            && !string.IsNullOrWhiteSpace(direct)
+            ? direct.Trim()
+            : fields.GetValueOrDefault("bundleVersion") is PropertyListDictionary bundle
+                ? ReadNonBlankText(bundle, "CFBundleShortVersionString") ?? ReadNonBlankText(bundle, "CFBundleVersion")
+                : null;
+        if (version is not null)
+        {
+            parts.Add(version);
+        }
+
+        if (fields.GetValueOrDefault("originPath") is PropertyListText { Value: var origin } && !string.IsNullOrWhiteSpace(origin))
+        {
+            parts.Add(origin.Trim());
+        }
+
+        return parts.Count > 0 ? string.Join(" · ", parts) : null;
+    }
+
+    private static string? ReadNonBlankText(PropertyListDictionary dictionary, string key) =>
+        dictionary[key] is PropertyListText { Value: var text } && !string.IsNullOrWhiteSpace(text)
+            ? text.Trim()
+            : null;
 }

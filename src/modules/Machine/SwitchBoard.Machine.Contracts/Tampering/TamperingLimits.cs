@@ -11,4 +11,6 @@ public static class TamperingLimits
     public const int MaxApproverLength = 128;
     public const int MaxDetailLength = 240;
     public const int MaxSourceLength = 240;
+    public const int DefaultMembersPageLimit = 200;
+    public const int MaxMembersPageLimit = 500;
 }

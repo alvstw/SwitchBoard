@@ -26,6 +26,8 @@ public sealed record ControlActionContext(ActorDto Actor, string RequestId, Date
 public interface IAuditedCommand : IControlCommand
 {
     ControlActionContext Context { get; }
+
+    string? DescribeAuditDetail(object? outcome, Error? failure) => null;
 }
 
 /// <summary>
@@ -85,6 +87,7 @@ public interface IFsmTransitionStore
     ValueTask<Result<IReadOnlyList<FsmTransitionRecord>>> QueryRecentAsync(
         string? machineName = null,
         int limit = 100,
+        bool changesOnly = false,
         CancellationToken cancellationToken = default);
 
     ValueTask<Result<int>> TrimAsync(DateTimeOffset nowUtc, CancellationToken cancellationToken = default);
@@ -228,6 +231,21 @@ public sealed record IssueAccessTokenCommand(
     public ControlActionKind ActionKind => ControlActionKind.AccessTokenIssued;
 
     public string Target => $"access-token:{Label}";
+
+    // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+    // Never include PlaintextSecret in audit detail.
+    public string? DescribeAuditDetail(object? outcome, Error? failure)
+    {
+        var expires = ExpiresAtUtc.HasValue
+            ? FormattableString.Invariant($"{ExpiresAtUtc.Value:O}")
+            : "never";
+        if (failure is null && outcome is IssuedAccessTokenDto issued)
+        {
+            return FormattableString.Invariant($"permission={Permission}, expires={expires}, id={issued.Token.Id:D}");
+        }
+
+        return FormattableString.Invariant($"permission={Permission}, expires={expires}");
+    }
 }
 
 public sealed record RevokeAccessTokenCommand(
@@ -238,6 +256,9 @@ public sealed record RevokeAccessTokenCommand(
     public ControlActionKind ActionKind => ControlActionKind.AccessTokenRevoked;
 
     public string Target => $"access-token:{TokenId:D}";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure) =>
+        failure is null ? "token revoked" : "token revocation";
 }
 
 public sealed record QueryAuditLogQuery(long AfterSequence = 0, int Limit = 100)
@@ -245,7 +266,7 @@ public sealed record QueryAuditLogQuery(long AfterSequence = 0, int Limit = 100)
 
 public sealed record VerifyAuditChainCommand : ICommand<Result<AuditVerificationResultDto>>;
 
-public sealed record QueryFsmTransitionsQuery(string? MachineName = null, int Limit = 100)
+public sealed record QueryFsmTransitionsQuery(string? MachineName = null, int Limit = 100, bool ChangesOnly = false)
     : IQuery<Result<IReadOnlyList<FsmTransitionRecord>>>;
 
 public sealed record IssueLoginNonceCommand(ActorDto Actor) : ICommand<Result<IssuedLoginNonceDto>>;

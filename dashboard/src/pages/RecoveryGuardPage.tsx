@@ -38,7 +38,7 @@ function LastTransition({ tick }: { tick: number }) {
   const [history, setHistory] = useState<ApiResult<FsmTransitionRecord[]>>()
   useEffect(() => {
     let current = true
-    void api.queryFsmTransitions('RecoveryFsm', 50).then(result => { if (current) setHistory(result) })
+    void api.queryFsmTransitions('RecoveryFsm', 50, true).then(result => { if (current) setHistory(result) })
     return () => { current = false }
   }, [api, tick])
   if (!history) return 'Loading…'

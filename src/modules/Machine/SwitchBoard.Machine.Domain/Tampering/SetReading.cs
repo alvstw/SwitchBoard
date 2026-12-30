@@ -63,7 +63,19 @@ public sealed record SetReading
             throw new ArgumentException($"A reading holds {TamperingLimits.MostMembers} members at most; {members.Count} were given.", nameof(members));
         }
 
-        var ordered = members.OrderBy(static member => member.Identity).ToList();
+        var ordered = members
+            .OrderBy(static member => member.Identity)
+            .Select(static member =>
+            {
+                if (member.Detail is null)
+                {
+                    return member;
+                }
+
+                var cleaned = Words.Clean(member.Detail, TamperingLimits.MaxDetailLength);
+                return member with { Detail = cleaned.Length == 0 ? null : cleaned };
+            })
+            .ToList();
         for (var index = 1; index < ordered.Count; index++)
         {
             if (ordered[index].Identity.CompareTo(ordered[index - 1].Identity) == 0)

@@ -111,8 +111,11 @@ public sealed class MachinePostureHost(
                             completed.Record.AtUtc, alert.Message));
                         break;
                     case WritePostureRegressionAuditEffect auditEffect when audit is not null:
+                        var postureDetail = auditEffect.ExposedProtections is { Count: > 0 } exposed
+                            ? FormattableString.Invariant($"ExposedCount={auditEffect.ExposedCount}: {string.Join(", ", exposed)}")
+                            : FormattableString.Invariant($"ExposedCount={auditEffect.ExposedCount}");
                         var audited = await audit.RecordSystemEventAsync(ControlActionKind.PostureRegressed, "machine:posture",
-                            succeeded: true, $"ExposedCount={auditEffect.ExposedCount}", CancellationToken.None);
+                            succeeded: true, postureDetail, CancellationToken.None);
                         if (audited.IsFailure)
                         {
                             auditError ??= audited.Error;

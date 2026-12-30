@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http.Features;
 using SwitchBoard.Composition;
 using SwitchBoard.Kernel;
 using SwitchBoard.Machine.Abstractions;
+using SwitchBoard.Machine.Contracts.Tampering;
 using SwitchBoard.Network.Abstractions;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Contracts.Routing;
@@ -46,7 +47,10 @@ internal sealed class DaemonHttpEndpoints(WebApplication app, SwitchBoardRuntime
             r.Send(new QueryAuditLogQuery(Number(http, "afterSequence", 0), Limit(http, 100)), Projection(r).Audit));
         Map("POST", "/v1/platform/audit/verify", Administer, r => r.Send(new VerifyAuditChainCommand()));
         Map("GET", "/v1/platform/transitions", Observe, (r, http) =>
-            r.Send(new QueryFsmTransitionsQuery(Query(http, "machine") ?? Query(http, "machineName"), Limit(http, 100)),
+            r.Send(new QueryFsmTransitionsQuery(
+                    Query(http, "machine") ?? Query(http, "machineName"),
+                    Limit(http, 100),
+                    Flag(http, "changesOnly")),
                 Projection(r).Transitions));
         Map("GET", "/v1/platform/update/status", Observe, r => r.Send(new GetUpdateStatusQuery(), Projection(r).Snapshot));
         Map("POST", "/v1/platform/update/check", Administer, r => r.Send(new CheckForUpdateCommand(), Projection(r).Snapshot));
@@ -131,6 +135,11 @@ internal sealed class DaemonHttpEndpoints(WebApplication app, SwitchBoardRuntime
         // SECURITY INVARIANT: INV-ROOT-ANCHORS
         // Only comparison and scanning are reachable here. Preparation requires an authenticated local operator.
         Map("GET", "/v1/machine/tampering", Administer, r => r.Send(new GetMachineTamperingQuery(), Projection(r).Snapshot));
+        Map("GET", "/v1/machine/tampering/sets/{set}/members", Administer, (r, http) =>
+            TryWatchedSet(http, "set", out var set)
+                ? r.Send(new GetWatchedSetMembersQuery(set, Query(http, "cursor"),
+                    Limit(http, TamperingLimits.DefaultMembersPageLimit)), Projection(r).Snapshot)
+                : Invalid("Expected a known watched set."));
         Map("POST", "/v1/machine/tampering/scan", Administer, r => r.Send(new ScanMachineTamperingCommand()));
     }
 
@@ -142,6 +151,16 @@ internal sealed class DaemonHttpEndpoints(WebApplication app, SwitchBoardRuntime
     private static bool TryUuid7(HttpContext http, string name, out Guid id) =>
         Guid.TryParseExact((string?)http.Request.RouteValues[name], "D", out id)
         && id.Version == 7 && (id.Variant & 12) == 8;
+
+    private static bool TryWatchedSet(HttpContext http, string name, out WatchedSet set)
+    {
+        set = default;
+        var raw = (string?)http.Request.RouteValues[name];
+        return raw is not null
+            && Enum.TryParse(raw, ignoreCase: false, out set)
+            && Enum.IsDefined(set)
+            && string.Equals(Enum.GetName(set), raw, StringComparison.Ordinal);
+    }
 
     private static string? Query(HttpContext http, string name) =>
         !http.Request.Query.TryGetValue(name, out var values) ? null :
@@ -208,6 +227,13 @@ internal sealed class DaemonHttpEndpoints(WebApplication app, SwitchBoardRuntime
     private static int Limit(HttpContext http, int fallback) =>
         Number(http, "limit", fallback) is > 0 and <= int.MaxValue and var limit
             ? (int)limit : throw new BadHttpRequestException("Invalid limit.");
+
+    private static bool Flag(HttpContext http, string key) => Query(http, key) switch
+    {
+        null or "false" => false,
+        "true" => true,
+        _ => throw new BadHttpRequestException("Invalid boolean query parameter."),
+    };
 
     private async Task ExchangeAsync(HttpContext http)
     {

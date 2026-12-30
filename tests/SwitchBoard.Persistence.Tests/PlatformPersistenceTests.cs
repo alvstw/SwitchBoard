@@ -316,6 +316,23 @@ public sealed class PlatformPersistenceTests
         Assert.Single((await transitions.QueryRecentAsync()).Value);
     }
 
+    [Fact]
+    public async Task TransitionsChangesOnlyFiltersOutAcceptedSelfTransitions()
+    {
+        using var store = await TestStore.CreateAsync();
+        var transitions = new SqliteFsmTransitionStore(store.Location, store.Clock);
+        var heartbeat = new FsmTransitionRecord("NetworkHealthFsm", "Healthy", "ProbeSampled", "Healthy", store.Now.AddSeconds(-2), true, 0, 0, "ok");
+        var change = new FsmTransitionRecord("NetworkHealthFsm", "Probing", "ProbeSampled", "Healthy", store.Now.AddSeconds(-1), true, 0, 0, "recovered");
+        var refused = new FsmTransitionRecord("RecoveryFsm", "Armed", "RecoveryCooldownElapsed", "Armed", store.Now, false, 0, 0, "refused");
+        Succeeded(await transitions.RecordAsync(heartbeat));
+        Succeeded(await transitions.RecordAsync(change));
+        Succeeded(await transitions.RecordAsync(refused));
+
+        Assert.Equal([refused, change, heartbeat], (await transitions.QueryRecentAsync(changesOnly: false)).Value);
+        Assert.Equal([refused, change], (await transitions.QueryRecentAsync(changesOnly: true)).Value);
+        Assert.Equal([change], (await transitions.QueryRecentAsync("NetworkHealthFsm", changesOnly: true)).Value);
+    }
+
     private static AccessToken Issue(TestStore store, int index, DateTimeOffset? expires = null) =>
         AccessToken.Issue(AccessTokenLabel.Create($"token-{index}").Value,
             AccessTokenHash.Create($"{index:x64}").Value, AccessPermission.Operate, expires, store.Clock).Value.Token;

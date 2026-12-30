@@ -68,7 +68,7 @@ internal sealed class WatchedMembers
 
     public IReadOnlyList<WatchedMember> Items => _items;
 
-    public UnitResult Add(string name, Fingerprint fingerprint)
+    public UnitResult Add(string name, Fingerprint fingerprint, string? detail = null)
     {
         if (_items.Count >= TamperingLimits.MostMembers)
         {
@@ -80,7 +80,7 @@ internal sealed class WatchedMembers
             return new SourceReadError(ReadFault.NotAPlainValue, "A member identity is invalid or repeated.");
         }
 
-        _items.Add(new WatchedMember(identity, fingerprint));
+        _items.Add(new WatchedMember(identity, fingerprint, detail));
         return UnitResult.Success();
     }
 }

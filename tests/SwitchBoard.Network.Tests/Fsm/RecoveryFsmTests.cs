@@ -247,4 +247,35 @@ public sealed class RecoveryFsmTests
         Assert.True(hydratedOff.CircuitTripped);
         Assert.False(RecoveryFsm.Step(hydratedOff, new RecoveryModeChanged(RecoveryMode.Auto), t4WallJump).Accepted);
     }
+
+    [Fact]
+    public void AcceptedTransitionsAndAuditEffectsPopulateDescriptiveDetails()
+    {
+        var watch = RecoveryFsm.Step(RecoveryState.Initial, new RecoveryModeChanged(RecoveryMode.Watch), T0);
+        Assert.Contains("mode=Watch", watch.Record.Detail, StringComparison.Ordinal);
+        Assert.Contains(watch.Effects.OfType<RecordRecoveryAuditEffect>(), e => !string.IsNullOrWhiteSpace(e.Detail));
+
+        var proposal = RecoveryFsm.Step(watch.NextState, new RecoveryDiagnosisSettled(HealthPhase.DnsBroken), T0);
+        Assert.Contains("DnsBroken", proposal.Record.Detail, StringComparison.Ordinal);
+
+        var auto = RecoveryFsm.Step(watch.NextState, new RecoveryModeChanged(RecoveryMode.Auto), T0);
+        Assert.Contains("mode=Auto", auto.Record.Detail, StringComparison.Ordinal);
+
+        var dispatch = RecoveryFsm.Step(auto.NextState, new RecoveryDiagnosisSettled(HealthPhase.EngineUnreachable), T0);
+        Assert.Contains("RestartEngine", dispatch.Record.Detail, StringComparison.Ordinal);
+        Assert.Contains(dispatch.Effects.OfType<RecordRecoveryAuditEffect>(), e => e.Detail is not null && e.Detail.Contains("EngineUnreachable", StringComparison.Ordinal));
+
+        var acted = RecoveryFsm.Step(dispatch.NextState, new RecoveryActionSucceeded(dispatch.NextState.ActionOperationId), T0);
+        Assert.Contains("verifying", acted.Record.Detail, StringComparison.Ordinal);
+
+        var confirmed = RecoveryFsm.Step(acted.NextState, new RecoveryConfirmed(), T0);
+        Assert.Contains("cooldown", confirmed.Record.Detail, StringComparison.Ordinal);
+        Assert.Contains(confirmed.Effects.OfType<RecordRecoveryAuditEffect>(), e => !string.IsNullOrWhiteSpace(e.Detail));
+
+        var failed = RecoveryFsm.Step(acted.NextState, new RecoveryVerifyFailed("probe failed"), T0);
+        Assert.Contains("circuit opened", failed.Record.Detail, StringComparison.Ordinal);
+
+        var reset = RecoveryFsm.Step(failed.NextState, new RecoveryCircuitResetRequested("uid:501"), T0);
+        Assert.Contains("uid:501", reset.Record.Detail, StringComparison.Ordinal);
+    }
 }

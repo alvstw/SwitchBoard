@@ -21,6 +21,10 @@ public sealed class MachineHandlers(MachinePostureHost posture, MachineTampering
         GetMachineTamperingQuery query, CancellationToken cancellationToken = default) =>
         tampering.GetTamperingAsync(cancellationToken);
 
+    public ValueTask<Result<WatchedSetMembersDto>> GetWatchedSetMembersAsync(
+        GetWatchedSetMembersQuery query, CancellationToken cancellationToken = default) =>
+        tampering.GetWatchedSetMembersAsync(query, cancellationToken);
+
     public ValueTask<Result<MachineTamperingDto>> ScanTamperingAsync(
         ScanMachineTamperingCommand command, CancellationToken cancellationToken = default) =>
         tampering.ScanNowAsync(cancellationToken);

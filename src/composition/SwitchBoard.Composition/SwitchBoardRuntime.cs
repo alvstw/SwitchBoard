@@ -117,6 +117,7 @@ public sealed class SwitchBoardRuntime : IAsyncDisposable
         builder.RegisterHandler<GetMachinePostureQuery, MachinePostureDto>(machine.GetPostureAsync)
             .RegisterHandler<ScanMachinePostureCommand, MachinePostureDto>(machine.ScanPostureAsync)
             .RegisterHandler<GetMachineTamperingQuery, MachineTamperingDto>(machine.GetTamperingAsync)
+            .RegisterHandler<GetWatchedSetMembersQuery, WatchedSetMembersDto>(machine.GetWatchedSetMembersAsync)
             .RegisterHandler<ScanMachineTamperingCommand, MachineTamperingDto>(machine.ScanTamperingAsync)
             .RegisterHandler<PrepareMachineTamperingApprovalCommand, PreparedBaselineApprovalDto>(machine.PrepareApprovalAsync);
 

@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using SwitchBoard.Kernel;
 using SwitchBoard.Machine.Contracts.Tampering;
 using SwitchBoard.Machine.Domain.Tampering;
@@ -32,8 +34,8 @@ internal sealed partial class SecurityFramework : IDisposable
             : new SourceReadError(ReadFault.NotAPlainValue, "An authorization right is not a dictionary."));
     }
 
-    internal static UnitResult ReadCertificates(Func<Fingerprint, PropertyListArray, UnitResult> admin,
-        Func<Fingerprint, UnitResult> system, CancellationToken cancellationToken)
+    internal static UnitResult ReadCertificates(Func<Fingerprint, PropertyListArray, string?, UnitResult> admin,
+        Func<Fingerprint, string?, UnitResult> system, CancellationToken cancellationToken)
     {
         using var scope = new SecurityFramework();
         var status = SecTrustSettingsCopyCertificates(AdminDomain, out var trusted);
@@ -45,10 +47,10 @@ internal sealed partial class SecurityFramework : IDisposable
                 return new SourceReadError(ReadFault.CallFailed, "Administrator trust settings could not be read.");
             }
 
-            var read = Visit(trusted, (certificate, digest) =>
+            var read = Visit(trusted, (certificate, digest, detail) =>
             {
                 using var entry = new SecurityFramework();
-                return entry.TrustSettings(certificate).Bind(settings => admin(digest, settings));
+                return entry.TrustSettings(certificate).Bind(settings => admin(digest, settings, detail));
             }, cancellationToken);
             if (read.IsFailure)
             {
@@ -68,7 +70,7 @@ internal sealed partial class SecurityFramework : IDisposable
         scope.Own(certificates);
         return status switch
         {
-            0 => Visit(certificates, (_, digest) => system(digest), cancellationToken),
+            0 => Visit(certificates, (_, digest, detail) => system(digest, detail), cancellationToken),
             ItemNotFound => UnitResult.Success(),
             _ => new SourceReadError(ReadFault.CallFailed, "The system certificates could not be read."),
         };
@@ -107,7 +109,7 @@ internal sealed partial class SecurityFramework : IDisposable
         }
     }
 
-    private static UnitResult Visit(nint array, Func<nint, Fingerprint, UnitResult> accept, CancellationToken cancellationToken)
+    private static UnitResult Visit(nint array, Func<nint, Fingerprint, string?, UnitResult> accept, CancellationToken cancellationToken)
     {
         var elements = Elements(array, SecCertificateGetTypeID());
         if (elements.IsFailure)
@@ -119,7 +121,8 @@ internal sealed partial class SecurityFramework : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             using var scope = new SecurityFramework();
-            var result = scope.Bytes(SecCertificateCopyData(certificate)).Bind(bytes => accept(certificate, Fingerprint.Of(bytes)));
+            var result = scope.Bytes(SecCertificateCopyData(certificate))
+                .Bind(bytes => accept(certificate, Fingerprint.Of(bytes), CertificateDetail(bytes)));
             if (result.IsFailure)
             {
                 return result;
@@ -127,6 +130,34 @@ internal sealed partial class SecurityFramework : IDisposable
         }
 
         return UnitResult.Success();
+    }
+
+    internal static string? CertificateDetail(ReadOnlySpan<byte> derBytes)
+    {
+        try
+        {
+            using var certificate = X509CertificateLoader.LoadCertificate(derBytes);
+            var subject = certificate.GetNameInfo(X509NameType.SimpleName, forIssuer: false);
+            if (string.IsNullOrWhiteSpace(subject))
+            {
+                subject = certificate.Subject;
+            }
+
+            if (string.IsNullOrWhiteSpace(subject))
+            {
+                return null;
+            }
+
+            subject = subject.Trim();
+            var issuer = certificate.GetNameInfo(X509NameType.SimpleName, forIssuer: true)?.Trim();
+            return !string.IsNullOrWhiteSpace(issuer) && !string.Equals(issuer, subject, StringComparison.Ordinal)
+                ? $"{subject} · issued by {issuer}"
+                : subject;
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
     }
 
     private Result<PropertyListArray> TrustSettings(nint certificate)

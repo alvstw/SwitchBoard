@@ -167,6 +167,34 @@ public sealed class NetworkApplicationUnitTests : IDisposable
     }
 
     [Fact]
+    public async Task SteadyStatePollsSuppressDuplicateTransitionsWhileRecordingFailuresAndProposals()
+    {
+        await InitializeAsync(RecoveryMode.Watch);
+        Assert.Equal(nameof(HealthPhase.Healthy), (await PollAsync()).HealthPhase);
+        await PollAsync();
+        await PollAsync();
+        await PollAsync();
+        await PollAsync();
+
+        var steadyHealth = (await _transitions.QueryRecentAsync(NetworkHealthFsm.Name, 500)).Value;
+        // Only the initial null -> Up reading per probe is recorded while healthy; polls 2-5 emit no repeat rows.
+        Assert.Equal(3, steadyHealth.Count(row => row.Accepted && row.FromState == "Healthy" && row.ToState == "Healthy"));
+        Assert.DoesNotContain(steadyHealth, row => row.Detail is not null && row.Detail.Contains("(ok 2)", StringComparison.Ordinal));
+        var steadyRecovery = (await _transitions.QueryRecentAsync(RecoveryFsm.Name, 500)).Value;
+        Assert.True(steadyRecovery.Count(row => row.Accepted && row.EventName == "RecoveryDiagnosisSettled") <= 1);
+
+        _supervisor.ControllerDown = true;
+        await PollAsync();
+        await PollAsync(5);
+        await PollAsync(5);
+
+        var healthRows = (await _transitions.QueryRecentAsync(NetworkHealthFsm.Name, 500)).Value;
+        Assert.Contains(healthRows, row => row.Detail is not null && row.Detail.Contains("EngineController=Down", StringComparison.Ordinal));
+        var recoveryRows = (await _transitions.QueryRecentAsync(RecoveryFsm.Name, 500)).Value;
+        Assert.Contains(recoveryRows, row => row.Detail == "Proposed level 3 for EngineUnreachable.");
+    }
+
+    [Fact]
     public async Task WatchTreatsSimultaneousLinkPathAndProcessFailuresAsInconclusive()
     {
         await InitializeAsync(RecoveryMode.Watch);

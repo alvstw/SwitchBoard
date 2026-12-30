@@ -129,7 +129,7 @@ public sealed class AuditHandlers(
 
     public ValueTask<Result<IReadOnlyList<FsmTransitionRecord>>> QueryFsmTransitionsAsync(
         QueryFsmTransitionsQuery query, CancellationToken cancellationToken = default) =>
-        transitions.QueryRecentAsync(query.MachineName, query.Limit, cancellationToken);
+        transitions.QueryRecentAsync(query.MachineName, query.Limit, query.ChangesOnly, cancellationToken);
 
     private async ValueTask<Result<(long Sequence, string DigestHex)?>> ReadAnchorAsync(CancellationToken cancellationToken)
     {

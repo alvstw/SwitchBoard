@@ -2,6 +2,24 @@ using SwitchBoard.Machine.Contracts.Tampering;
 
 namespace SwitchBoard.Machine.Contracts.Tampering;
 
+public sealed record WatchedMemberDto(
+    string Identity,
+    string Fingerprint,
+    string? Detail = null);
+
+public sealed record WatchedSetMembersDto(
+    WatchedSet Set,
+    SetState State,
+    string Source,
+    DateTimeOffset ObservedAtUtc,
+    string? ObservedInventoryDigest,
+    string? NotReadReason,
+    int TotalMemberCount,
+    int ReturnedMemberCount,
+    string? NextCursor,
+    bool Truncated,
+    IReadOnlyList<WatchedMemberDto> Members);
+
 public sealed record MemberChangeDto(
     MemberChangeKind Kind,
     string Identity,

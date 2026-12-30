@@ -1,4 +1,7 @@
-import type { MachineTamperingDto, ProtectionReadingDto, ReadingStanding } from '../api.ts'
+import type {
+  MachineTamperingDto, MemberChangeDto, MemberChangeKind, ProtectionReadingDto, ReadingStanding,
+  WatchedMemberDto, WatchedSetComparisonDto, WatchedSetMembersDto,
+} from '../api.ts'
 
 export const standings = ['Exposed', 'NotRead', 'Unverified', 'Protected', 'NotJudged'] as const
 const priority: Record<ReadingStanding, number> = {
@@ -41,4 +44,49 @@ export function approvalCommand({ sets, observedInventoryDigest }: Pick<MachineT
   if (!sets.some(item => item.state === 'NotApproved' || item.state === 'Changed')
     || typeof observedInventoryDigest !== 'string' || !/^[a-fA-F0-9]{64}$/.test(observedInventoryDigest)) return null
   return 'switchboard machine tampering approve --seen-digest ' + observedInventoryDigest
+}
+
+export function filterWatchedMembers(members: readonly WatchedMemberDto[], query: string): readonly WatchedMemberDto[] {
+  const search = query.trim().toLowerCase()
+  if (!search) return members
+  return members.filter(member =>
+    [member.identity, member.detail ?? '', member.fingerprint].some(value => value.toLowerCase().includes(search)))
+}
+
+export function mergeWatchedSetMembersPage(
+  current: WatchedSetMembersDto | null,
+  next: WatchedSetMembersDto,
+): WatchedSetMembersDto {
+  if (!current || current.set !== next.set || current.observedInventoryDigest !== next.observedInventoryDigest) {
+    return next
+  }
+  const seen = new Set(current.members.map(member => member.identity))
+  const appended = next.members.filter(member => !seen.has(member.identity))
+  const members = [...current.members, ...appended]
+  return {
+    ...next,
+    returnedMemberCount: members.length,
+    members,
+  }
+}
+
+export function describeWatchedSetChangeColumn(item: Pick<WatchedSetComparisonDto, 'state' | 'changes'>): string {
+  switch (item.state) {
+    case 'NotApproved': return 'No baseline'
+    case 'NotRead': return 'Not compared'
+    case 'AsApproved':
+    case 'Changed':
+    case 'Unverified':
+      return String(item.changes.length) + (item.changes.length === 1 ? ' change' : ' changes')
+    default: {
+      const exhaustive: never = item.state
+      return exhaustive
+    }
+  }
+}
+
+export function changeMapForSet(changes: readonly MemberChangeDto[]): ReadonlyMap<string, MemberChangeKind> {
+  const map = new Map<string, MemberChangeKind>()
+  for (const change of changes) map.set(change.identity, change.kind)
+  return map
 }

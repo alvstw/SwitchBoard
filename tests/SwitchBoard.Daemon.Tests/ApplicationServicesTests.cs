@@ -13,6 +13,7 @@ using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Contracts.Routing;
 using SwitchBoard.Platform.Abstractions;
 using SwitchBoard.Platform.Application.Access;
+using SwitchBoard.Platform.Application.Audit;
 using SwitchBoard.Platform.Application.Messaging;
 using SwitchBoard.Platform.Contracts.Access;
 using SwitchBoard.Platform.Persistence;
@@ -31,21 +32,32 @@ public sealed class ApplicationServicesTests
         var bus = Assert.IsType<StaticMessageBus>(app.Runtime.Bus);
         var location = new StorageLocation(app.StorePath);
         var repository = new SqliteControlAuditRepository(location, app.Clock);
+        var issuedIds = new List<Guid>();
+        var issuedSecrets = new List<string>();
         for (var i = 1; i <= 3; i++)
         {
             var context = new ControlActionContext(Operator, $"request-{i}", app.Clock.GetUtcNow());
             var issued = await bus.SendAsync(new IssueAccessTokenCommand($"reader-{i}", Observe, null, context));
             Assert.True(issued.IsSuccess);
+            issuedIds.Add(issued.Value.Token.Id);
+            issuedSecrets.Add(issued.Value.PlaintextSecret);
         }
 
         var entries = (await repository.QueryAsync(0, 10)).Value;
         Assert.Equal([1L, 2L, 3L], entries.Select(row => row.Sequence));
         Assert.Equal(["access-token:reader-1", "access-token:reader-2", "access-token:reader-3"], entries.Select(row => row.Target));
         var previous = new string('0', 64);
-        foreach (var row in entries)
+        for (var i = 0; i < entries.Count; i++)
         {
+            var row = entries[i];
             Assert.Equal(ControlActionKind.AccessTokenIssued, row.ActionKind);
             Assert.True(row.Succeeded && row.VerifyDigest());
+            Assert.NotNull(row.Detail);
+            Assert.Contains("permission=Observe", row.Detail, StringComparison.Ordinal);
+            Assert.Contains("expires=never", row.Detail, StringComparison.Ordinal);
+            Assert.Contains($"id={issuedIds[i]:D}", row.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain(issuedSecrets[i], row.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("sb_", row.Detail, StringComparison.Ordinal);
             Assert.Equal(previous, row.PreviousDigest.Value);
             previous = row.EntryDigest.Value;
         }
@@ -292,6 +304,90 @@ public sealed class ApplicationServicesTests
         }
         await app.JsonAsync(HttpMethod.Put, "/v1/network/routing/groups/Work/select", admin, new { proxyName = "Tokyo 01" });
         Assert.Equal(ErrorCode.Conflict, (await bus.SendAsync(next)).Error.Code);
+    }
+
+    [Fact]
+    public async Task AuditedCommandFailureOmitsErrorMessageAndSanitizesSecretsAndControlCharacters()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        var location = new StorageLocation(app.StorePath);
+        var repository = new SqliteControlAuditRepository(location, app.Clock);
+        var recorder = new AuditRecorder(repository, new NoOpAuditAnchor(), app.Clock);
+        var context = new ControlActionContext(Operator, "audit-sanitize", app.Clock.GetUtcNow());
+
+        Assert.True((await recorder.RecordAsync(new FakeAuditedCommand(context, "alpha\nbeta\tgamma"), null)).IsSuccess);
+        Assert.True((await recorder.RecordAsync(new FakeAuditedCommand(context, "token sb_secret_value"), null)).IsSuccess);
+        Assert.True((await recorder.RecordAsync(
+            new FakeAuditedCommand(context, "mode=Watch"),
+            new UnavailableError("secret sb_leaked_password"))).IsSuccess);
+        Assert.True((await recorder.RecordAsync(
+            new FakeAuditedCommand(context, "contains sb_token"),
+            new ConflictError("never leak this"))).IsSuccess);
+
+        var rows = (await repository.QueryAsync(0, 10)).Value;
+        Assert.Equal(4, rows.Count);
+        Assert.Equal("alpha beta gamma", rows[0].Detail);
+        Assert.Equal("[redacted]", rows[1].Detail);
+        Assert.Equal("Unavailable: mode=Watch failed.", rows[2].Detail);
+        Assert.DoesNotContain("sb_leaked_password", rows[2].Detail, StringComparison.Ordinal);
+        Assert.Equal("Conflict: Control action failed.", rows[3].Detail);
+        Assert.DoesNotContain("never leak this", rows[3].Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AuditRecorderHandlesSurrogateBoundaryAndUnpairedSurrogatesWithoutDroppingRows()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        var location = new StorageLocation(app.StorePath);
+        var repository = new SqliteControlAuditRepository(location, app.Clock);
+        var recorder = new AuditRecorder(repository, new NoOpAuditAnchor(), app.Clock);
+        var context = new ControlActionContext(Operator, "audit-surrogate", app.Clock.GetUtcNow());
+
+        var splitEmoji = "a" + string.Concat(Enumerable.Repeat("😀", 400));
+        Assert.True((await recorder.RecordAsync(new FakeAuditedCommand(context, splitEmoji), null)).IsSuccess);
+        Assert.True((await recorder.RecordAsync(new FakeAuditedCommand(context, "lone \uD800 high"), null)).IsSuccess);
+        Assert.True((await recorder.RecordAsync(new FakeAuditedCommand(context, "lone \uDC00 low"), null)).IsSuccess);
+        Assert.True((await recorder.RecordAsync(new FakeAuditedCommand(context, "pair \uD800"), new InvalidValueError("refused"))).IsSuccess);
+
+        var rows = (await repository.QueryAsync(0, 10)).Value;
+        Assert.Equal(4, rows.Count);
+        foreach (var row in rows)
+        {
+            Assert.True(row.VerifyDigest());
+            Assert.NotNull(row.Detail);
+            Assert.False(char.IsHighSurrogate(row.Detail[^1]));
+            for (var i = 0; i < row.Detail.Length; i++)
+            {
+                if (char.IsHighSurrogate(row.Detail[i]) && i + 1 < row.Detail.Length && char.IsLowSurrogate(row.Detail[i + 1]))
+                {
+                    i++;
+                    continue;
+                }
+
+                Assert.False(char.IsSurrogate(row.Detail[i]));
+            }
+        }
+        Assert.Equal(511, rows[0].Detail!.Length);
+        Assert.Equal("lone   high", rows[1].Detail);
+        Assert.Equal("lone   low", rows[2].Detail);
+    }
+
+    private sealed class FakeAuditedCommand(ControlActionContext context, string detail) : IAuditedCommand
+    {
+        public ControlActionContext Context => context;
+        public ControlActionKind ActionKind => ControlActionKind.RecoveryModeChanged;
+        public string Target => "recovery-mode:Watch";
+        public string? DescribeAuditDetail(object? outcome, Error? failure) => detail;
+    }
+
+    private sealed class NoOpAuditAnchor : IAuditAnchorPort
+    {
+        public ValueTask<Result<(long Sequence, string DigestHex)?>> ReadTipAsync(CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(Result.Success<(long Sequence, string DigestHex)?>(null));
+
+        public ValueTask<UnitResult> AdvanceTipAsync(
+            long sequence, string previousDigestHex, string entryDigestHex, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(UnitResult.Success());
     }
 
     private sealed class AlterAuditRows : IStoreMigration

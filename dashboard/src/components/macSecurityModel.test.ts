@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import type { WatchedSetComparisonDto } from '../api.ts'
-import { approvalCommand, postureSummary, readingValue } from './macSecurityModel.ts'
+import type { WatchedSetComparisonDto, WatchedSetMembersDto } from '../api.ts'
+import {
+  approvalCommand, changeMapForSet, describeWatchedSetChangeColumn, filterWatchedMembers,
+  mergeWatchedSetMembersPage, postureSummary, readingValue,
+} from './macSecurityModel.ts'
 
 void test('counts by standing and puts exposure first, then uncertainty and information, without changing the source', () => {
   const readings = [
@@ -55,4 +58,72 @@ void test('only changed or unapproved sets with a complete hexadecimal digest pr
   assert.equal(approvalCommand({ sets: [{ ...item, state: 'AsApproved' }], observedInventoryDigest: digest }), null)
   for (const observedInventoryDigest of [null, '', digest.slice(1), digest + '\n', digest + ' extra', 'z'.repeat(64)])
     assert.equal(approvalCommand({ sets: [item], observedInventoryDigest }), null)
+})
+
+void test('watched member filtering matches identity, detail, and fingerprint case-insensitively', () => {
+  const members = [
+    { identity: 'service/1', fingerprint: 'aa11', detail: 'Wi-Fi · HTTP 127.0.0.1:7890' },
+    { identity: 'system-daemon/example.plist', fingerprint: 'bb22', detail: 'Symlink' },
+    { identity: 'hosts', fingerprint: 'cc33', detail: null },
+  ]
+  assert.equal(filterWatchedMembers(members, '').length, 3)
+  assert.deepEqual(filterWatchedMembers(members, 'wi-fi').map(m => m.identity), ['service/1'])
+  assert.deepEqual(filterWatchedMembers(members, 'BB22').map(m => m.identity), ['system-daemon/example.plist'])
+  assert.deepEqual(filterWatchedMembers(members, 'hosts').map(m => m.identity), ['hosts'])
+  assert.deepEqual(filterWatchedMembers(members, 'missing'), [])
+})
+
+void test('watched member pagination merges deduplicated pages and resets when the digest or set changes', () => {
+  const base: WatchedSetMembersDto = {
+    set: 'LaunchItems', state: 'NotApproved', source: 'Fixture', observedAtUtc: '2026-01-01T00:00:00Z',
+    observedInventoryDigest: 'a'.repeat(64), notReadReason: null, totalMemberCount: 3, returnedMemberCount: 2,
+    nextCursor: 'a'.repeat(64) + ':2', truncated: true, streamWatermark: { epoch: 'e', sequence: 1 },
+    members: [
+      { identity: 'a', fingerprint: '11', detail: null },
+      { identity: 'b', fingerprint: '22', detail: 'Symlink' },
+    ],
+  }
+  const next: WatchedSetMembersDto = {
+    ...base, returnedMemberCount: 2, nextCursor: null, truncated: false,
+    members: [
+      { identity: 'b', fingerprint: '22', detail: 'Symlink' },
+      { identity: 'c', fingerprint: '33', detail: null },
+    ],
+  }
+  const merged = mergeWatchedSetMembersPage(base, next)
+  assert.deepEqual(merged.members.map(m => m.identity), ['a', 'b', 'c'])
+  assert.equal(merged.returnedMemberCount, 3)
+  assert.equal(merged.truncated, false)
+
+  const changedDigest: WatchedSetMembersDto = { ...next, observedInventoryDigest: 'b'.repeat(64) }
+  assert.deepEqual(mergeWatchedSetMembersPage(base, changedDigest), changedDigest)
+
+  const changedSet: WatchedSetMembersDto = { ...next, set: 'SystemProxy' }
+  assert.deepEqual(mergeWatchedSetMembersPage(base, changedSet), changedSet)
+  assert.deepEqual(mergeWatchedSetMembersPage(null, base), base)
+})
+
+void test('change column labels and change map stay accurate for every watched set state', () => {
+  assert.equal(describeWatchedSetChangeColumn({ state: 'NotApproved', changes: [] }), 'No baseline')
+  assert.equal(describeWatchedSetChangeColumn({ state: 'NotRead', changes: [] }), 'Not compared')
+  assert.equal(describeWatchedSetChangeColumn({ state: 'AsApproved', changes: [] }), '0 changes')
+  assert.equal(describeWatchedSetChangeColumn({
+    state: 'Changed',
+    changes: [{ kind: 'Added', identity: 'a', approvedFingerprint: null, currentFingerprint: '11' }],
+  }), '1 change')
+  assert.equal(describeWatchedSetChangeColumn({
+    state: 'Unverified',
+    changes: [
+      { kind: 'Added', identity: 'a', approvedFingerprint: null, currentFingerprint: '11' },
+      { kind: 'Changed', identity: 'b', approvedFingerprint: '22', currentFingerprint: '33' },
+    ],
+  }), '2 changes')
+
+  const map = changeMapForSet([
+    { kind: 'Added', identity: 'a', approvedFingerprint: null, currentFingerprint: '11' },
+    { kind: 'Changed', identity: 'b', approvedFingerprint: '22', currentFingerprint: '33' },
+  ])
+  assert.equal(map.get('a'), 'Added')
+  assert.equal(map.get('b'), 'Changed')
+  assert.equal(map.get('c'), undefined)
 })

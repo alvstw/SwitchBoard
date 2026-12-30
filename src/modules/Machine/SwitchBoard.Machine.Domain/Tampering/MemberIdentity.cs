@@ -64,9 +64,11 @@ public sealed record MemberIdentity : IComparable<MemberIdentity>
 }
 
 /// <summary>
-/// One watched-set member: its identity and SHA-256 fingerprint.
+/// One watched-set member: its identity, SHA-256 fingerprint, and optional display-only detail.
 /// </summary>
-public sealed record WatchedMember(MemberIdentity Identity, Fingerprint Fingerprint)
+public sealed record WatchedMember(MemberIdentity Identity, Fingerprint Fingerprint, string? Detail = null)
 {
+    // SECURITY INVARIANT: PRES-MACHINE-READERS
+    // Redacts member identity, fingerprint, and detail from accidental logging or exception formatting.
     public override string ToString() => "a member of a watched set";
 }

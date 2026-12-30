@@ -418,4 +418,32 @@ public sealed class NetworkHealthFsmTests
         Assert.False(stopped.NextState.DirectConfirmedSinceFault);
         Assert.Empty(stopped.Effects);
     }
+
+    [Fact]
+    public void AcceptedTransitionsPopulateDescriptiveDetails()
+    {
+        var start = NetworkHealthFsm.Step(HealthState.Initial, new StartNetworkMonitoring(), T0);
+        Assert.False(string.IsNullOrWhiteSpace(start.Record.Detail));
+
+        var up = NetworkHealthFsm.Step(start.NextState, new ProbeSampled(ProbeKind.DirectPath, ProbeOutcome.Up), T0);
+        Assert.Contains("DirectPath=Up", up.Record.Detail, StringComparison.Ordinal);
+
+        var down = NetworkHealthFsm.Step(up.NextState, new ProbeSampled(ProbeKind.EngineController, ProbeOutcome.Down), T0);
+        Assert.Contains("EngineController=Down", down.Record.Detail, StringComparison.Ordinal);
+
+        var planned = NetworkHealthFsm.Step(down.NextState, new PlannedOperationStarted(4), T0);
+        Assert.Contains("4", planned.Record.Detail, StringComparison.Ordinal);
+
+        var ended = NetworkHealthFsm.Step(planned.NextState, new PlannedOperationEnded(4, 2), T0);
+        Assert.Contains("4", ended.Record.Detail, StringComparison.Ordinal);
+
+        var passive = NetworkHealthFsm.Step(ended.NextState, new PassiveSignalReceived(PassiveNetworkSignal.DnsChanged), T0);
+        Assert.Contains("DnsChanged", passive.Record.Detail, StringComparison.Ordinal);
+
+        var woke = NetworkHealthFsm.Step(passive.NextState, new MachineWoke(), T0);
+        Assert.Contains("wake settling", woke.Record.Detail, StringComparison.Ordinal);
+
+        var stop = NetworkHealthFsm.Step(woke.NextState, new StopNetworkMonitoring(), T0);
+        Assert.False(string.IsNullOrWhiteSpace(stop.Record.Detail));
+    }
 }

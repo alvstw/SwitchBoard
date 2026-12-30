@@ -172,6 +172,12 @@ public sealed class FullStackE2EIntegrationTests
         Assert.Equal("NotApproved", LaunchItems(first).GetProperty("state").GetString());
         var seen = first.GetProperty("observedInventoryDigest").GetString();
         Assert.Matches("^[0-9a-f]{64}$", seen);
+        var members = await app.JsonAsync(Get, Tampering + "/sets/LaunchItems/members");
+        Assert.Equal(seen, members.GetProperty("observedInventoryDigest").GetString());
+        Assert.True(members.GetProperty("streamWatermark").GetProperty("sequence").GetInt64() >= 0);
+        var member = Assert.Single(members.GetProperty("members").EnumerateArray());
+        Assert.Equal("com.example.fixture", member.GetProperty("identity").GetString());
+        Assert.Matches("^[0-9a-f]{64}$", member.GetProperty("fingerprint").GetString());
         // SECURITY INVARIANT: INV-ROOT-ANCHORS. Even an administrator must use the two local sockets.
         await app.JsonAsync(Post, Tampering + "/approve", NotFound);
         Assert.False(File.Exists(app.Layout.BaselineDigestPath));
@@ -185,6 +191,7 @@ public sealed class FullStackE2EIntegrationTests
         app.Mac.Changed = true;
         var drift = await app.JsonAsync(Post, Tampering + "/scan");
         Assert.NotEqual(seen, drift.GetProperty("observedInventoryDigest").GetString());
+        await app.JsonAsync(Get, $"{Tampering}/sets/LaunchItems/members?cursor={seen}:0", Conflict);
         var set = LaunchItems(drift);
         Assert.Equal("Changed", set.GetProperty("state").GetString());
         var change = Assert.Single(set.GetProperty("changes").EnumerateArray());

@@ -120,6 +120,7 @@ internal sealed record ApprovalRequest(string SeenDigest);
 [JsonSerializable(typeof(LeakAuditResultDto))]
 [JsonSerializable(typeof(MachinePostureDto))]
 [JsonSerializable(typeof(MachineTamperingDto))]
+[JsonSerializable(typeof(WatchedSetMembersDto))]
 [JsonSerializable(typeof(PreparedBaselineApprovalDto))]
 [JsonSerializable(typeof(int))]
 internal sealed partial class DaemonHttpJsonContext : JsonSerializerContext

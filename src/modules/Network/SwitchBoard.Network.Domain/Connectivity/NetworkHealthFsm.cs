@@ -134,7 +134,8 @@ public static class NetworkHealthFsm
                 fromName,
                 eventName,
                 clock,
-                [new RunActiveProbesEffect()]),
+                [new RunActiveProbesEffect()],
+                "start network monitoring"),
 
             (HealthPhase.Off, StartNetworkMonitoring) => Accept(
                 state with
@@ -151,7 +152,8 @@ public static class NetworkHealthFsm
                 fromName,
                 eventName,
                 clock,
-                [new RunActiveProbesEffect()]),
+                [new RunActiveProbesEffect()],
+                "restart network monitoring"),
 
             (not HealthPhase.Off, StopNetworkMonitoring) => Accept(
                 state with
@@ -168,7 +170,8 @@ public static class NetworkHealthFsm
                 fromName,
                 eventName,
                 clock,
-                []),
+                [],
+                "stop network monitoring"),
 
             (not HealthPhase.Uninitialized and not HealthPhase.Off and not HealthPhase.SuppressedForPlannedOp, PlannedOperationStarted started)
                 when started.OperationId > 0 => Accept(
@@ -181,7 +184,8 @@ public static class NetworkHealthFsm
                 fromName,
                 eventName,
                 clock,
-                []),
+                [],
+                FormattableString.Invariant($"planned operation {started.OperationId}")),
 
             (HealthPhase.SuppressedForPlannedOp, PlannedOperationEnded ended)
                 when ended.OperationId == state.ActivePlannedOperationId
@@ -200,7 +204,8 @@ public static class NetworkHealthFsm
                 fromName,
                 eventName,
                 clock,
-                [new RunActiveProbesEffect()]),
+                [new RunActiveProbesEffect()],
+                FormattableString.Invariant($"ended op {ended.OperationId}, engine gen {ended.NewEngineGeneration}")),
 
             (HealthPhase.SuppressedForPlannedOp, PassiveSignalReceived signal)
                 when Enum.IsDefined(signal.Signal) => Accept(
@@ -212,7 +217,8 @@ public static class NetworkHealthFsm
                 fromName,
                 eventName,
                 clock,
-                []),
+                [],
+                FormattableString.Invariant($"signal {signal.Signal} (suppressed, gen {state.NetworkGeneration + 1})")),
 
             (HealthPhase.SuppressedForPlannedOp, MachineWoke) => Accept(
                 state with
@@ -226,7 +232,8 @@ public static class NetworkHealthFsm
                 fromName,
                 eventName,
                 clock,
-                []),
+                [],
+                FormattableString.Invariant($"wake settling {WakeSettlingWindow.TotalSeconds:0}s (suppressed, gen {state.NetworkGeneration + 1})")),
 
             // SECURITY INVARIANT: INV-PASSIVE-TRIGGER-ONLY
             // Passive network signals (NetworkPathChanged, DnsChanged, DhcpChanged) never jump to fault states;
@@ -243,7 +250,8 @@ public static class NetworkHealthFsm
                 fromName,
                 eventName,
                 clock,
-                [new RunActiveProbesEffect()]),
+                [new RunActiveProbesEffect()],
+                FormattableString.Invariant($"signal {signal.Signal} (gen {state.NetworkGeneration + 1})")),
 
             // SECURITY INVARIANT: INV-PASSIVE-TRIGGER-ONLY & INV-FSM-MONOTONIC
             // MachineWoke bumps NetworkGeneration, clears probe streaks, and starts a 15-second monotonic settling window.
@@ -261,7 +269,8 @@ public static class NetworkHealthFsm
                 fromName,
                 eventName,
                 clock,
-                [new RunActiveProbesEffect()]),
+                [new RunActiveProbesEffect()],
+                FormattableString.Invariant($"wake settling {WakeSettlingWindow.TotalSeconds:0}s (gen {state.NetworkGeneration + 1})")),
 
             (not HealthPhase.Uninitialized and not HealthPhase.Off and not HealthPhase.SuppressedForPlannedOp, ProbeSampled sample)
                 when Enum.IsDefined(sample.Probe) && Enum.IsDefined(sample.Outcome) =>
@@ -286,12 +295,13 @@ public static class NetworkHealthFsm
 
         if (sample.Probe == ProbeKind.ExitProbe && !sample.AllowProbe)
         {
-            return Accept(state, fromName, eventName, clock, []);
+            return Accept(state, fromName, eventName, clock, [], "ExitProbe skipped (probe disabled)");
         }
 
         if (sample.Outcome is ProbeOutcome.Inconclusive or ProbeOutcome.NotApplicable)
         {
-            return Accept(state, fromName, eventName, clock, []);
+            return Accept(state, fromName, eventName, clock, [],
+                FormattableString.Invariant($"{sample.Probe}={sample.Outcome}"));
         }
 
         var isSettling = state.SettlingUntilMonotonic is { } until && clock.MonotonicNow < until;
@@ -305,18 +315,21 @@ public static class NetworkHealthFsm
         var current = probes.GetValueOrDefault(sample.Probe) ?? new ProbeHysteresisState();
         var directConfirmed = state.DirectConfirmedSinceFault;
         var faultStarted = state.FaultStartedMonotonic;
+        string sampleDetail;
 
         if (sample.Outcome == ProbeOutcome.Up)
         {
+            var successes = current.ConsecutiveSuccesses + 1;
             probes[sample.Probe] = current with
             {
                 ConsecutiveFailures = 0,
-                ConsecutiveSuccesses = current.ConsecutiveSuccesses + 1,
+                ConsecutiveSuccesses = successes,
                 FirstFailureMonotonic = null,
                 LatestFailureMonotonic = null,
                 LastSampleMonotonic = clock.MonotonicNow,
                 LastReading = ProbeOutcome.Up,
             };
+            sampleDetail = FormattableString.Invariant($"{sample.Probe}=Up (ok {successes})");
 
             if (sample.Probe == ProbeKind.DirectPath)
             {
@@ -327,18 +340,21 @@ public static class NetworkHealthFsm
         {
             if (isSettling && !isOnMachineProbe)
             {
-                return Accept(state, fromName, eventName, clock, []);
+                return Accept(state, fromName, eventName, clock, [],
+                    FormattableString.Invariant($"{sample.Probe}={sample.Outcome} (wake settling)"));
             }
 
+            var failures = current.ConsecutiveFailures + 1;
             probes[sample.Probe] = current with
             {
-                ConsecutiveFailures = current.ConsecutiveFailures + 1,
+                ConsecutiveFailures = failures,
                 ConsecutiveSuccesses = 0,
                 FirstFailureMonotonic = current.FirstFailureMonotonic ?? clock.MonotonicNow,
                 LatestFailureMonotonic = clock.MonotonicNow,
                 LastSampleMonotonic = clock.MonotonicNow,
                 LastReading = sample.Outcome,
             };
+            sampleDetail = FormattableString.Invariant($"{sample.Probe}={sample.Outcome} (fail {failures}/{FailuresToDrop})");
 
             if (sample.Probe == ProbeKind.DirectPath)
             {
@@ -379,7 +395,11 @@ public static class NetworkHealthFsm
             effects.Add(new EmitDiagnosisChangedEffect(nextPhase, detail));
         }
 
-        return Accept(nextState, fromName, eventName, clock, effects);
+        var transitionDetail = nextPhase != state.Phase
+            || !string.Equals(state.DiagnosisDetail, detail, StringComparison.Ordinal)
+            ? FormattableString.Invariant($"{sampleDetail} · {detail}")
+            : sampleDetail;
+        return Accept(nextState, fromName, eventName, clock, effects, transitionDetail);
     }
 
     private static (HealthPhase Phase, string Detail, List<HealthEffect> Effects) EvaluateDiagnosis(
@@ -501,7 +521,8 @@ public static class NetworkHealthFsm
         string fromName,
         string eventName,
         FsmClock clock,
-        IReadOnlyList<HealthEffect> effects) =>
+        IReadOnlyList<HealthEffect> effects,
+        string? detail = null) =>
         TransitionResult<HealthState, HealthEffect>.Accept(
             Name,
             fromName,
@@ -511,7 +532,8 @@ public static class NetworkHealthFsm
             effects,
             clock,
             operationId: next.ActivePlannedOperationId ?? 0,
-            engineGeneration: next.EngineGeneration);
+            engineGeneration: next.EngineGeneration,
+            detail: detail);
 
     private static TransitionResult<HealthState, HealthEffect> Reject(
         HealthState state,

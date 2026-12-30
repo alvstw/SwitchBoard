@@ -31,6 +31,8 @@ public sealed record StartEngineCommand(ControlActionContext Context)
     public ControlActionKind ActionKind => ControlActionKind.EngineStarted;
 
     public string Target => "network-engine";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure) => "start managed engine";
 }
 
 public sealed record StopEngineCommand(ControlActionContext Context)
@@ -39,6 +41,8 @@ public sealed record StopEngineCommand(ControlActionContext Context)
     public ControlActionKind ActionKind => ControlActionKind.EngineStopped;
 
     public string Target => "network-engine";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure) => "stop managed engine";
 }
 
 public sealed record ReloadEngineCommand(ControlActionContext Context)
@@ -47,6 +51,8 @@ public sealed record ReloadEngineCommand(ControlActionContext Context)
     public ControlActionKind ActionKind => ControlActionKind.EngineReloaded;
 
     public string Target => "network-engine";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure) => "reload managed engine configuration";
 }
 
 public sealed record RestartEngineCommand(ControlActionContext Context)
@@ -55,6 +61,8 @@ public sealed record RestartEngineCommand(ControlActionContext Context)
     public ControlActionKind ActionKind => ControlActionKind.EngineRestarted;
 
     public string Target => "network-engine";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure) => "restart managed engine";
 }
 
 public sealed record GetNetworkConfigQuery(AccessPermission CallerPermission)
@@ -86,6 +94,21 @@ public sealed record ApplyNetworkConfigCommand(
 
     public string Target => "network-config";
 
+    public string? DescribeAuditDetail(object? outcome, Error? failure)
+    {
+        if (failure is null && outcome is ConfigApplyResultDto applied)
+        {
+            var summary = string.IsNullOrWhiteSpace(Summary) ? "unnamed" : Summary.Trim();
+            var restart = applied.RequiresRestart ? "restart required" : "hot reload";
+            return FormattableString.Invariant(
+                $"summary={summary}, outcome={applied.Outcome}, rev {applied.CandidateRevision} (active {applied.ActiveRevision}), {restart}");
+        }
+
+        return ExpectedActiveRevision.HasValue
+            ? FormattableString.Invariant($"apply network config (expected rev {ExpectedActiveRevision.Value})")
+            : "apply network config";
+    }
+
     public override string ToString() => $"ApplyNetworkConfigCommand(Summary={Summary})";
 }
 
@@ -99,6 +122,24 @@ public sealed record RollbackNetworkConfigCommand(
     public ControlActionKind ActionKind => ControlActionKind.ConfigurationRolledBack;
 
     public string Target => TargetRevision.HasValue ? $"network-config:rev-{TargetRevision.Value}" : "network-config:previous-good";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure)
+    {
+        var target = TargetRevision.HasValue
+            ? FormattableString.Invariant($"target rev {TargetRevision.Value}")
+            : "target previous-good";
+        if (failure is null && outcome is ConfigApplyResultDto applied)
+        {
+            var restart = applied.RequiresRestart ? "restart required" : "hot reload";
+            return FormattableString.Invariant(
+                $"{target}, outcome={applied.Outcome}, rev {applied.CandidateRevision} (active {applied.ActiveRevision}), {restart}");
+        }
+
+        var expected = ExpectedActiveRevision.HasValue
+            ? FormattableString.Invariant($"expected rev {ExpectedActiveRevision.Value}")
+            : "no expected rev";
+        return FormattableString.Invariant($"{target}, {expected}");
+    }
 }
 
 public sealed record GetConfigRevisionDetailQuery(long RevisionNumber)
@@ -131,6 +172,11 @@ public sealed record SelectProxyDetailedCommand(
     public ControlActionKind ActionKind => ControlActionKind.ProxySelected;
 
     public string Target => $"proxy-group:{GroupName}";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure) =>
+        failure is null && outcome is SelectProxyResultDto selected
+            ? FormattableString.Invariant($"proxy={selected.SelectedProxy}, source={selected.SelectionSource}, version={selected.SelectionVersion}")
+            : "select proxy";
 }
 
 public sealed record ExportRedactedConfigQuery : IQuery<Result<string>>;
@@ -153,6 +199,23 @@ public sealed record ImportAndApplyNetworkConfigCommand(
     public ControlActionKind ActionKind => ControlActionKind.ConfigurationApplied;
 
     public string Target => "network-config";
+
+    // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+    // Never include RawEngineConfigPayload in audit detail.
+    public string? DescribeAuditDetail(object? outcome, Error? failure)
+    {
+        if (failure is null && outcome is ConfigApplyResultDto applied)
+        {
+            var summary = string.IsNullOrWhiteSpace(Summary) ? "unnamed" : Summary.Trim();
+            var restart = applied.RequiresRestart ? "restart required" : "hot reload";
+            return FormattableString.Invariant(
+                $"import summary={summary}, outcome={applied.Outcome}, rev {applied.CandidateRevision} (active {applied.ActiveRevision}), {restart}");
+        }
+
+        return ExpectedActiveRevision.HasValue
+            ? FormattableString.Invariant($"import network config (expected rev {ExpectedActiveRevision.Value})")
+            : "import network config";
+    }
 
     // SECURITY INVARIANT: INV-SECRETS-ISOLATED
     public override string ToString() => $"ImportAndApplyNetworkConfigCommand(Summary={Summary})";
@@ -196,6 +259,11 @@ public sealed record SelectProxyCommand(
     public ControlActionKind ActionKind => ControlActionKind.ProxySelected;
 
     public string Target => $"proxy-group:{GroupName}";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure) =>
+        failure is null
+            ? FormattableString.Invariant($"proxy={ProxyName}")
+            : "select proxy";
 }
 
 public sealed record TestExitDelayCommand(
@@ -214,6 +282,11 @@ public sealed record SetRecoveryModeCommand(
     public ControlActionKind ActionKind => ControlActionKind.RecoveryModeChanged;
 
     public string Target => $"recovery-mode:{Mode}";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure) =>
+        failure is null && outcome is RecoveryStatusDto status
+            ? FormattableString.Invariant($"mode={status.Mode}, phase={status.Phase}, health={status.HealthPhase}")
+            : FormattableString.Invariant($"mode={Mode}");
 }
 
 public sealed record ResetRecoveryCircuitCommand(ControlActionContext Context)
@@ -222,6 +295,11 @@ public sealed record ResetRecoveryCircuitCommand(ControlActionContext Context)
     public ControlActionKind ActionKind => ControlActionKind.RecoveryCircuitReset;
 
     public string Target => "recovery-circuit";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure) =>
+        failure is null && outcome is RecoveryStatusDto status
+            ? FormattableString.Invariant($"circuit reset, mode={status.Mode}, phase={status.Phase}")
+            : "reset recovery circuit breaker";
 }
 
 public sealed record GetGuardStatusQuery : IQuery<Result<GuardStatusDto>>;
@@ -232,6 +310,8 @@ public sealed record UnsealGuardCommand(ControlActionContext Context)
     public ControlActionKind ActionKind => ControlActionKind.GuardUnsealed;
 
     public string Target => "network-guard";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure) => "unseal network guard";
 }
 
 public sealed record GetRoutesQuery(AccessPermission CallerPermission)

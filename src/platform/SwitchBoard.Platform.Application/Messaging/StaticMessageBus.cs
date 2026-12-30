@@ -47,7 +47,7 @@ public sealed class StaticMessageBus : IMessageBus
     private async ValueTask<TResult> DispatchAuditedAsync<TRequest, TResult>(
         TRequest request, IAuditedCommand command, CancellationToken cancellationToken,
         Func<TRequest, CancellationToken, ValueTask<TResult>> handler,
-        Func<TResult, Error?> failure, Func<Error, TResult> refuse)
+        Func<TResult, Error?> failure, Func<TResult, object?> outcome, Func<Error, TResult> refuse)
     {
         TResult result;
         try
@@ -56,24 +56,25 @@ public sealed class StaticMessageBus : IMessageBus
         }
         catch
         {
-            await RecordAsync(command, new InternalError("Control action interrupted."));
+            await RecordAsync(command, new InternalError("Control action interrupted."), null);
             throw;
         }
 
         // SECURITY INVARIANT: PRES-AUDIT-CHAIN
         // A disconnect after a handler's commit cannot cancel its audit or expose an unaudited answer.
-        var recorded = await RecordAsync(command, failure(result));
+        var err = failure(result);
+        var recorded = await RecordAsync(command, err, err is null ? outcome(result) : null);
         return recorded ? result : refuse(new UnavailableError("The control action could not be audited. Check its state before retrying."));
     }
 
-    private async ValueTask<bool> RecordAsync(IAuditedCommand command, Error? failure)
+    private async ValueTask<bool> RecordAsync(IAuditedCommand command, Error? failure, object? outcome)
     {
-        var recorded = await _audit.RecordAsync(command, failure, CancellationToken.None);
-        var outcome = failure is null ? "succeeded" : "failed";
+        var recorded = await _audit.RecordAsync(command, failure, outcome, CancellationToken.None);
+        var status = failure is null ? "succeeded" : "failed";
         var warning = recorded.IsFailure ? " Local audit write failed."
             : !recorded.Value ? " Root audit anchor was not advanced." : string.Empty;
         _stream.Publish(new DaemonStreamEvent("ControlAction", AccessPermission.Observe,
-            _audit.Clock.GetUtcNow(), $"{command.ActionKind} {outcome}.{warning}"));
+            _audit.Clock.GetUtcNow(), $"{command.ActionKind} {status}.{warning}"));
         return recorded.IsSuccess;
     }
 
@@ -92,7 +93,8 @@ public sealed class StaticMessageBus : IMessageBus
             {
                 return Add<TRequest, UnitResult>((request, token) => request is IAuditedCommand command
                     ? Bus.DispatchAuditedAsync((TRequest)request, command, token, unitHandler,
-                        static answer => answer.IsSuccess ? null : answer.Error ?? MissingError(), UnitResult.Failure)
+                        static answer => answer.IsSuccess ? null : answer.Error ?? MissingError(),
+                        static _ => null, UnitResult.Failure)
                     : unitHandler((TRequest)request, token));
             }
 
@@ -108,7 +110,8 @@ public sealed class StaticMessageBus : IMessageBus
             ArgumentNullException.ThrowIfNull(handler);
             return Add<TRequest, Result<TValue>>((request, token) => request is IAuditedCommand command
                 ? Bus.DispatchAuditedAsync((TRequest)request, command, token, handler,
-                    static answer => answer.IsSuccess ? null : answer.Error ?? MissingError(), Result.Failure<TValue>)
+                    static answer => answer.IsSuccess ? null : answer.Error ?? MissingError(),
+                    static answer => answer.IsSuccess ? answer.Value : null, Result.Failure<TValue>)
                 : handler((TRequest)request, token));
         }
 

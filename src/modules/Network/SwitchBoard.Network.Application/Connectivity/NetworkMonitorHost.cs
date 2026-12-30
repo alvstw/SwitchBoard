@@ -40,6 +40,7 @@ public sealed class NetworkMonitorHost(
     private long? _activePlannedOperation;
     private long? _observedGeneration;
     private long _policyGeneration;
+    private HealthPhase? _lastSettledDiagnosis;
     private RecoveryPolicy Policy => _policy ?? throw new InvalidOperationException("Monitor was not initialized.");
 
     private FsmClock ReadClock() => new(clock.GetUtcNow(), clock.GetElapsedTime(_origin, clock.GetTimestamp()));
@@ -401,18 +402,33 @@ public sealed class NetworkMonitorHost(
 
     private async ValueTask<UnitResult> HealthAsync(HealthEvent evt, CancellationToken ct)
     {
-        var step = NetworkHealthFsm.Step(_health, evt, ReadClock());
+        var previous = _health;
+        var step = NetworkHealthFsm.Step(previous, evt, ReadClock());
         _health = step.NextState;
-        var recorded = await transitions.RecordAsync(step.Record, ct);
+        var recorded = ShouldRecordHealthTransition(previous, evt, step)
+            ? await transitions.RecordAsync(step.Record, ct)
+            : UnitResult.Success();
         foreach (var effect in step.Effects.OfType<EmitDiagnosisChangedEffect>())
             Publish("network.diagnosis", effect.Detail);
         return recorded;
     }
 
+    private static bool ShouldRecordHealthTransition(
+        HealthState previous, HealthEvent evt, TransitionResult<HealthState, HealthEffect> step) =>
+        !step.Accepted
+        || step.Record.FromState != step.Record.ToState
+        || step.Effects.Count > 0
+        || !string.Equals(previous.DiagnosisDetail, step.NextState.DiagnosisDetail, StringComparison.Ordinal)
+        || (evt is ProbeSampled sample
+            && (sample.Outcome is ProbeOutcome.Down or ProbeOutcome.Hijacked
+                || previous.Probes.GetValueOrDefault(sample.Probe)?.LastReading
+                   != step.NextState.Probes.GetValueOrDefault(sample.Probe)?.LastReading));
+
     private async ValueTask<UnitResult> RecoveryAsync(RecoveryEvent evt, CancellationToken ct, RecoveryPolicy? policy = null)
     {
+        var previous = _recovery;
         var now = ReadClock();
-        var step = RecoveryFsm.Step(_recovery, evt, now);
+        var step = RecoveryFsm.Step(previous, evt, now);
         var next = step.NextState;
         var dispatch = step.Effects.OfType<DispatchRecoveryActionEffect>().SingleOrDefault();
         var proposed = step.Effects.OfType<RecordProposedActionEffect>().SingleOrDefault();
@@ -420,10 +436,22 @@ public sealed class NetworkMonitorHost(
         {
             Detail = $"Proposed level {proposed.EscalationLevel} for {proposed.Fault}."
         };
+        var diagnosisChanged = evt is RecoveryDiagnosisSettled settled && _lastSettledDiagnosis != settled.Diagnosis;
+        var shouldRecord = !step.Accepted
+            || record.FromState != record.ToState
+            || step.Effects.Count > 0
+            || diagnosisChanged
+            || !string.Equals(previous.LastFault, next.LastFault, StringComparison.Ordinal)
+            || previous.EscalationLevel != next.EscalationLevel
+            || previous.ConfigMutationInProgress != next.ConfigMutationInProgress;
         if (evt is ConfigMutationLockChanged or OperatorManualOverride) _recovery = next;
-        var recorded = await transitions.RecordAsync(record, ct);
+        var recorded = shouldRecord ? await transitions.RecordAsync(record, ct) : UnitResult.Success();
         if (!step.Accepted) return recorded;
-        var tripping = next.CircuitTripped && !_recovery.CircuitTripped;
+        if (evt is RecoveryDiagnosisSettled settledAccepted && recorded.IsSuccess)
+            _lastSettledDiagnosis = settledAccepted.Diagnosis;
+        else if (evt is RecoveryModeChanged)
+            _lastSettledDiagnosis = null;
+        var tripping = next.CircuitTripped && !previous.CircuitTripped;
         if (tripping)
         {
             policy = CopyPolicy();

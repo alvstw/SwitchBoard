@@ -1,3 +1,4 @@
+using System.Globalization;
 using SwitchBoard.Kernel;
 using SwitchBoard.Machine.Contracts.Tampering;
 using SwitchBoard.Machine.Internal.Posture;
@@ -55,7 +56,7 @@ internal sealed class SystemProxySource(
                 fields.Add("UserDefinedName", name);
             }
 
-            var added = WatchedProperties.Add(members, $"service/{id}", fields);
+            var added = WatchedProperties.Add(members, $"service/{id}", fields, DescribeProxy(fields));
             if (added.IsFailure)
             {
                 return added;
@@ -63,5 +64,64 @@ internal sealed class SystemProxySource(
         }
 
         return UnitResult.Success();
+    }
+
+    private static string DescribeProxy(IReadOnlyDictionary<string, PropertyListValue> fields)
+    {
+        var active = new List<string>(5);
+        if (IsEnabled(fields, "HTTPEnable"))
+        {
+            active.Add(FormatEndpoint("HTTP", fields, "HTTPProxy", "HTTPPort"));
+        }
+
+        if (IsEnabled(fields, "HTTPSEnable"))
+        {
+            active.Add(FormatEndpoint("HTTPS", fields, "HTTPSProxy", "HTTPSPort"));
+        }
+
+        if (IsEnabled(fields, "SOCKSEnable"))
+        {
+            active.Add(FormatEndpoint("SOCKS", fields, "SOCKSProxy", "SOCKSPort"));
+        }
+
+        if (IsEnabled(fields, "ProxyAutoConfigEnable"))
+        {
+            active.Add("PAC enabled");
+        }
+
+        if (IsEnabled(fields, "ProxyAutoDiscoveryEnable"))
+        {
+            active.Add("Auto-discovery");
+        }
+
+        var summary = active.Count > 0 ? string.Join(", ", active) : "No proxy";
+        return fields.GetValueOrDefault("UserDefinedName") is PropertyListText { Value: var raw }
+            && !string.IsNullOrWhiteSpace(raw)
+            ? $"{raw.Trim()} · {summary}"
+            : summary;
+    }
+
+    private static bool IsEnabled(IReadOnlyDictionary<string, PropertyListValue> fields, string key) =>
+        fields.GetValueOrDefault(key) is PropertyListInteger { Value: not 0 } or PropertyListBoolean { Value: true };
+
+    private static string FormatEndpoint(
+        string label,
+        IReadOnlyDictionary<string, PropertyListValue> fields,
+        string hostKey,
+        string portKey)
+    {
+        var host = fields.GetValueOrDefault(hostKey) is PropertyListText { Value: var rawHost }
+            && !string.IsNullOrWhiteSpace(rawHost)
+            ? rawHost.Trim()
+            : null;
+        if (host is null || host.Contains('@') || host.Contains('/'))
+        {
+            return $"{label} enabled";
+        }
+
+        var formattedHost = host.Contains(':') ? $"[{host}]" : host;
+        return fields.GetValueOrDefault(portKey) is PropertyListInteger { Value: var port }
+            ? $"{label} {formattedHost}:{port.ToString(CultureInfo.InvariantCulture)}"
+            : $"{label} {formattedHost}";
     }
 }

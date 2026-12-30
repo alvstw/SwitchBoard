@@ -22,12 +22,17 @@ public sealed class AuditRecorder(IControlAuditRepository repository, IAuditAnch
     /// <summary>Failure means the local write failed. A successful false means only the local trail advanced.</summary>
     public ValueTask<Result<bool>> RecordAsync(
         IAuditedCommand command, Error? failure, CancellationToken cancellationToken = default) =>
+        RecordAsync(command, failure, null, cancellationToken);
+
+    /// <summary>Records an audited command with optional typed handler outcome metadata.</summary>
+    public ValueTask<Result<bool>> RecordAsync(
+        IAuditedCommand command, Error? failure, object? outcome, CancellationToken cancellationToken = default) =>
         AppendAndAnchorAsync(
             AuditText(command.Context.Actor.Identifier, AuditLimits.MaxActorLength),
             command.ActionKind,
             AuditText(command.Target, AuditLimits.MaxTargetLength),
             failure is null,
-            failure is null ? null : $"{failure.Code}: Control action failed.",
+            FormatCommandDetail(command, failure, outcome),
             cancellationToken);
 
     public ValueTask<Result<bool>> RecordSystemEventAsync(
@@ -41,7 +46,7 @@ public sealed class AuditRecorder(IControlAuditRepository repository, IAuditAnch
             actionKind,
             AuditText(target, AuditLimits.MaxTargetLength),
             succeeded,
-            detail is null ? null : AuditText(detail, AuditLimits.MaxDetailLength),
+            SanitizeDetail(detail),
             cancellationToken);
 
     private async ValueTask<Result<bool>> AppendAndAnchorAsync(
@@ -197,9 +202,96 @@ public sealed class AuditRecorder(IControlAuditRepository repository, IAuditAnch
         return false;
     }
 
+    private static string? FormatCommandDetail(IAuditedCommand command, Error? failure, object? outcome)
+    {
+        var commandDetail = SanitizeDetail(command.DescribeAuditDetail(outcome, failure));
+        if (failure is null)
+        {
+            return commandDetail;
+        }
+
+        // SECURITY INVARIANT: INV-SECRETS-ISOLATED
+        // Error text and request payloads may contain credentials. Never include failure.Message.
+        var suffix = commandDetail is null or "[redacted]"
+            ? "Control action failed."
+            : $"{commandDetail} failed.";
+        return SanitizeDetail($"{failure.Code}: {suffix}");
+    }
+
+    private static string? SanitizeDetail(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        if (value.Contains("sb_", StringComparison.Ordinal))
+        {
+            return "[redacted]";
+        }
+
+        // SECURITY INVARIANT: PRES-AUDIT-CHAIN
+        // Replace control chars and unpaired UTF-16 surrogates, and avoid splitting a valid surrogate
+        // pair at MaxDetailLength so strict UTF-8 store binding never drops an audit row.
+        var buffer = new char[value.Length];
+        for (var i = 0; i < value.Length; i++)
+        {
+            var ch = value[i];
+            if (char.IsHighSurrogate(ch) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+            {
+                buffer[i] = ch;
+                buffer[i + 1] = value[i + 1];
+                i++;
+                continue;
+            }
+
+            buffer[i] = char.IsControl(ch) || char.IsSurrogate(ch) ? ' ' : ch;
+        }
+
+        var cleaned = new string(buffer).Trim();
+        if (cleaned.Length == 0)
+        {
+            return null;
+        }
+
+        if (cleaned.Length > AuditLimits.MaxDetailLength)
+        {
+            var length = AuditLimits.MaxDetailLength;
+            if (char.IsHighSurrogate(cleaned[length - 1]))
+            {
+                length--;
+            }
+
+            cleaned = cleaned[..length].TrimEnd();
+            return cleaned.Length == 0 ? null : cleaned;
+        }
+
+        return cleaned;
+    }
+
     private static string AuditText(string value, int limit) =>
         string.IsNullOrWhiteSpace(value) || value.Length > limit || value.Any(char.IsControl) ||
-        value.Contains("sb_", StringComparison.Ordinal)
+        HasUnpairedSurrogate(value) || value.Contains("sb_", StringComparison.Ordinal)
             ? "[redacted]"
             : value;
+
+    private static bool HasUnpairedSurrogate(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            var ch = value[i];
+            if (char.IsHighSurrogate(ch) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+            {
+                i++;
+                continue;
+            }
+
+            if (char.IsSurrogate(ch))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }

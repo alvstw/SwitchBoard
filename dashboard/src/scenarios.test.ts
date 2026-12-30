@@ -549,6 +549,24 @@ for (const permission of ['Observe', 'Operate', 'Administer'] as const) {
     route('GET /v1/platform/audit', 'platform.audit.read_summary', () => Response.json(audit))
     route('GET /v1/machine/posture', 'machine.posture.read', () => Response.json({ ...posture(full), streamWatermark }))
     route('GET /v1/machine/tampering', 'machine.tampering.read', () => Response.json({ ...tampering(), streamWatermark }))
+    const membersPath = 'GET /v1/machine/tampering/sets/LaunchItems/members'
+    const membersPage = (offset: number) => {
+      const all = [
+        { identity: 'system-daemon/a.plist', fingerprint: digest, detail: null },
+        { identity: 'system-daemon/b.plist', fingerprint: digest, detail: 'Symlink' },
+      ]
+      const members = all.slice(offset, offset + 1)
+      const more = offset + members.length < all.length
+      return Response.json({
+        set: 'LaunchItems', state: 'Changed', source: 'fixture', observedAtUtc: at,
+        observedInventoryDigest: digest, notReadReason: null, totalMemberCount: all.length,
+        returnedMemberCount: members.length, nextCursor: more ? digest + ':' + String(offset + 1) : null,
+        truncated: more, members, streamWatermark,
+      })
+    }
+    route(membersPath, 'machine.tampering.read', () => membersPage(0))
+    route(membersPath + '?limit=1', 'machine.tampering.read', () => membersPage(0))
+    route(membersPath + '?cursor=' + encodeURIComponent(digest + ':1') + '&limit=1', 'machine.tampering.read', () => membersPage(1))
     route('POST /v1/machine/posture/scan', 'machine.posture.scan', () => Response.json(posture(full)))
     const select = 'PUT /v1/network/routing/groups/Work%20Group/select'
     route(select, 'network.routing.select', () => Response.json({ groupName: 'Work Group', selectedProxy: 'North',
@@ -569,6 +587,7 @@ for (const permission of ['Observe', 'Operate', 'Administer'] as const) {
       assert.deepEqual(success(await api.getRoutes()), summary)
       assert.deepEqual(success(await api.queryAuditLog()), audit)
       denied(await api.getMachineTampering())
+      denied(await api.getWatchedSetMembers('LaunchItems'))
       denied(await api.applyNetworkConfig({ expectedActiveRevision: 4, clientRequestKey: createClientRequestKey(),
         canonicalSnapshotJson: JSON.stringify(snapshot()), summary: 'Refused' }))
     }
@@ -600,6 +619,14 @@ for (const permission of ['Observe', 'Operate', 'Administer'] as const) {
       return
     }
     const comparison = success(await api.getMachineTampering())
+    const page1 = success(await api.getWatchedSetMembers('LaunchItems', undefined, 1))
+    assert.deepEqual(page1.members.map(m => m.identity), ['system-daemon/a.plist'])
+    assert.equal(page1.nextCursor, digest + ':1')
+    assert.equal(page1.truncated, true)
+    const page2 = success(await api.getWatchedSetMembers('LaunchItems', page1.nextCursor, 1))
+    assert.deepEqual(page2.members.map(m => [m.identity, m.detail]), [['system-daemon/b.plist', 'Symlink']])
+    assert.equal(page2.nextCursor, null)
+    assert.equal(page2.truncated, false)
     const [item] = comparison.sets
     assert.ok(item)
     for (const state of ['Changed', 'NotApproved', 'NotRead', 'Unverified', 'AsApproved'] as const) {

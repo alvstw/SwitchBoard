@@ -112,10 +112,12 @@ internal static class WatchedFiles
                 }
             }
 
-            var fingerprint = whenRefused is not null && read.IsFailure && read.Error is SourceReadError { Fault: ReadFault.Refused }
-                ? whenRefused(entry.FullName)
+            var refusedFallback = whenRefused is not null && read.IsFailure && read.Error is SourceReadError { Fault: ReadFault.Refused };
+            var fingerprint = refusedFallback
+                ? whenRefused!(entry.FullName)
                 : read.Map(static bytes => DomainSeparatedFingerprint(0x00, bytes));
-            var added = fingerprint.Bind(value => members.Add($"{scope}/{entry.Name}", value));
+            var detail = refusedFallback ? "Metadata only (read refused)" : null;
+            var added = fingerprint.Bind(value => members.Add($"{scope}/{entry.Name}", value, detail));
             if (added.IsFailure)
             {
                 return added;
@@ -131,7 +133,7 @@ internal static class WatchedFiles
     private static UnitResult RecordSymlink(WatchedMembers members, string scope, FileSystemInfo entry) =>
         BoundedFile.ReadLinkTargetBytes(entry.FullName)
             .Map(static targetBytes => DomainSeparatedFingerprint(0x01, targetBytes))
-            .Bind(value => members.Add($"{scope}/{entry.Name}", value));
+            .Bind(value => members.Add($"{scope}/{entry.Name}", value, "Symlink"));
 
     private static Fingerprint DomainSeparatedFingerprint(byte kindTag, ReadOnlySpan<byte> payload)
     {

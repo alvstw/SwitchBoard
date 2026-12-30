@@ -32,7 +32,9 @@ public sealed record PostureScanFailed(string Reason) : MachinePostureEvent;
 public abstract record MachinePostureEffect;
 
 public sealed record RunPostureScanEffect(TimeSpan PerSourceDeadline) : MachinePostureEffect;
-public sealed record WritePostureRegressionAuditEffect(int ExposedCount) : MachinePostureEffect;
+public sealed record WritePostureRegressionAuditEffect(
+    int ExposedCount,
+    IReadOnlyList<Protection>? ExposedProtections = null) : MachinePostureEffect;
 public sealed record PublishPostureRegressionEventEffect(PostureRegressionDetectedEvent Event) : MachinePostureEffect;
 public sealed record PublishPostureUiAlertEffect(string Message) : MachinePostureEffect;
 
@@ -71,7 +73,8 @@ public static class MachinePostureFsm
                 fromName,
                 eventName,
                 clock,
-                [new RunPostureScanEffect(PerSourceDeadline)]),
+                [new RunPostureScanEffect(PerSourceDeadline)],
+                "manual posture scan started"),
 
             // SECURITY INVARIANT: INV-FSM-MONOTONIC
             (not MachinePosturePhase.Scanning, PostureTimerTick)
@@ -80,7 +83,8 @@ public static class MachinePostureFsm
                 fromName,
                 eventName,
                 clock,
-                [new RunPostureScanEffect(PerSourceDeadline)]),
+                [new RunPostureScanEffect(PerSourceDeadline)],
+                "scheduled posture scan started"),
 
             (not MachinePosturePhase.Scanning, PostureTimerTick) => Reject(
                 state,
@@ -102,7 +106,8 @@ public static class MachinePostureFsm
                 fromName,
                 eventName,
                 clock,
-                []),
+                [],
+                "posture scan failed"),
 
             _ => Reject(state, fromName, eventName, clock, $"Event {eventName} is not valid in phase {fromName}."),
         };
@@ -131,11 +136,19 @@ public static class MachinePostureFsm
         var effects = new List<MachinePostureEffect>();
         if (state.LastCompletedPhase == MachinePosturePhase.Protected && nextPhase == MachinePosturePhase.Exposed)
         {
-            effects.Add(new WritePostureRegressionAuditEffect(exposedCount));
+            effects.Add(new WritePostureRegressionAuditEffect(exposedCount, exposedProtections));
             effects.Add(new PublishPostureRegressionEventEffect(
                 new PostureRegressionDetectedEvent(exposedProtections, clock.UtcNow)));
             effects.Add(new PublishPostureUiAlertEffect($"macOS security posture regressed: {exposedCount} exposed protections detected."));
         }
+
+        // SECURITY INVARIANT: INV-POSTURE-REDACTION
+        // Never include administrator account names or raw member details in transition telemetry.
+        var scanDetail = exposedCount > 0
+            ? FormattableString.Invariant(
+                $"exposed={exposedCount} ({string.Join(", ", exposedProtections)}), unverified={unverifiedCount}, notRead={notReadCount}")
+            : FormattableString.Invariant(
+                $"protected={posture.Count(ReadingStanding.Protected)}, unverified={unverifiedCount}, notRead={notReadCount}");
 
         return Accept(
             state with
@@ -149,7 +162,8 @@ public static class MachinePostureFsm
             fromName,
             eventName,
             clock,
-            effects);
+            effects,
+            scanDetail);
     }
 
     private static TransitionResult<MachinePostureState, MachinePostureEffect> Accept(
@@ -157,7 +171,8 @@ public static class MachinePostureFsm
         string fromName,
         string eventName,
         FsmClock clock,
-        IReadOnlyList<MachinePostureEffect> effects) =>
+        IReadOnlyList<MachinePostureEffect> effects,
+        string? detail = null) =>
         TransitionResult<MachinePostureState, MachinePostureEffect>.Accept(
             Name,
             fromName,
@@ -165,7 +180,8 @@ public static class MachinePostureFsm
             next.Phase.ToString(),
             next,
             effects,
-            clock);
+            clock,
+            detail: detail);
 
     private static TransitionResult<MachinePostureState, MachinePostureEffect> Reject(
         MachinePostureState state,

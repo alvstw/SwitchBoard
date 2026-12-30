@@ -122,7 +122,8 @@ public static class RecoveryFsm
                 fromName,
                 eventName,
                 clock,
-                []);
+                [],
+                lockChanged.Active ? "config mutation lock acquired" : "config mutation lock released");
         }
 
         if (evt is RecoveryModeChanged modeChanged)
@@ -137,14 +138,16 @@ public static class RecoveryFsm
                 fromName,
                 eventName,
                 clock,
-                [new RecordProposedActionEffect(DetermineProposedLevel(state.EscalationLevel, settled.Diagnosis), settled.Diagnosis)]),
+                [new RecordProposedActionEffect(DetermineProposedLevel(state.EscalationLevel, settled.Diagnosis), settled.Diagnosis)],
+                FormattableString.Invariant($"proposed L{DetermineProposedLevel(state.EscalationLevel, settled.Diagnosis)} for {settled.Diagnosis}")),
 
             (RecoveryPhase.Watching, RecoveryDiagnosisSettled settled) => Accept(
                 state with { EscalationLevel = settled.Diagnosis == HealthPhase.Healthy ? 0 : state.EscalationLevel },
                 fromName,
                 eventName,
                 clock,
-                []),
+                [],
+                FormattableString.Invariant($"diagnosis {settled.Diagnosis}")),
 
             // SECURITY INVARIANT: INV-DIRECT-BEFORE-RESTART
             // Never triggers recovery actions for DirectPathDown, MonitorInconclusive, SuppressedForPlannedOp, or Healthy diagnoses.
@@ -153,14 +156,16 @@ public static class RecoveryFsm
                 fromName,
                 eventName,
                 clock,
-                []),
+                [],
+                FormattableString.Invariant($"diagnosis {settled.Diagnosis}")),
 
             (RecoveryPhase.Armed, RecoveryDiagnosisSettled settled) when state.ConfigMutationInProgress => Accept(
                 state with { LastFault = settled.Diagnosis.ToString() },
                 fromName,
                 eventName,
                 clock,
-                []),
+                [],
+                FormattableString.Invariant($"deferred {settled.Diagnosis} during config mutation")),
 
             (RecoveryPhase.Armed, RecoveryDiagnosisSettled settled) => HandleArmedFault(state, settled.Diagnosis, fromName, eventName, clock),
 
@@ -173,7 +178,8 @@ public static class RecoveryFsm
                 fromName,
                 eventName,
                 clock,
-                [new StartVerifyRecoveryTimerEffect(PostActionVerifyTimeout), new TriggerActiveProbeBurstEffect()]),
+                [new StartVerifyRecoveryTimerEffect(PostActionVerifyTimeout), new TriggerActiveProbeBurstEffect()],
+                FormattableString.Invariant($"action op {state.ActionOperationId} succeeded, verifying for {PostActionVerifyTimeout.TotalSeconds:0}s")),
 
             (RecoveryPhase.Acting, RecoveryActionFailed failed)
                 when failed.OperationId < 0 || (failed.OperationId > 0 && failed.OperationId != state.ActionOperationId) =>
@@ -201,8 +207,9 @@ public static class RecoveryFsm
                 [
                     new CancelVerifyRecoveryTimerEffect(),
                     new StartCooldownTimerEffect(CooldownAfterSuccess),
-                    new RecordRecoveryAuditEffect("RecoveryConfirmed"),
-                ]),
+                    new RecordRecoveryAuditEffect("RecoveryConfirmed", FormattableString.Invariant($"verified, cooldown {CooldownAfterSuccess.TotalSeconds:0}s")),
+                ],
+                FormattableString.Invariant($"recovery verified, cooldown {CooldownAfterSuccess.TotalSeconds:0}s")),
 
             (RecoveryPhase.VerifyingRecovery, RecoveryVerifyFailed failed) => HandleActionOrVerifyFailure(
                 state,
@@ -222,21 +229,11 @@ public static class RecoveryFsm
 
             // SECURITY INVARIANT: INV-FSM-MONOTONIC
             (RecoveryPhase.Cooldown, RecoveryCooldownElapsed)
-                when state.CooldownUntilMonotonic is null || clock.MonotonicNow >= state.CooldownUntilMonotonic.Value => Accept(
-                state with
-                {
-                    Phase = state.Mode switch
-                    {
-                        RecoveryMode.Auto => state.CircuitTripped ? RecoveryPhase.CircuitOpen : RecoveryPhase.Armed,
-                        RecoveryMode.Watch => RecoveryPhase.Watching,
-                        _ => RecoveryPhase.Disabled,
-                    },
-                    CooldownUntilMonotonic = null,
-                },
-                fromName,
-                eventName,
-                clock,
-                []),
+                when state.CooldownUntilMonotonic is null || clock.MonotonicNow >= state.CooldownUntilMonotonic.Value => AcceptCooldownElapsed(
+                    state,
+                    fromName,
+                    eventName,
+                    clock),
 
             (RecoveryPhase.Cooldown, RecoveryCooldownElapsed) => Reject(
                 state,
@@ -259,7 +256,8 @@ public static class RecoveryFsm
                 fromName,
                 eventName,
                 clock,
-                [new CancelRecoveryTimersEffect(), new StartCooldownTimerEffect(ManualOverridePause)]),
+                [new CancelRecoveryTimersEffect(), new StartCooldownTimerEffect(ManualOverridePause)],
+                FormattableString.Invariant($"manual override pause {ManualOverridePause.TotalSeconds:0}s")),
 
             (_, RecoveryCircuitResetRequested reset)
                 when (state.Phase == RecoveryPhase.CircuitOpen || state.CircuitTripped)
@@ -281,7 +279,8 @@ public static class RecoveryFsm
                 fromName,
                 eventName,
                 clock,
-                [new RecordRecoveryAuditEffect("RecoveryCircuitReset", reset.Actor)]),
+                [new RecordRecoveryAuditEffect("RecoveryCircuitReset", FormattableString.Invariant($"reset by {reset.Actor}"))],
+                FormattableString.Invariant($"circuit reset by {reset.Actor}")),
 
             _ => Reject(state, fromName, eventName, clock, $"Event {eventName} is not valid in phase {fromName}."),
         };
@@ -316,7 +315,8 @@ public static class RecoveryFsm
                 fromName,
                 eventName,
                 clock,
-                [new CancelRecoveryTimersEffect(), new RecordRecoveryAuditEffect("RecoveryModeOff")]);
+                [new CancelRecoveryTimersEffect(), new RecordRecoveryAuditEffect("RecoveryModeOff", "mode=Off, phase=Disabled")],
+                "mode=Off, phase=Disabled");
         }
 
         if (modeChanged.Mode == RecoveryMode.Watch)
@@ -336,7 +336,8 @@ public static class RecoveryFsm
                 fromName,
                 eventName,
                 clock,
-                [new CancelRecoveryTimersEffect(), new RecordRecoveryAuditEffect("RecoveryModeWatch")]);
+                [new CancelRecoveryTimersEffect(), new RecordRecoveryAuditEffect("RecoveryModeWatch", "mode=Watch, phase=Watching")],
+                "mode=Watch, phase=Watching");
         }
 
         // SECURITY INVARIANT: INV-FSM-MONOTONIC
@@ -350,12 +351,14 @@ public static class RecoveryFsm
             ? RecoveryPhase.Armed
             : state.Phase;
 
+        var modeDetail = FormattableString.Invariant($"mode=Auto, phase={nextPhase}");
         return Accept(
             state with { Mode = RecoveryMode.Auto, Phase = nextPhase },
             fromName,
             eventName,
             clock,
-            [new RecordRecoveryAuditEffect("RecoveryModeAuto")]);
+            [new RecordRecoveryAuditEffect("RecoveryModeAuto", modeDetail)],
+            modeDetail);
     }
 
     private static bool IsActionableFault(HealthPhase diagnosis) => diagnosis is
@@ -394,6 +397,8 @@ public static class RecoveryFsm
         var recent = PruneWindow(state.ActionTimestampsMonotonic, clock.MonotonicNow);
         if (recent.Count >= MaxRecoveriesInWindow)
         {
+            var circuitDetail = FormattableString.Invariant(
+                $"circuit opened for {fault} ({recent.Count}/{MaxRecoveriesInWindow} in {CircuitWindow.TotalMinutes:0}m)");
             return Accept(
                 state with
                 {
@@ -407,15 +412,17 @@ public static class RecoveryFsm
                 eventName,
                 clock,
                 [
-                    new RecordRecoveryAuditEffect("RecoveryCircuitOpened", $"3 recoveries within {CircuitWindow.TotalMinutes}m"),
+                    new RecordRecoveryAuditEffect("RecoveryCircuitOpened", circuitDetail),
                     new PublishRecoveryCriticalAlertEffect("Automatic recovery circuit breaker opened after 3 recoveries in 15 minutes."),
-                ]);
+                ],
+                circuitDetail);
         }
 
         var nextLevel = DetermineProposedLevel(state.EscalationLevel, fault);
         var action = ActionForLevel(nextLevel);
         var nextOpId = state.ActionOperationId + 1;
         var updatedTimestamps = new List<TimeSpan>(recent) { clock.MonotonicNow };
+        var dispatchDetail = FormattableString.Invariant($"{action} (L{nextLevel}) for {fault}");
 
         return Accept(
             state with
@@ -432,8 +439,9 @@ public static class RecoveryFsm
             clock,
             [
                 new DispatchRecoveryActionEffect(action, nextLevel, nextOpId),
-                new RecordRecoveryAuditEffect("RecoveryActionDispatched", $"{action} (L{nextLevel}) for {fault}"),
-            ]);
+                new RecordRecoveryAuditEffect("RecoveryActionDispatched", dispatchDetail),
+            ],
+            FormattableString.Invariant($"dispatch {dispatchDetail}"));
     }
 
     private static TransitionResult<RecoveryState, RecoveryEffect> HandleActionOrVerifyFailure(
@@ -467,7 +475,8 @@ public static class RecoveryFsm
                 fromName,
                 eventName,
                 clock,
-                effects);
+                effects,
+                FormattableString.Invariant($"circuit opened: {reason}"));
         }
 
         effects.Add(new StartCooldownTimerEffect(CooldownAfterFailure));
@@ -484,7 +493,8 @@ public static class RecoveryFsm
             fromName,
             eventName,
             clock,
-            effects);
+            effects,
+            FormattableString.Invariant($"{reason}; cooldown {CooldownAfterFailure.TotalSeconds:0}s"));
     }
 
     private static List<TimeSpan> PruneWindow(IReadOnlyList<TimeSpan> timestamps, TimeSpan monotonicNow)
@@ -501,12 +511,39 @@ public static class RecoveryFsm
         return kept;
     }
 
+    private static TransitionResult<RecoveryState, RecoveryEffect> AcceptCooldownElapsed(
+        RecoveryState state,
+        string fromName,
+        string eventName,
+        FsmClock clock)
+    {
+        var nextPhase = state.Mode switch
+        {
+            RecoveryMode.Auto => state.CircuitTripped ? RecoveryPhase.CircuitOpen : RecoveryPhase.Armed,
+            RecoveryMode.Watch => RecoveryPhase.Watching,
+            _ => RecoveryPhase.Disabled,
+        };
+
+        return Accept(
+            state with
+            {
+                Phase = nextPhase,
+                CooldownUntilMonotonic = null,
+            },
+            fromName,
+            eventName,
+            clock,
+            [],
+            FormattableString.Invariant($"cooldown elapsed -> {nextPhase}"));
+    }
+
     private static TransitionResult<RecoveryState, RecoveryEffect> Accept(
         RecoveryState next,
         string fromName,
         string eventName,
         FsmClock clock,
-        IReadOnlyList<RecoveryEffect> effects) =>
+        IReadOnlyList<RecoveryEffect> effects,
+        string? detail = null) =>
         TransitionResult<RecoveryState, RecoveryEffect>.Accept(
             Name,
             fromName,
@@ -515,7 +552,8 @@ public static class RecoveryFsm
             next,
             effects,
             clock,
-            operationId: next.ActionOperationId);
+            operationId: next.ActionOperationId,
+            detail: detail);
 
     private static TransitionResult<RecoveryState, RecoveryEffect> Reject(
         RecoveryState state,

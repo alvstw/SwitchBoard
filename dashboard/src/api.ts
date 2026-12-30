@@ -529,6 +529,26 @@ export interface MachinePostureDto {
   readings: ProtectionReadingDto[]
 }
 
+export interface WatchedMemberDto {
+  identity: string
+  fingerprint: string
+  detail: string | null
+}
+
+export interface WatchedSetMembersDto extends Snapshot {
+  set: WatchedSet
+  state: SetState
+  source: string
+  observedAtUtc: string
+  observedInventoryDigest: string | null
+  notReadReason: string | null
+  totalMemberCount: number
+  returnedMemberCount: number
+  nextCursor: string | null
+  truncated: boolean
+  members: WatchedMemberDto[]
+}
+
 export interface MemberChangeDto {
   kind: MemberChangeKind
   identity: string
@@ -1160,14 +1180,20 @@ export function createApi(csrfToken: string, options: ClientOptions = {}) {
     getMachinePosture: () => get<MachinePostureDto & Snapshot>('/v1/machine/posture'),
     scanMachinePosture: () => refresh(post<MachinePostureDto>('/v1/machine/posture/scan'), 'machine.posture.updated'),
     getMachineTampering: () => get<MachineTamperingDto & Snapshot>('/v1/machine/tampering'),
+    getWatchedSetMembers: (set: WatchedSet, cursor?: string, limit?: number) =>
+      get<WatchedSetMembersDto>(query('/v1/machine/tampering/sets/' + encodeURIComponent(set) + '/members', { cursor, limit })),
     scanMachineTampering: () => refresh(post<MachineTamperingDto>('/v1/machine/tampering/scan'), 'machine.tampering.updated'),
     listAccessTokens: () => get<AccessTokenDto[]>(platform + '/tokens', 'list'),
     revokeAccessToken: (id: string) => call<undefined>('DELETE', platform + '/tokens/' + encodeURIComponent(id), 'empty'),
     queryAuditLog: (afterSequence?: number, limit?: number) =>
       get<AuditSummary | AuditQueryResultDto>(query(platform + '/audit', { afterSequence, limit })),
     verifyAuditChain: () => post<AuditVerificationResultDto>(platform + '/audit/verify'),
-    queryFsmTransitions: (machine?: string, limit?: number) =>
-      get<FsmTransitionRecord[]>(query(platform + '/transitions', { machine, limit }), 'list'),
+    queryFsmTransitions: (machine?: string, limit?: number, changesOnly?: boolean) =>
+      get<FsmTransitionRecord[]>(query(platform + '/transitions', {
+        machine,
+        limit,
+        changesOnly: changesOnly ? 'true' : undefined,
+      }), 'list'),
     getUpdateStatus: () => get<UpdateStatusDto>(platform + '/update/status'),
     checkForUpdate: () => refresh(post<UpdateStatusDto>(platform + '/update/check', undefined, 'snapshot'), 'platform.update.updated'),
   }

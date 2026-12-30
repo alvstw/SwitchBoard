@@ -37,6 +37,12 @@ public sealed record ScanMachinePostureCommand(AccessPermission CallerPermission
 
 public sealed record GetMachineTamperingQuery : IQuery<Result<MachineTamperingDto>>;
 
+public sealed record GetWatchedSetMembersQuery(
+    WatchedSet Set,
+    string? Cursor = null,
+    int Limit = TamperingLimits.DefaultMembersPageLimit)
+    : IQuery<Result<WatchedSetMembersDto>>;
+
 public sealed record ScanMachineTamperingCommand : ICommand<Result<MachineTamperingDto>>;
 
 /// <summary>
@@ -52,4 +58,19 @@ public sealed record PrepareMachineTamperingApprovalCommand(
     public ControlActionKind ActionKind => ControlActionKind.BaselineApproved;
 
     public string Target => "machine-baseline";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure)
+    {
+        if (failure is null && outcome is PreparedBaselineApprovalDto prepared)
+        {
+            var anchor = prepared.ComputedAnchorDigest.Length > 12
+                ? prepared.ComputedAnchorDigest[..12]
+                : prepared.ComputedAnchorDigest;
+            return FormattableString.Invariant(
+                $"baseline {prepared.BaselineId:D}, {prepared.ApprovedSetCount} sets, anchor {anchor}...");
+        }
+
+        var seen = SeenDigest.Length > 12 ? SeenDigest[..12] : SeenDigest;
+        return FormattableString.Invariant($"seen digest {seen}...");
+    }
 }

@@ -34,7 +34,11 @@ internal static class WatchedProperties
     // SECURITY INVARIANT: PRES-MACHINE-READERS
     // Only selected fields contribute. Type tags, counts and length-prefixed UTF-8 prevent distinct
     // values from joining into the same bytes. Dictionary order is immaterial, array order is retained.
-    public static UnitResult Add(WatchedMembers members, string identity, IReadOnlyDictionary<string, PropertyListValue> fields)
+    public static UnitResult Add(
+        WatchedMembers members,
+        string identity,
+        IReadOnlyDictionary<string, PropertyListValue> fields,
+        string? detail = null)
     {
         using var bytes = new MemoryStream();
         using var writer = new BinaryWriter(bytes, ExactText);
@@ -47,7 +51,7 @@ internal static class WatchedProperties
             return new SourceReadError(ReadFault.NotAPlainValue, "A watched field contains invalid text.");
         }
 
-        return members.Add(identity, Fingerprint.Of(bytes.GetBuffer().AsSpan(0, (int)bytes.Length)));
+        return members.Add(identity, Fingerprint.Of(bytes.GetBuffer().AsSpan(0, (int)bytes.Length)), detail);
     }
 
     private static void Write(BinaryWriter writer, PropertyListValue value)

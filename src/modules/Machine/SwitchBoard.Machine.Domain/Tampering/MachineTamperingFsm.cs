@@ -44,7 +44,7 @@ public abstract record MachineTamperingEffect;
 
 public sealed record RunTamperingScanEffect(TimeSpan PerSourceDeadline) : MachineTamperingEffect;
 public sealed record WriteAnchorMismatchAuditEffect(string Detail) : MachineTamperingEffect;
-public sealed record WriteTamperingDriftAuditEffect(int ChangedSetCount) : MachineTamperingEffect;
+public sealed record WriteTamperingDriftAuditEffect(int ChangedSetCount, string? Summary = null) : MachineTamperingEffect;
 public sealed record PublishTamperingAlertEffect(string Message) : MachineTamperingEffect;
 public sealed record PublishTamperingCriticalAlertEffect(string Message) : MachineTamperingEffect;
 public sealed record RejectApprovalInventoryChangedEffect(string ExpectedDigest, string ObservedDigest) : MachineTamperingEffect;
@@ -90,7 +90,8 @@ public static class MachineTamperingFsm
                 fromName,
                 eventName,
                 clock,
-                [new RunTamperingScanEffect(PerSourceDeadline)]),
+                [new RunTamperingScanEffect(PerSourceDeadline)],
+                "manual tampering scan started"),
 
             // SECURITY INVARIANT: INV-FSM-MONOTONIC
             (not MachineTamperingPhase.Scanning, TamperingTimerTick)
@@ -100,7 +101,8 @@ public static class MachineTamperingFsm
                 fromName,
                 eventName,
                 clock,
-                [new RunTamperingScanEffect(PerSourceDeadline)]),
+                [new RunTamperingScanEffect(PerSourceDeadline)],
+                "scheduled tampering scan started"),
 
             (not MachineTamperingPhase.Scanning, TamperingTimerTick) when state.PendingApprovalSeenDigest is null => Reject(
                 state,
@@ -123,7 +125,8 @@ public static class MachineTamperingFsm
                 fromName,
                 eventName,
                 clock,
-                []),
+                [],
+                "tampering scan failed"),
 
             (not MachineTamperingPhase.Scanning and not MachineTamperingPhase.Uninitialized, ApproveBaselineRequested req) =>
                 HandleApproveRequest(state, req, fromName, eventName, clock),
@@ -136,7 +139,8 @@ public static class MachineTamperingFsm
                 fromName,
                 eventName,
                 clock,
-                [new PinRootBaselineAnchorEffect(persisted.BaselineAnchorDigest)]),
+                [new PinRootBaselineAnchorEffect(persisted.BaselineAnchorDigest)],
+                FormattableString.Invariant($"baseline persisted, anchor {ShortDigest(persisted.BaselineAnchorDigest)}")),
 
             (not MachineTamperingPhase.Scanning, BaselineApprovalPersistFailed) when state.PendingApprovalSeenDigest is not null => Accept(
                 state with
@@ -147,7 +151,8 @@ public static class MachineTamperingFsm
                 fromName,
                 eventName,
                 clock,
-                []),
+                [],
+                "baseline persistence failed"),
 
             (not MachineTamperingPhase.Scanning, RootBaselineAnchorPinned pinned)
                 when state.PendingApprovalSeenDigest is not null && Fingerprint.IsDigest(pinned.BaselineAnchorDigest) => Accept(
@@ -161,7 +166,8 @@ public static class MachineTamperingFsm
                 fromName,
                 eventName,
                 clock,
-                [new RunTamperingScanEffect(PerSourceDeadline)]),
+                [new RunTamperingScanEffect(PerSourceDeadline)],
+                FormattableString.Invariant($"root anchor pinned {ShortDigest(pinned.BaselineAnchorDigest)}")),
 
             // SECURITY INVARIANT: INV-ROOT-ANCHORS
             // Temporary Root unavailability yields AnchorUnavailable (never BaselineValid or false tamper alert);
@@ -178,7 +184,8 @@ public static class MachineTamperingFsm
                 fromName,
                 eventName,
                 clock,
-                []),
+                [],
+                "root anchor pin unavailable"),
 
             (not MachineTamperingPhase.Scanning, RootBaselineAnchorFailed failed) when state.PendingApprovalSeenDigest is not null => Accept(
                 state with
@@ -193,7 +200,8 @@ public static class MachineTamperingFsm
                 [
                     new WriteAnchorMismatchAuditEffect(failed.Reason),
                     new PublishTamperingCriticalAlertEffect($"Failed to pin root baseline anchor: {failed.Reason}"),
-                ]),
+                ],
+                "root anchor pin failed"),
 
             _ => Reject(state, fromName, eventName, clock, $"Event {eventName} is not valid in phase {fromName}."),
         };
@@ -213,7 +221,7 @@ public static class MachineTamperingFsm
         var inventory = completed.Inventory;
         var comparisons = baseline.Compare(inventory);
 
-        var (classifiedPhase, normalEffects) = ClassifyNormal(baseline, comparisons, completed.AnchorStatus);
+        var (classifiedPhase, normalEffects, scanDetail) = ClassifyNormal(baseline, comparisons, completed.AnchorStatus);
         var updatedAnchorDigest = baseline.Sets.Count > 0
             && completed.AnchorStatus == RootAnchorStatus.Matches
             && baseline.NotUnderstood == 0
@@ -240,7 +248,8 @@ public static class MachineTamperingFsm
                     fromName,
                     eventName,
                     clock,
-                    normalEffects);
+                    normalEffects,
+                    FormattableString.Invariant($"approval rejected: inventory changed ({scanDetail})"));
             }
 
             if (!string.IsNullOrWhiteSpace(state.PendingApprovalActor))
@@ -258,7 +267,8 @@ public static class MachineTamperingFsm
                     fromName,
                     eventName,
                     clock,
-                    [new PersistBaselineEffect(expectedDigest, state.PendingApprovalActor)]);
+                    [new PersistBaselineEffect(expectedDigest, state.PendingApprovalActor)],
+                    FormattableString.Invariant($"fresh scan matched seen digest {ShortDigest(expectedDigest)}"));
             }
         }
 
@@ -277,10 +287,11 @@ public static class MachineTamperingFsm
             fromName,
             eventName,
             clock,
-            normalEffects);
+            normalEffects,
+            scanDetail);
     }
 
-    private static (MachineTamperingPhase Phase, List<MachineTamperingEffect> Effects) ClassifyNormal(
+    private static (MachineTamperingPhase Phase, List<MachineTamperingEffect> Effects, string Detail) ClassifyNormal(
         MachineBaseline baseline,
         IReadOnlyList<SetComparison> comparisons,
         RootAnchorStatus anchorStatus)
@@ -294,38 +305,68 @@ public static class MachineTamperingFsm
         if (hasAnchorFailure)
         {
             var detail = baseline.NotUnderstood > 0
-                ? $"Stored baseline contains {baseline.NotUnderstood} malformed row(s)."
-                : $"Root baseline anchor {anchorStatus}.";
+                ? FormattableString.Invariant($"Stored baseline contains {baseline.NotUnderstood} malformed row(s).")
+                : FormattableString.Invariant($"Root baseline anchor {anchorStatus}.");
             effects.Add(new WriteAnchorMismatchAuditEffect(detail));
             effects.Add(new PublishTamperingCriticalAlertEffect(detail));
-            return (MachineTamperingPhase.AnchorMismatch, effects);
+            return (MachineTamperingPhase.AnchorMismatch, effects, detail);
         }
 
         if (anchorStatus == RootAnchorStatus.Unavailable)
         {
-            return (MachineTamperingPhase.AnchorUnavailable, effects);
+            return (MachineTamperingPhase.AnchorUnavailable, effects, "root baseline anchor unavailable");
         }
 
         if (comparisons.Any(static c => c.State == SetState.Changed))
         {
             var changedCount = comparisons.Count(static c => c.State == SetState.Changed);
-            effects.Add(new WriteTamperingDriftAuditEffect(changedCount));
+            var summary = FormatDriftSummary(comparisons);
+            effects.Add(new WriteTamperingDriftAuditEffect(changedCount, summary));
             effects.Add(new PublishTamperingAlertEffect($"Persistence drift detected in {changedCount} watched set(s)."));
-            return (MachineTamperingPhase.Drifted, effects);
+            return (MachineTamperingPhase.Drifted, effects, summary);
         }
 
         if (comparisons.Any(static c => c.State == SetState.NotApproved))
         {
-            return (MachineTamperingPhase.Unapproved, effects);
+            var unapproved = comparisons.Count(static c => c.State == SetState.NotApproved);
+            return (MachineTamperingPhase.Unapproved, effects,
+                FormattableString.Invariant($"{unapproved} set(s) awaiting approval"));
         }
 
         if (comparisons.Any(static c => c.State is SetState.NotRead or SetState.Unverified))
         {
-            return (MachineTamperingPhase.Incomplete, effects);
+            var incomplete = comparisons.Count(static c => c.State is SetState.NotRead or SetState.Unverified);
+            return (MachineTamperingPhase.Incomplete, effects,
+                FormattableString.Invariant($"{incomplete} set(s) incomplete"));
         }
 
-        return (MachineTamperingPhase.BaselineValid, effects);
+        return (MachineTamperingPhase.BaselineValid, effects,
+            FormattableString.Invariant($"{comparisons.Count} set(s) match approved baseline"));
     }
+
+    // SECURITY INVARIANT: INV-POSTURE-REDACTION
+    // Drift summaries contain only watched-set enum names and change counts, never member identities.
+    private static string FormatDriftSummary(IReadOnlyList<SetComparison> comparisons)
+    {
+        var parts = new List<string>();
+        foreach (var comparison in comparisons)
+        {
+            if (comparison.State != SetState.Changed)
+            {
+                continue;
+            }
+
+            var added = comparison.Changes.Count(static c => c.Kind == MemberChangeKind.Added);
+            var removed = comparison.Changes.Count(static c => c.Kind == MemberChangeKind.Removed);
+            var changed = comparison.Changes.Count(static c => c.Kind == MemberChangeKind.Changed);
+            parts.Add(FormattableString.Invariant($"{comparison.Reading.Set} (+{added}/-{removed}/~{changed})"));
+        }
+
+        return string.Join(", ", parts);
+    }
+
+    private static string ShortDigest(string digest) =>
+        digest.Length > 12 ? $"{digest[..12]}..." : digest;
 
     // SECURITY INVARIANT: PRES-MACHINE-READERS
     // Forces a fresh bounded scan before approving and persisting the baseline to prevent TOCTOU drift approval.
@@ -361,7 +402,8 @@ public static class MachineTamperingFsm
             fromName,
             eventName,
             clock,
-            [new RunTamperingScanEffect(PerSourceDeadline)]);
+            [new RunTamperingScanEffect(PerSourceDeadline)],
+            FormattableString.Invariant($"fresh scan for approval {ShortDigest(req.SeenDigest)}"));
     }
 
     private static TransitionResult<MachineTamperingState, MachineTamperingEffect> Accept(
@@ -369,7 +411,8 @@ public static class MachineTamperingFsm
         string fromName,
         string eventName,
         FsmClock clock,
-        IReadOnlyList<MachineTamperingEffect> effects) =>
+        IReadOnlyList<MachineTamperingEffect> effects,
+        string? detail = null) =>
         TransitionResult<MachineTamperingState, MachineTamperingEffect>.Accept(
             Name,
             fromName,
@@ -377,7 +420,8 @@ public static class MachineTamperingFsm
             next.Phase.ToString(),
             next,
             effects,
-            clock);
+            clock,
+            detail: detail);
 
     private static TransitionResult<MachineTamperingState, MachineTamperingEffect> Reject(
         MachineTamperingState state,

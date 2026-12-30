@@ -59,6 +59,7 @@ public sealed class MachinePostureFsmTests
         var allProtected = BuildPosture(v271, verifiedOn, exposeRemoteLogin: false);
         var scanning = MachinePostureFsm.Step(MachinePostureState.Initial, new PostureScanRequested(), T0);
         Assert.True(scanning.Accepted);
+        Assert.False(string.IsNullOrWhiteSpace(scanning.Record.Detail));
         Assert.Equal(MachinePosturePhase.Scanning, scanning.NextState.Phase);
         var scanEffect = Assert.Single(scanning.Effects);
         Assert.Equal(new RunPostureScanEffect(MachinePostureFsm.PerSourceDeadline), scanEffect);
@@ -75,6 +76,8 @@ public sealed class MachinePostureFsmTests
 
         var protectedRes = MachinePostureFsm.Step(scanning.NextState, new PostureScanCompleted(allProtected), T0);
         Assert.True(protectedRes.Accepted);
+        Assert.False(string.IsNullOrWhiteSpace(protectedRes.Record.Detail));
+        Assert.DoesNotContain("admin", protectedRes.Record.Detail, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(MachinePosturePhase.Protected, protectedRes.NextState.Phase);
         Assert.Equal(MachinePosturePhase.Protected, protectedRes.NextState.LastCompletedPhase);
         Assert.Equal(allProtected, protectedRes.NextState.LastPosture);
@@ -112,6 +115,7 @@ public sealed class MachinePostureFsmTests
         // 4. Scan failure transitions to Incomplete and schedules next scan on monotonic clock
         var failedScan = MachinePostureFsm.Step(scan3.NextState, new PostureScanFailed("source timed out"), t15m);
         Assert.True(failedScan.Accepted);
+        Assert.Equal("posture scan failed", failedScan.Record.Detail);
         Assert.Equal(MachinePosturePhase.Incomplete, failedScan.NextState.Phase);
         Assert.Equal(t15m.MonotonicNow + MachinePostureFsm.ScanInterval, failedScan.NextState.NextScheduledScanMonotonic);
         Assert.Empty(failedScan.Effects);
@@ -121,7 +125,11 @@ public sealed class MachinePostureFsmTests
         var exposedPosture = BuildPosture(v271, verifiedOn, exposeRemoteLogin: true);
         var exposedRes = MachinePostureFsm.Step(scanFromProtected, new PostureScanCompleted(exposedPosture), t15m);
         Assert.Equal(MachinePosturePhase.Exposed, exposedRes.NextState.Phase);
-        Assert.Contains(exposedRes.Effects, e => e is WritePostureRegressionAuditEffect { ExposedCount: 1 });
+        var auditEffect = Assert.Single(exposedRes.Effects.OfType<WritePostureRegressionAuditEffect>());
+        Assert.Equal(1, auditEffect.ExposedCount);
+        Assert.Equal([Protection.RemoteLogin], auditEffect.ExposedProtections);
+        Assert.Contains("RemoteLogin", exposedRes.Record.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("admin", exposedRes.Record.Detail, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(exposedRes.Effects, e => e is PublishPostureUiAlertEffect);
 
         var regressionEventEffect = Assert.Single(exposedRes.Effects.OfType<PublishPostureRegressionEventEffect>());

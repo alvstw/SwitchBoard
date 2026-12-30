@@ -223,7 +223,7 @@ public sealed class MachineDomainTests
     {
         var id = MemberIdentity.Create("/Library/SystemAgents/com.example.agent.plist").Value;
         var fp = Fingerprint.Of("example-bytes"u8);
-        var member = new WatchedMember(id, fp);
+        var member = new WatchedMember(id, fp, "Sensitive Display Detail");
 
         Assert.Equal("a member's identity", id.ToString());
         Assert.Equal("a member of a watched set", member.ToString());
@@ -231,6 +231,7 @@ public sealed class MachineDomainTests
         Assert.DoesNotContain("com.example.agent.plist", id.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("SystemAgents", member.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain(fp.Value, member.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Sensitive Display Detail", member.ToString(), StringComparison.Ordinal);
 
         Assert.IsType<InvalidValueError>(MemberIdentity.Create(null).Error);
         Assert.IsType<InvalidValueError>(MemberIdentity.Create(string.Empty).Error);
@@ -238,6 +239,46 @@ public sealed class MachineDomainTests
         Assert.IsType<InvalidValueError>(MemberIdentity.Create("trailing ").Error);
         Assert.IsType<InvalidValueError>(MemberIdentity.Create("bad\nidentity").Error);
         Assert.IsType<InvalidValueError>(MemberIdentity.Create(new string('a', TamperingLimits.MaxIdentityLength + 1)).Error);
+    }
+
+    [Fact]
+    public void SetReading_CleansAndBoundsDetailWithoutChangingInventoryDigest()
+    {
+        var firstId = MemberIdentity.Create("com.example.alpha").Value;
+        var secondId = MemberIdentity.Create("com.example.beta").Value;
+        var thirdId = MemberIdentity.Create("com.example.gamma").Value;
+        var fp = Fingerprint.Of("payload"u8);
+        var os = MacOSVersion.Create("27.1").Value;
+
+        var longDetail = new string('d', TamperingLimits.MaxDetailLength + 25);
+        var withDetails = SetReading.Of(
+            WatchedSet.LaunchItems,
+            [
+                new WatchedMember(firstId, fp, "  line1\nline2\t  "),
+                new WatchedMember(secondId, fp, "   \r\n  "),
+                new WatchedMember(thirdId, fp, longDetail),
+            ],
+            "src",
+            FixedUtc,
+            "3 members");
+        var withoutDetails = SetReading.Of(
+            WatchedSet.LaunchItems,
+            [
+                new WatchedMember(firstId, fp),
+                new WatchedMember(secondId, fp),
+                new WatchedMember(thirdId, fp),
+            ],
+            "src",
+            FixedUtc,
+            "3 members");
+
+        Assert.Equal("line1 line2", withDetails.Members[0].Detail);
+        Assert.Null(withDetails.Members[1].Detail);
+        Assert.Equal(TamperingLimits.MaxDetailLength, withDetails.Members[2].Detail!.Length);
+
+        var digestWithDetails = Inventory.From(FixedUtc, os, [withDetails]).Digest;
+        var digestWithoutDetails = Inventory.From(FixedUtc, os, [withoutDetails]).Digest;
+        Assert.Equal(digestWithoutDetails, digestWithDetails);
     }
 
     [Fact]

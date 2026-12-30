@@ -265,6 +265,7 @@ public sealed class MachineTamperingFsmTests
 
         var scanning = MachineTamperingFsm.Step(MachineTamperingState.Initial, new TamperingScanRequested(), T0);
         Assert.True(scanning.Accepted);
+        Assert.False(string.IsNullOrWhiteSpace(scanning.Record.Detail));
         Assert.False(MachineTamperingFsm.Step(scanning.NextState, new TamperingScanRequested(), T0).Accepted);
         Assert.False(MachineTamperingFsm.Step(scanning.NextState, new TamperingTimerTick(), T0).Accepted);
 
@@ -273,6 +274,8 @@ public sealed class MachineTamperingFsmTests
             new TamperingScanCompleted(cleanInventory, baseline, RootAnchorStatus.Matches),
             T0);
         Assert.Equal(MachineTamperingPhase.BaselineValid, valid.NextState.Phase);
+        Assert.False(string.IsNullOrWhiteSpace(valid.Record.Detail));
+        Assert.DoesNotContain("com.example.item", valid.Record.Detail, StringComparison.Ordinal);
         Assert.Equal(T0.MonotonicNow + MachineTamperingFsm.ScanInterval, valid.NextState.NextScheduledScanMonotonic);
 
         // Monotonic clock guard rejects early tick despite +1h wall-clock jump
@@ -293,7 +296,12 @@ public sealed class MachineTamperingFsmTests
             new TamperingScanCompleted(driftedInventory, baseline, RootAnchorStatus.Matches),
             backwardWallAtInterval);
         Assert.Equal(MachineTamperingPhase.Drifted, drifted.NextState.Phase);
-        Assert.Contains(drifted.Effects, e => e is WriteTamperingDriftAuditEffect { ChangedSetCount: 8 });
+        var driftEffect = Assert.Single(drifted.Effects.OfType<WriteTamperingDriftAuditEffect>());
+        Assert.Equal(8, driftEffect.ChangedSetCount);
+        Assert.Contains("LaunchItems (+0/-0/~1)", driftEffect.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("com.example.item", driftEffect.Summary, StringComparison.Ordinal);
+        Assert.Contains("LaunchItems (+0/-0/~1)", drifted.Record.Detail, StringComparison.Ordinal);
+        Assert.DoesNotContain("com.example.item", drifted.Record.Detail, StringComparison.Ordinal);
         Assert.Contains(drifted.Effects, e => e is PublishTamperingAlertEffect);
 
         // Unverified readings yield Incomplete rather than BaselineValid
@@ -304,6 +312,7 @@ public sealed class MachineTamperingFsmTests
             new TamperingScanCompleted(unverifiedInventory, baseline, RootAnchorStatus.Matches),
             T0);
         Assert.Equal(MachineTamperingPhase.Incomplete, incompleteUnverified.NextState.Phase);
+        Assert.False(string.IsNullOrWhiteSpace(incompleteUnverified.Record.Detail));
         Assert.Empty(incompleteUnverified.Effects);
 
         // Unread set yields Incomplete rather than BaselineValid
@@ -319,6 +328,7 @@ public sealed class MachineTamperingFsmTests
             new TamperingScanCompleted(incompleteInventory, baseline, RootAnchorStatus.Matches),
             T0);
         Assert.Equal(MachineTamperingPhase.Incomplete, incompleteUnread.NextState.Phase);
+        Assert.False(string.IsNullOrWhiteSpace(incompleteUnread.Record.Detail));
         Assert.Empty(incompleteUnread.Effects);
     }
 

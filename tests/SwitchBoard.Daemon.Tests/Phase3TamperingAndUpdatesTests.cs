@@ -1,9 +1,11 @@
 using System.Net;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using SwitchBoard.Composition.Updates;
 using SwitchBoard.Kernel;
+using SwitchBoard.Machine.Abstractions;
 using SwitchBoard.Machine.Application.Tampering;
 using SwitchBoard.Machine.Contracts.Posture;
 using SwitchBoard.Machine.Contracts.Tampering;
@@ -150,6 +152,10 @@ public sealed class Phase3TamperingAndUpdatesTests
         var reading = await ReadAsync(source);
         Assert.Equal(["system-agent/job.plist", "system-agent/link.plist", "system-daemon/job.plist", "user-agent/job.plist"],
             reading.Members.Select(m => m.Identity.Value));
+        Assert.Null(reading.Members[0].Detail);
+        Assert.Equal("Symlink", reading.Members[1].Detail);
+        Assert.Null(reading.Members[2].Detail);
+        Assert.Null(reading.Members[3].Detail);
         Assert.Equal(Fingerprint.Of([0x01, .. System.Text.Encoding.UTF8.GetBytes(first)]), reading.Members[1].Fingerprint);
         Assert.Equal(Fingerprint.Of([0x00, .. "fixture"u8]), reading.Members[2].Fingerprint);
 
@@ -263,6 +269,173 @@ public sealed class Phase3TamperingAndUpdatesTests
         var original = await ReadProxyAsync(enabled + port);
         Assert.Equal(original, await ReadProxyAsync(port + enabled + "<key>Other</key><true/>"));
         Assert.NotEqual(original, await ReadProxyAsync(enabled + "<key>HTTPPort</key><integer>8081</integer>"));
+
+        const string pacUrl = "https://pac.example.test/secret-token.pac";
+        files.Write("preferences.plist", $"""
+            <plist version="1.0"><dict><key>NetworkServices</key><dict>
+            <key>00000000-0000-4000-8000-000000000001</key><dict>
+              <key>UserDefinedName</key><string>Wi-Fi</string>
+              <key>Proxies</key><dict>
+                <key>HTTPEnable</key><integer>1</integer>
+                <key>HTTPProxy</key><string>127.0.0.1</string>
+                <key>HTTPPort</key><integer>7890</integer>
+                <key>SOCKSEnable</key><true/>
+                <key>SOCKSProxy</key><string>::1</string>
+                <key>SOCKSPort</key><integer>7891</integer>
+                <key>ProxyAutoConfigEnable</key><integer>1</integer>
+                <key>ProxyAutoConfigURLString</key><string>{pacUrl}</string>
+                <key>ProxyAutoDiscoveryEnable</key><integer>1</integer>
+              </dict>
+            </dict>
+            <key>00000000-0000-4000-8000-000000000002</key><dict>
+              <key>Proxies</key><dict><key>HTTPEnable</key><integer>0</integer></dict>
+            </dict>
+            </dict></dict></plist>
+            """);
+        var proxyMembers = (await ReadAsync(source)).Members;
+        Assert.Equal("Wi-Fi · HTTP 127.0.0.1:7890, SOCKS [::1]:7891, PAC enabled, Auto-discovery", proxyMembers[0].Detail);
+        Assert.DoesNotContain(pacUrl, proxyMembers[0].Detail!, StringComparison.Ordinal);
+        Assert.Equal("No proxy", proxyMembers[1].Detail);
+
+        files.Write("preferences.plist", """
+            <plist version="1.0"><dict><key>NetworkServices</key><dict>
+            <key>00000000-0000-4000-8000-000000000003</key><dict>
+              <key>Proxies</key><dict>
+                <key>HTTPEnable</key><integer>1</integer>
+                <key>HTTPProxy</key><string>user:pass@proxy.example</string>
+                <key>HTTPPort</key><integer>8080</integer>
+                <key>HTTPSEnable</key><integer>1</integer>
+                <key>HTTPSProxy</key><string>proxy.example/path</string>
+                <key>HTTPSPort</key><integer>8443</integer>
+              </dict>
+            </dict>
+            </dict></dict></plist>
+            """);
+        var redactedMember = Assert.Single((await ReadAsync(source)).Members);
+        Assert.Equal("HTTP enabled, HTTPS enabled", redactedMember.Detail);
+        Assert.DoesNotContain("user:pass", redactedMember.Detail!, StringComparison.Ordinal);
+        Assert.DoesNotContain("/path", redactedMember.Detail!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SystemExtensionsDescribeStateVersionAndOrigin()
+    {
+        using var files = new TemporaryDirectory();
+        var source = new SystemExtensionsSource(Version, files.PathFor("db.plist"));
+        files.Write("db.plist", """
+            <plist version="1.0"><dict><key>extensions</key><array>
+              <dict>
+                <key>identifier</key><string>test.ext.direct</string>
+                <key>teamID</key><string>TEAM</string>
+                <key>state</key><string>activated_enabled</string>
+                <key>version</key><string>1.2.3</string>
+                <key>originPath</key><string>/Applications/Direct.app</string>
+              </dict>
+              <dict>
+                <key>identifier</key><string>test.ext.bundle</string>
+                <key>state</key><string>installed</string>
+                <key>bundleVersion</key><dict>
+                  <key>CFBundleShortVersionString</key><string>2.0.0</string>
+                  <key>CFBundleVersion</key><string>200</string>
+                </dict>
+              </dict>
+            </array></dict></plist>
+            """);
+
+        var members = (await ReadAsync(source)).Members;
+        Assert.Equal("TEAM:test.ext.direct", members[0].Identity.Value);
+        Assert.Equal("activated_enabled · 1.2.3 · /Applications/Direct.app", members[0].Detail);
+        Assert.Equal("test.ext.bundle", members[1].Identity.Value);
+        Assert.Equal("installed · 2.0.0", members[1].Detail);
+    }
+
+    [Fact]
+    public async Task TrustedCertificatesPreserveIdentityAndAttachSubjectAndIssuerDetail()
+    {
+        using var issuerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var issuerReq = new CertificateRequest("CN=Fixture Root CA", issuerKey, HashAlgorithmName.SHA256);
+        issuerReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        using var root = issuerReq.CreateSelfSigned(Clock.GetUtcNow().AddDays(-1), Clock.GetUtcNow().AddDays(30));
+
+        using var leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var leafReq = new CertificateRequest("CN=fixture.example.test", leafKey, HashAlgorithmName.SHA256);
+        using var leaf = leafReq.Create(root, Clock.GetUtcNow().AddHours(-1), Clock.GetUtcNow().AddDays(7), [1, 2, 3, 4]);
+
+        var rootDer = root.RawData;
+        var leafDer = leaf.RawData;
+        Assert.Equal("Fixture Root CA", SecurityFramework.CertificateDetail(rootDer));
+        Assert.Equal("fixture.example.test · issued by Fixture Root CA", SecurityFramework.CertificateDetail(leafDer));
+        Assert.Null(SecurityFramework.CertificateDetail([1, 2, 3]));
+
+        var rootFp = Fingerprint.Of(rootDer);
+        var leafFp = Fingerprint.Of(leafDer);
+        var source = new TrustedCertificatesSource(Version, (admin, system, _) =>
+            admin(rootFp, new([]), SecurityFramework.CertificateDetail(rootDer))
+                .Bind(() => system(leafFp, SecurityFramework.CertificateDetail(leafDer))));
+        var reading = await ReadAsync(source);
+        Assert.Equal($"admin/{rootFp.Value}", reading.Members[0].Identity.Value);
+        Assert.Equal("Fixture Root CA", reading.Members[0].Detail);
+        Assert.Equal($"system/{leafFp.Value}", reading.Members[1].Identity.Value);
+        Assert.Equal("fixture.example.test · issued by Fixture Root CA", reading.Members[1].Detail);
+        Assert.Equal(leafFp, reading.Members[1].Fingerprint);
+    }
+
+    [Fact]
+    public async Task MachineTamperingHostPaginatesMembersAndEnforcesDigestBoundCursors()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        var location = new StorageLocation(app.StorePath);
+        var repository = new SqliteMachineBaselineRepository(location);
+        var source = new PagedFixtureSource([
+            new WatchedMember(MemberIdentity.Create("system-daemon/a.plist").Value, Fingerprint.Of("a"u8), "First"),
+            new WatchedMember(MemberIdentity.Create("system-daemon/b.plist").Value, Fingerprint.Of("b"u8), null),
+            new WatchedMember(MemberIdentity.Create("system-daemon/c.plist").Value, Fingerprint.Of("c"u8), "Third"),
+        ]);
+        var host = new MachineTamperingHost([source], Version, repository, new TestAnchor(),
+            new SqliteFsmTransitionStore(location, app.Clock), app.Runtime.Events, app.Clock);
+
+        var first = (await host.GetWatchedSetMembersAsync(new GetWatchedSetMembersQuery(WatchedSet.LaunchItems, Limit: 2))).Value;
+        Assert.Equal(3, first.TotalMemberCount);
+        Assert.Equal(2, first.ReturnedMemberCount);
+        Assert.True(first.Truncated);
+        Assert.NotNull(first.NextCursor);
+        Assert.Equal(["system-daemon/a.plist", "system-daemon/b.plist"], first.Members.Select(m => m.Identity));
+        Assert.Equal(["First", null], first.Members.Select(m => m.Detail));
+
+        var second = (await host.GetWatchedSetMembersAsync(
+            new GetWatchedSetMembersQuery(WatchedSet.LaunchItems, first.NextCursor, Limit: 2))).Value;
+        Assert.Equal(3, second.TotalMemberCount);
+        Assert.Equal(1, second.ReturnedMemberCount);
+        Assert.False(second.Truncated);
+        Assert.Null(second.NextCursor);
+        Assert.Equal(["system-daemon/c.plist"], second.Members.Select(m => m.Identity));
+        Assert.Equal(["Third"], second.Members.Select(m => m.Detail));
+
+        var unread = (await host.GetWatchedSetMembersAsync(new GetWatchedSetMembersQuery(WatchedSet.SystemProxy))).Value;
+        Assert.Equal(SetState.NotRead, unread.State);
+        Assert.Equal("NoSource", unread.NotReadReason);
+        Assert.Equal(0, unread.TotalMemberCount);
+        Assert.Empty(unread.Members);
+
+        Assert.IsType<InvalidValueError>((await host.GetWatchedSetMembersAsync(new GetWatchedSetMembersQuery((WatchedSet)99))).Error);
+        Assert.IsType<InvalidValueError>((await host.GetWatchedSetMembersAsync(new GetWatchedSetMembersQuery(WatchedSet.LaunchItems, "bad"))).Error);
+        Assert.IsType<InvalidValueError>((await host.GetWatchedSetMembersAsync(
+            new GetWatchedSetMembersQuery(WatchedSet.LaunchItems, $"{first.ObservedInventoryDigest}:0:extra"))).Error);
+        Assert.IsType<ConflictError>((await host.GetWatchedSetMembersAsync(
+            new GetWatchedSetMembersQuery(WatchedSet.LaunchItems, $"{new string('0', 64)}:0"))).Error);
+        Assert.IsType<ConflictError>((await host.GetWatchedSetMembersAsync(
+            new GetWatchedSetMembersQuery(WatchedSet.LaunchItems, $"{first.ObservedInventoryDigest}:3"))).Error);
+    }
+
+    private sealed class PagedFixtureSource(IReadOnlyList<WatchedMember> members) : IWatchedSetSource
+    {
+        public string Name => "Fixture";
+        public string Source => "Fixture source";
+        public WatchedSet Set => WatchedSet.LaunchItems;
+        public VerifiedVersions VerifiedOn => VerifiedVersions.Of("27", "27");
+
+        public ValueTask<SetReading> ReadAsync(DateTimeOffset atUtc, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(SetReading.Of(Set, members, Source, atUtc, $"{members.Count} members"));
     }
 
     private static async Task<SetReading> ReadAsync(IWatchedSetSource source)

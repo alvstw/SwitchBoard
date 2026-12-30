@@ -1,9 +1,12 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type {
   ApiFailure, ApiResult, MachinePostureDto, MachineTamperingDto, ProtectionReadingDto, ReadingStanding,
-  SetState, WatchedSet, WatchedSetComparisonDto,
+  SetState, WatchedSet, WatchedSetComparisonDto, WatchedSetMembersDto,
 } from '../api.ts'
-import { approvalCommand, postureSummary, readingValue } from '../components/macSecurityModel.ts'
+import {
+  approvalCommand, changeMapForSet, describeWatchedSetChangeColumn, filterWatchedMembers,
+  mergeWatchedSetMembersPage, postureSummary, readingValue,
+} from '../components/macSecurityModel.ts'
 import { useSession } from '../frame/SessionContext.tsx'
 import { standingLabels, tamperingLabels } from '../lib/address.ts'
 import { hasCapability, type Capability } from '../lib/permissions.ts'
@@ -32,7 +35,7 @@ const setNames: Record<WatchedSet, string> = {
 
 function ScanCard<T>({ title, label, grant, read, scan, children }: {
   title: string; label: string; grant: Capability; read: () => Promise<ApiResult<T>>
-  scan: () => Promise<ApiResult<T>>; children: (snapshot: T) => ReactNode
+  scan: () => Promise<ApiResult<T>>; children: (snapshot: T, refresh: () => void) => ReactNode
 }) {
   const { machineTick, session, connection } = useSession()
   const [snapshot, setSnapshot] = useState<{ result: ApiResult<T>; tick: number }>()
@@ -40,6 +43,7 @@ function ScanCard<T>({ title, label, grant, read, scan, children }: {
   const [scanning, setScanning] = useState(false)
   const [failure, setFailure] = useState<ApiFailure>()
   const tick = machineTick + retry
+  const refresh = useCallback(() => { setRetry(n => n + 1) }, [])
   useEffect(() => {
     let current = true
     void read().then(result => { if (current) setSnapshot({ result, tick }) })
@@ -65,8 +69,8 @@ function ScanCard<T>({ title, label, grant, read, scan, children }: {
     </Button>}>
     {failure && <RefusalBanner action={label} error={failure} />}
     {refreshing && <p role="status">{snapshot ? 'Refreshing readings…' : 'Loading readings…'}</p>}
-    {result && (result.ok ? children(result.data) :
-      <RefusalBanner action={title} error={result.error} onRetry={() => { setRetry(n => n + 1) }} />)}
+    {result && (result.ok ? children(result.data, refresh) :
+      <RefusalBanner action={title} error={result.error} onRetry={refresh} />)}
   </Card>
 }
 
@@ -157,17 +161,78 @@ function Posture({ data }: { data: MachinePostureDto }) {
   </>
 }
 
-function WatchedSetRow({ item }: { item: WatchedSetComparisonDto }) {
-  return <details className="border-t border-line py-3">
+function WatchedSetRow({ item, observedInventoryDigest, onInventoryChanged }: {
+  item: WatchedSetComparisonDto; observedInventoryDigest: string | null; onInventoryChanged: () => void
+}) {
+  const { api } = useSession()
+  const [open, setOpen] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [query, setQuery] = useState('')
+  const [loaded, setLoaded] = useState<{ key: string; result: ApiResult<WatchedSetMembersDto> }>()
+  const [pendingMore, setPendingMore] = useState<{ key: string; cursor: string; base: WatchedSetMembersDto }>()
+  const [loadMoreError, setLoadMoreError] = useState<{ key: string; error: ApiFailure }>()
+  const requestKey = item.set + ':' + (observedInventoryDigest ?? '') + ':' + item.observedAtUtc + ':' + String(retry)
+  const loadingMore = pendingMore?.key === requestKey
+  const shouldFetch = open && item.state !== 'NotRead' && item.observedMemberCount > 0 && loaded?.key !== requestKey
+
+  useEffect(() => {
+    if (!shouldFetch) return
+    let current = true
+    void api.getWatchedSetMembers(item.set).then(result => {
+      if (!current) return
+      setLoaded({ key: requestKey, result })
+      if (result.ok && result.data.observedInventoryDigest !== observedInventoryDigest) {
+        onInventoryChanged()
+      }
+    })
+    return () => { current = false }
+  }, [api, item.set, observedInventoryDigest, onInventoryChanged, requestKey, shouldFetch])
+
+  useEffect(() => {
+    if (!pendingMore || pendingMore.key !== requestKey) return
+    let current = true
+    const req = pendingMore
+    void api.getWatchedSetMembers(item.set, req.cursor).then(result => {
+      if (!current) return
+      setPendingMore(prev => prev === req ? undefined : prev)
+      if (result.ok) {
+        setLoaded(prev => {
+          const base = prev?.key === req.key && prev.result.ok ? prev.result.data : req.base
+          return { key: req.key, result: { ok: true, status: result.status, data: mergeWatchedSetMembersPage(base, result.data) } }
+        })
+        if (result.data.observedInventoryDigest !== observedInventoryDigest) {
+          onInventoryChanged()
+        }
+      } else {
+        setLoadMoreError({ key: req.key, error: result.error })
+        if (result.error.status === 409) {
+          onInventoryChanged()
+        }
+      }
+    })
+    return () => { current = false }
+  }, [api, item.set, observedInventoryDigest, onInventoryChanged, pendingMore, requestKey])
+
+  function loadMore(currentPage: WatchedSetMembersDto) {
+    if (loadingMore || !currentPage.nextCursor) return
+    setLoadMoreError(undefined)
+    setPendingMore({ key: requestKey, cursor: currentPage.nextCursor, base: currentPage })
+  }
+
+  const activeResult = loaded?.key === requestKey ? loaded.result : undefined
+  const activeLoadMoreError = loadMoreError?.key === requestKey ? loadMoreError.error : undefined
+  const changeMap = changeMapForSet(item.changes)
+
+  return <details className="border-t border-line py-3" onToggle={event => { setOpen(event.currentTarget.open) }}>
     <summary data-list-item>
       <span className="inline-grid w-[93%] grid-cols-2 items-center gap-2 align-middle sm:grid-cols-[2fr_1fr_1fr_1fr]">
         <strong className="font-medium">{setNames[item.set]}</strong>
         <span><Badge tone={tone[item.state]}>{tamperingLabels[item.state]}</Badge></span>
         <span className="text-secondary">{item.state === 'NotRead' ? 'Count unknown' : String(item.observedMemberCount) + (item.observedMemberCount === 1 ? ' member' : ' members')}</span>
-        <span className="text-secondary">{item.changes.length} {item.changes.length === 1 ? 'change' : 'changes'}</span>
+        <span className="text-secondary">{describeWatchedSetChangeColumn(item)}</span>
       </span>
     </summary>
-    <div className="mt-3 rounded-lg bg-raised p-4">
+    <div className="mt-3 space-y-3 rounded-lg bg-raised p-4">
       <div className="between"><code>{item.set} · {item.source}</code><p>{formatUtc(item.observedAtUtc)}</p></div>
       <p>{item.verified ? 'Verified' : 'Unverified'} on this macOS version {item.verifiedOnRange && '· Verified range ' + item.verifiedOnRange}</p>
       {item.notReadReason && <p className="text-warn">{item.notReadReason}</p>}
@@ -181,12 +246,62 @@ function WatchedSetRow({ item }: { item: WatchedSetComparisonDto }) {
           <td><code>{change.approvedFingerprint ?? '—'}</code></td>
           <td><code>{change.currentFingerprint ?? '—'}</code></td>
         </tr>)}
-      </Table> : <p className="mt-3">No member differences reported.</p>}
+      </Table> : item.state === 'AsApproved' ? <p className="text-sm text-secondary">Matches the approved baseline.</p>
+        : item.state === 'Unverified' ? <p className="text-sm text-secondary">No member differences reported, but this reading is unverified on this macOS version.</p>
+          : null}
+      {item.state !== 'NotRead' && <div className="space-y-2.5 border-t border-line pt-3">
+        <h4 className="text-sm font-medium">Observed members</h4>
+        {item.observedMemberCount === 0 ? <p className="text-sm text-secondary">No members observed in this set.</p>
+          : !activeResult ? <p role="status">Loading observed members…</p>
+            : !activeResult.ok ? <RefusalBanner action={setNames[item.set] + ' members'} error={activeResult.error}
+              onRetry={() => { setRetry(n => n + 1) }} />
+              : (() => {
+                const page = activeResult.data
+                const hasDetails = page.members.some(member => member.detail !== null)
+                const visibleMembers = filterWatchedMembers(page.members, query)
+                return <>
+                  <div className="between">
+                    <div className="actions">
+                      <span className="text-sm text-secondary">
+                        {query.trim() ? String(visibleMembers.length) + ' of ' + String(page.members.length) + ' loaded'
+                          : String(page.members.length) + (page.members.length === 1 ? ' member' : ' members')}
+                      </span>
+                      {page.truncated && <Badge tone="warn">Partial · {page.members.length} of {page.totalMemberCount} loaded</Badge>}
+                    </div>
+                    {(page.members.length > 8 || query.length > 0) && <input type="search"
+                      aria-label={'Filter ' + setNames[item.set] + ' members'}
+                      placeholder="Filter members" value={query} onChange={event => { setQuery(event.target.value) }} />}
+                  </div>
+                  {visibleMembers.length ? <div className="members-table-wrap">
+                    <Table caption={setNames[item.set] + ' observed members'}
+                      headers={hasDetails ? ['Member', 'Details', 'Fingerprint'] : ['Member', 'Fingerprint']}>
+                      {visibleMembers.map(member => {
+                        const changeKind = changeMap.get(member.identity)
+                        return <tr key={member.identity}>
+                          <td>
+                            <span className="inline-flex flex-wrap items-center gap-2">
+                              <code>{member.identity}</code>
+                              {changeKind && <Badge tone="warn">{changeKind}</Badge>}
+                            </span>
+                          </td>
+                          {hasDetails && <td className="text-secondary">{member.detail ?? '—'}</td>}
+                          <td><code>{member.fingerprint}</code></td>
+                        </tr>
+                      })}
+                    </Table>
+                  </div> : <p className="text-sm text-secondary">No observed members match this filter.</p>}
+                  {activeLoadMoreError && <RefusalBanner action={setNames[item.set] + ' members'} error={activeLoadMoreError}
+                    onRetry={() => { loadMore(page) }} />}
+                  {page.nextCursor && <Button busy={loadingMore} disabled={loadingMore}
+                    onClick={() => { loadMore(page) }}>Load more members</Button>}
+                </>
+              })()}
+      </div>}
     </div>
   </details>
 }
 
-function Tampering({ data }: { data: MachineTamperingDto }) {
+function Tampering({ data, onRefresh }: { data: MachineTamperingDto; onRefresh: () => void }) {
   const command = approvalCommand(data)
   const anchor = data.anchorStatus
   const matched = anchor === 'Matched' && !!data.baselineAnchorDigest && data.baselineAnchorDigest === data.rootPinnedDigest
@@ -223,7 +338,8 @@ function Tampering({ data }: { data: MachineTamperingDto }) {
         <div className="mt-2"><CliHint command={command} /></div>
       </details>
     </div>}
-    {data.sets.length ? <div>{data.sets.map(item => <WatchedSetRow key={item.set} item={item} />)}</div>
+    {data.sets.length ? <div>{data.sets.map(item => <WatchedSetRow key={item.set} item={item}
+      observedInventoryDigest={data.observedInventoryDigest} onInventoryChanged={onRefresh} />)}</div>
       : <p>No watched sets reported yet.</p>}
   </>
 }
@@ -237,7 +353,7 @@ export function MacSecurityPage() {
       : <Card title="Posture"><p>Protection readings are unavailable with this session.</p></Card>}
     {hasCapability(session, 'machine.tampering.read') ?
       <ScanCard title="Tampering & Baseline" label="Scan tampering" grant="machine.tampering.scan"
-        read={api.getMachineTampering} scan={api.scanMachineTampering}>{data => <Tampering data={data} />}</ScanCard>
+        read={api.getMachineTampering} scan={api.scanMachineTampering}>{(data, refresh) => <Tampering data={data} onRefresh={refresh} />}</ScanCard>
       : <Card title="Tampering & Baseline"><p>Watched system sets and baseline details require Administer access.</p></Card>}
   </div>
 }

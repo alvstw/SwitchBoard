@@ -1648,6 +1648,47 @@ public sealed class MihomoCompilerAndVerifierTests
         }
     }
 
+    [Fact]
+    public void Compile_GlobalModeSynthesizesManagedGlobalSelectorAndRuleModeOmitsIt()
+    {
+        var clock = new FixedTimeProvider(BaseUtc);
+        var edgeA = BuildExit(clock, "EdgeA", ExitProtocol.Socks5, "203.0.113.10", 1080,
+            Socks5ExitOptions.Create(tls: true, udp: false).Value);
+        var edgeB = BuildExit(clock, "EdgeB", ExitProtocol.Socks5, "203.0.113.11", 1080,
+            Socks5ExitOptions.Create(tls: true, udp: false).Value);
+        var group = ProxyGroupSpec.Create(EntityId.NewGuidV7(clock), GroupName.Create("Primary").Value,
+            ProxyGroupKind.Select, [edgeA.Name, edgeB.Name], []).Value;
+
+        var ruleYaml = new MihomoConfigCompiler().Compile(
+            CreateConfig(clock, exits: [edgeA, edgeB], proxyGroups: [group]),
+            new Dictionary<SecretReference, string>()).Value.Payload;
+        Assert.DoesNotContain("name: \"GLOBAL\"", ruleYaml, StringComparison.Ordinal);
+
+        var globalBasic = BasicEngineSettings.Create(
+            ProxyPort.Default, null, null, false, BindHost.Loopback, null,
+            RoutingMode.Global, false, EngineLogLevel.Info, true, true, 30, false, edgeB.Name).Value;
+        var globalCompiled = new MihomoConfigCompiler().Compile(
+            CreateConfig(clock, basic: globalBasic, exits: [edgeA, edgeB], proxyGroups: [group]),
+            new Dictionary<SecretReference, string>());
+        Assert.True(globalCompiled.IsSuccess, globalCompiled.IsFailure ? globalCompiled.Error.Message : null);
+        var globalYaml = globalCompiled.Value.Payload;
+        Assert.Contains("mode: global", globalYaml, StringComparison.Ordinal);
+        Assert.Contains("  - name: \"GLOBAL\"\n    type: select\n    proxies:\n      - \"EdgeB\"\n      - \"Primary\"\n      - \"EdgeA\"\n    lazy: false",
+            globalYaml, StringComparison.Ordinal);
+        Assert.True(MihomoConfigVerifier.VerifyYaml(globalYaml).IsSuccess);
+
+        var zeroGroupsBasic = BasicEngineSettings.Create(
+            ProxyPort.Default, null, null, false, BindHost.Loopback, null,
+            RoutingMode.Global, false, EngineLogLevel.Info, true, true, 30, false, edgeA.Name).Value;
+        var zeroGroupsCompiled = new MihomoConfigCompiler().Compile(
+            CreateConfig(clock, basic: zeroGroupsBasic, exits: [edgeA], proxyGroups: []),
+            new Dictionary<SecretReference, string>());
+        Assert.True(zeroGroupsCompiled.IsSuccess, zeroGroupsCompiled.IsFailure ? zeroGroupsCompiled.Error.Message : null);
+        Assert.Contains("proxy-groups:\n  - name: \"GLOBAL\"\n    type: select\n    proxies:\n      - \"EdgeA\"\n    lazy: false",
+            zeroGroupsCompiled.Value.Payload, StringComparison.Ordinal);
+        Assert.True(MihomoConfigVerifier.VerifyYaml(zeroGroupsCompiled.Value.Payload).IsSuccess);
+    }
+
     private static string FindRepositoryRoot()
     {
         var current = new DirectoryInfo(AppContext.BaseDirectory);

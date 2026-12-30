@@ -4,8 +4,8 @@ import {
 } from '../api.ts'
 
 export const sections = {
-  general: 'General', dns: 'DNS', fakeIp: 'Synthetic IP', listeners: 'Listeners', exits: 'Exits',
-  proxyGroups: 'Groups', rules: 'Rules', proxyProviders: 'Proxy Providers', ruleProviders: 'Rule Providers', sniffer: 'Sniffer',
+  general: 'General', dns: 'DNS', fakeIp: 'Synthetic IP', listeners: 'Listeners', exits: 'Proxy',
+  proxyGroups: 'Proxy Groups', rules: 'Rules', proxyProviders: 'Proxy Providers', ruleProviders: 'Rule Providers', sniffer: 'Sniffer',
 } as const
 export type Section = keyof typeof sections
 export const sectionKeys = Object.keys(sections) as Section[]
@@ -223,8 +223,14 @@ export function computeConfigDiff(baseline: ConfigSnapshot, draft: ConfigSnapsho
   const diff: Difference[] = []
   function fields(old: object, current: object, prefix: string, section?: Section) {
     const prior = new Map<string, unknown>(Object.entries(old))
-    for (const [key, value] of Object.entries(current) as [string, unknown][]) {
-      const before = prior.get(key)
+    const nextMap = new Map<string, unknown>(Object.entries(current))
+    const keys = new Set([...prior.keys(), ...nextMap.keys()])
+    for (const key of keys) {
+      const rawBefore = prior.get(key)
+      const rawValue = nextMap.get(key)
+      const isGlobalTarget = prefix === 'basic' && key === 'globalTarget'
+      const before = isGlobalTarget ? (rawBefore ?? null) : rawBefore
+      const value = isGlobalTarget ? (rawValue ?? null) : rawValue
       if (key === 'hasSecret' || JSON.stringify(before) === JSON.stringify(value)) continue
       diff.push({ section: section ?? fieldSection(prefix, key), action: 'Changed',
         description: prefix + '.' + key + ' · ' + formatDiffValue(prefix, key, before) + ' → ' + formatDiffValue(prefix, key, value) })

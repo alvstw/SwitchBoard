@@ -5,6 +5,7 @@ import {
 } from '../api.ts'
 import { useSession } from '../frame/SessionContext.tsx'
 import { hasCapability } from '../lib/permissions.ts'
+import { tip, tips } from '../lib/tooltips.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
 import { RefusalBanner } from '../ui/RefusalBanner.tsx'
@@ -84,7 +85,7 @@ export function GroupedTargetSelect({
       <option value="DIRECT">DIRECT</option>
       <option value="REJECT">REJECT</option>
     </optgroup>
-    {exitNames.length > 0 && <optgroup label="Direct Exits">
+    {exitNames.length > 0 && <optgroup label="Proxies">
       {exitNames.map(name => <option key={'x:' + name} value={name}>{name}</option>)}
     </optgroup>}
   </select>
@@ -284,17 +285,23 @@ export function RuleRoutingWorkspace({
 
   return <div className="space-y-3">
     {config.basic.mode !== e.RoutingMode.Rule && <div className="notice tone-warn text-xs">
-      <span>Ordered rules are paused while Routing Mode is <strong>{enumLabel(e.RoutingMode, config.basic.mode)}</strong>. Switch Mode to Rule above to evaluate these rules.</span>
+      <span>
+        Ordered rules are paused while Routing Mode is <strong>{enumLabel(e.RoutingMode, config.basic.mode)}</strong>
+        {config.basic.mode === e.RoutingMode.Global && config.basic.globalTarget
+          ? <> (all traffic routes via <strong>{config.basic.globalTarget}</strong>)</>
+          : null}. Switch Mode to Rule above to evaluate these rules.
+      </span>
     </div>}
 
     {/* Single clean toolbar row */}
     <div className="between">
       <div className="actions">
         <div className="seg" role="group" aria-label="Filter rules by destination">
-          <button type="button" aria-pressed={filterTarget === 'ALL'} onClick={() => { setFilterTarget('ALL') }}>
+          <button type="button" aria-pressed={filterTarget === 'ALL'} {...tip(tips.rules.filterTarget, 'top', 'start')} onClick={() => { setFilterTarget('ALL') }}>
             All ({ordered.length})
           </button>
           {filterTargets.map(item => <button key={item.target} type="button" aria-pressed={filterTarget === item.target}
+            {...tip(tips.rules.filterTarget)}
             onClick={() => { setFilterTarget(item.target) }}>
             {item.target} ({item.count})
           </button>)}
@@ -304,17 +311,17 @@ export function RuleRoutingWorkspace({
       </div>
 
       <div className="actions">
-        {config.ruleProviders.length > 0 && onOpenRuleProviders && <Button variant="ghost" onClick={onOpenRuleProviders}>
+        {config.ruleProviders.length > 0 && onOpenRuleProviders && <Button variant="ghost" tooltip={tips.rules.ruleSets} onClick={onOpenRuleProviders}>
           Rule sets ({config.ruleProviders.length})
         </Button>}
-        {canTrace && <Button variant={simOpen ? 'secondary' : 'ghost'} aria-expanded={simOpen}
+        {canTrace && <Button variant={simOpen ? 'secondary' : 'ghost'} tooltip={tips.rules.testSite} aria-expanded={simOpen}
           onClick={() => { setSimOpen(open => !open) }}>
           Test a site
         </Button>}
         <div className="seg" role="tablist" aria-label="Rule routing views">
-          <button type="button" role="tab" aria-selected={view === 'visual'} onClick={() => { setView('visual') }}>List</button>
-          <button type="button" role="tab" aria-selected={view === 'flow'} onClick={() => { setView('flow') }}>Flow</button>
-          <button type="button" role="tab" aria-selected={view === 'bulk'} onClick={() => {
+          <button type="button" role="tab" aria-selected={view === 'visual'} {...tip(tips.rules.viewList)} onClick={() => { setView('visual') }}>List</button>
+          <button type="button" role="tab" aria-selected={view === 'flow'} {...tip(tips.rules.viewFlow)} onClick={() => { setView('flow') }}>Flow</button>
+          <button type="button" role="tab" aria-selected={view === 'bulk'} {...tip(tips.rules.viewBulk, 'top', 'end')} onClick={() => {
             setBulkText(formatRulesBulk(ordered))
             setBulkError('')
             setView('bulk')
@@ -442,12 +449,12 @@ export function RuleRoutingWorkspace({
             onDragEnd={() => { setDragIndex(null); setDragOverIndex(null) }}
             className={'rule-item' + (isMatched ? ' rule-item-matched' : '') + (dragOverIndex === index ? ' rule-item-drop' : '')}>
             <div className="rule-row-grid">
-              <span className="drag-handle" aria-hidden="true" title="Drag to reorder">⋮⋮</span>
+              <span className="drag-handle" aria-hidden="true" {...tip(tips.rules.dragHandle, 'top', 'start')}>⋮⋮</span>
               <span className="font-mono text-xs text-secondary">#{index + 1}</span>
               <span className="kind-pill" title={wireKind}>{friendlyRuleKind(rule.matcher.kind)}</span>
               <div className="flex min-w-0 items-center gap-1.5">
                 <code className="min-w-0 truncate text-xs text-ink" title={patternText}>{patternText || '—'}</code>
-                {rule.matcher.noResolve && <span className="nr-tag" title="Skip DNS resolution">no-resolve</span>}
+                {rule.matcher.noResolve && <span className="nr-tag" {...tip(tips.rules.noResolve)}>no-resolve</span>}
                 {isMatched && <Badge tone="ok">Matched</Badge>}
               </div>
               <div className="flex items-center gap-1.5">
@@ -457,14 +464,14 @@ export function RuleRoutingWorkspace({
                 {hint && <span className="hidden font-mono text-[11px] text-secondary lg:inline">{hint}</span>}
               </div>
               <div className="flex items-center gap-0.5">
-                <Button variant="ghost" className="rule-act" aria-label="Move up" disabled={disabled || index === 0}
+                <Button variant="ghost" className="rule-act" aria-label="Move up" tooltip={tips.rules.moveUp} disabled={disabled || index === 0}
                   onClick={() => { onChangeRules(reorderOrderedRule(config.rules, index, index - 1)); setEditingIndex(null) }}>↑</Button>
-                <Button variant="ghost" className="rule-act" aria-label="Move down" disabled={disabled || index === ordered.length - 1}
+                <Button variant="ghost" className="rule-act" aria-label="Move down" tooltip={tips.rules.moveDown} disabled={disabled || index === ordered.length - 1}
                   onClick={() => { onChangeRules(reorderOrderedRule(config.rules, index, index + 1)); setEditingIndex(null) }}>↓</Button>
-                <Button variant="ghost" className="rule-act" disabled={disabled} onClick={() => { setEditingIndex(editingIndex === index ? null : index) }}>
+                <Button variant="ghost" className="rule-act" tooltip={tips.rules.editRule} disabled={disabled} onClick={() => { setEditingIndex(editingIndex === index ? null : index) }}>
                   {editingIndex === index ? 'Done' : 'Edit'}
                 </Button>
-                <Button variant="ghost" className="rule-act" aria-label="Remove rule" disabled={disabled} onClick={() => {
+                <Button variant="ghost" className="rule-act" aria-label="Remove rule" tooltip={tips.rules.removeRule} tooltipAlign="end" disabled={disabled} onClick={() => {
                   onChangeRules(config.rules.toSpliced(index, 1))
                   setEditingIndex(cur => cur === null ? null : cur === index ? null : index < cur ? cur - 1 : cur)
                 }}>×</Button>
@@ -489,7 +496,7 @@ export function RuleRoutingWorkspace({
       {/* Pinned Default Fallback */}
       <div className={'fallback-card' + (matchedFallback ? ' rule-item-matched' : '')}>
         <div className="actions">
-          <Badge>Everything else</Badge>
+          <Badge tooltip={tips.rules.fallback} tooltipAlign="start">Everything else</Badge>
           <span className="text-xs text-secondary">
             {fallback ? 'Unmatched traffic routes via' : 'No default fallback rule configured yet.'}
           </span>
@@ -509,10 +516,10 @@ export function RuleRoutingWorkspace({
     </>}
 
     {view === 'flow' && (paths
-      ? <RoutingMap key={JSON.stringify(config.rules)} snapshot={paths} draft={JSON.stringify(config)} disabled={false} refresh={() => undefined} />
+      ? <RoutingMap key={JSON.stringify(config.rules)} snapshot={paths} draft={JSON.stringify(config)} allowList={false} disabled={false} refresh={() => undefined} />
       : <p className="rounded-lg border border-line bg-raised p-3 text-xs text-warn">
         {config.basic.mode === e.RoutingMode.Rule
-          ? 'Resolve missing targets or duplicate exit/group names to preview the draft routing flow.'
+          ? 'Resolve missing targets or duplicate proxy/group names to preview the draft routing flow.'
           : `Flow graph shows ordered rules in Rule mode (currently ${enumLabel(e.RoutingMode, config.basic.mode)}).`}
       </p>)}
 

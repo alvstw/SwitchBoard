@@ -187,8 +187,10 @@ public sealed record ProxyName : IComparable<ProxyName>
         string.Equals(Value, Direct.Value, StringComparison.OrdinalIgnoreCase)
         || string.Equals(Value, Reject.Value, StringComparison.OrdinalIgnoreCase);
 
-    internal bool IsReservedBuiltInName =>
-        IsBuiltIn || string.Equals(Value, "PASS", StringComparison.OrdinalIgnoreCase);
+    public bool IsReservedBuiltInName =>
+        IsBuiltIn
+        || string.Equals(Value, "PASS", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(Value, "GLOBAL", StringComparison.OrdinalIgnoreCase);
 
     private ProxyName(string value) => Value = value;
 
@@ -271,6 +273,24 @@ public sealed record GroupName : IComparable<GroupName>
     private GroupName(string value) => Value = value;
 
     public static Result<GroupName> Create(string? raw)
+    {
+        if (!ProxyName.TryValidateEntityName(raw, "GroupName", out var trimmed, out var error))
+        {
+            return error!;
+        }
+
+        if (string.Equals(trimmed, "DIRECT", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "REJECT", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "PASS", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, "GLOBAL", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ReservedNameError("ProxyGroup", trimmed);
+        }
+
+        return new GroupName(trimmed);
+    }
+
+    public static Result<GroupName> Rehydrate(string? raw)
     {
         if (!ProxyName.TryValidateEntityName(raw, "GroupName", out var trimmed, out var error))
         {

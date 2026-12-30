@@ -71,7 +71,7 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
         }
 
         RenderProxyProvidersSection(sb, configuration.ProxyProviders, providerRootPath);
-        RenderProxyGroupsSection(sb, configuration.ProxyGroups);
+        RenderProxyGroupsSection(sb, configuration);
         RenderRuleProvidersSection(sb, configuration.RuleProviders, providerRootPath);
         RenderRulesSection(sb, configuration.Rules);
 
@@ -705,9 +705,13 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
         }
     }
 
-    private static void RenderProxyGroupsSection(StringBuilder sb, IReadOnlyList<ProxyGroupSpec> groups)
+    private static void RenderProxyGroupsSection(StringBuilder sb, NetworkConfiguration configuration)
     {
-        if (groups.Count == 0)
+        var groups = configuration.ProxyGroups;
+        var globalCandidates = configuration.Basic.Mode == RoutingMode.Global && configuration.Basic.GlobalTarget is not null
+            ? configuration.BuildGlobalCandidates()
+            : [];
+        if (groups.Count == 0 && globalCandidates.Count == 0)
         {
             AppendLine(sb, "proxy-groups: []");
             return;
@@ -758,6 +762,21 @@ public sealed class MihomoConfigCompiler : IEngineConfigCompiler
             {
                 AppendLine(sb, $"    strategy: {EscapeYamlString(group.LoadBalanceStrategy)}");
             }
+        }
+
+        if (globalCandidates.Count > 0)
+        {
+            // SwitchBoard owns the engine's reserved GLOBAL selector so Global routing always binds
+            // to a modeled proxy group or exit and never silently falls back to DIRECT.
+            AppendLine(sb, "  - name: \"GLOBAL\"");
+            AppendLine(sb, "    type: select");
+            AppendLine(sb, "    proxies:");
+            foreach (var candidate in globalCandidates)
+            {
+                AppendLine(sb, $"      - {EscapeYamlString(candidate)}");
+            }
+
+            AppendLine(sb, "    lazy: false");
         }
     }
 

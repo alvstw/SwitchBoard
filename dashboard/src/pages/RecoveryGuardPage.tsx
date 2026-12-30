@@ -6,7 +6,8 @@ import { useSession } from '../frame/SessionContext.tsx'
 import { guardLabels, recoveryLabels } from '../lib/address.ts'
 import { hasCapability } from '../lib/permissions.ts'
 import { formatUtc } from '../lib/time.ts'
-import { Badge, type Tone } from '../ui/Badge.tsx'
+import { tip, tips } from '../lib/tooltips.ts'
+import { Badge, ScopeTag, type Tone } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Card } from '../ui/Card.tsx'
 import { CliHint, commands } from '../ui/CliHint.tsx'
@@ -50,7 +51,7 @@ function LastTransition({ tick }: { tick: number }) {
 function Monitor() {
   const { api, session } = useSession()
   const { data, ready, status, refresh, tick } = useNetworkReading(api.getRecoveryStatus, 'Read recovery status')
-  const [confirm, setConfirm] = useState<'Auto' | 'Reset'>()
+  const [confirm, setConfirm] = useState<RecoveryMode | 'Reset'>()
   const [busy, setBusy] = useState<RecoveryMode | 'Reset'>()
   const [failure, setFailure] = useState<ApiFailure>()
   const write = hasCapability(session, 'network.recovery.write')
@@ -74,7 +75,12 @@ function Monitor() {
         {data.healthDetail && <p>{data.healthDetail}</p>}
         {data.lastFault && <p className="text-alert">Last fault · {data.lastFault}</p>}
       </div>
-      {data.probes.length ? <Table caption="Consecutive probe results" headers={['Probe', 'Last result', 'Failures', 'Successes']}>
+      {data.probes.length ? <Table caption="Consecutive probe results" headers={[
+        { label: 'Probe', tooltip: tips.recovery.probes },
+        'Last result',
+        'Failures',
+        'Successes',
+      ]}>
         {data.probes.map(probe => <tr key={probe.probe}>
           <td>{probe.probe}</td><td>{probe.lastOutcome ?? 'No reading'}</td>
           <td className={probe.consecutiveFailures ? 'text-warn' : ''}>{probe.consecutiveFailures}</td>
@@ -84,30 +90,68 @@ function Monitor() {
       <Kv rows={[
         ['Last transition', hasCapability(session, 'platform.transitions.read_summary') ? <LastTransition tick={tick} /> : 'Unavailable'],
         ['Policy updated', formatUtc(data.updatedAtUtc)],
-        ['Actions in 15 min', <>{data.recentActionCount} / 3 · Level {data.escalationLevel}</>],
-        ['Circuit breaker', <Badge tone={data.circuitTripped ? 'alert' : 'neutral'}>{data.circuitTripped ? 'Tripped' : 'Not tripped'}</Badge>],
+        ['Actions in 15 min', <>{data.recentActionCount} / 3 · Level {data.escalationLevel}</>, tips.recovery.actionsWindow],
+        ['Circuit breaker', <Badge tone={data.circuitTripped ? 'alert' : 'neutral'}>{data.circuitTripped ? 'Tripped' : 'Not tripped'}</Badge>, tips.recovery.circuitBreaker],
       ]} />
       <div className="between">
-        <h3>Recovery mode</h3>
+        <div className="actions">
+          <h3>Recovery mode</h3>
+          <ScopeTag kind="live">Applies immediately</ScopeTag>
+        </div>
         {write ? <div className="actions" role="group" aria-label="Recovery mode">
-          {(['Off', 'Watch', 'Auto'] as const).map(mode => <Button key={mode} aria-pressed={mode === data.mode}
-            variant={mode === data.mode ? 'primary' : 'secondary'} busy={busy === mode} disabled={!ready || !!busy}
-            onClick={() => {
-              if (mode === data.mode) return
-              if (mode === 'Auto') setConfirm(mode)
-              else void change(mode)
-            }}>{recoveryLabels[mode]}</Button>)}
-        </div> : <Badge>{recoveryLabels[data.mode]}</Badge>}
+          {(['Off', 'Watch', 'Auto'] as const).map(mode => {
+            const active = mode === data.mode
+            return <Button key={mode} aria-pressed={active}
+              tooltip={tips.recoveryMode[mode]}
+              tooltipAlign={mode === 'Auto' ? 'end' : 'center'}
+              variant={active ? 'primary' : mode === 'Auto' ? 'caution' : 'secondary'}
+              immediate={!active}
+              busy={busy === mode} disabled={!ready || !!busy}
+              onClick={() => {
+                if (active) return
+                setConfirm(mode)
+              }}>{recoveryLabels[mode]}</Button>
+          })}
+        </div> : <Badge tooltip={tips.recoveryMode[data.mode]}>{recoveryLabels[data.mode]}</Badge>}
       </div>
       <p>{data.mode === 'Watch' ? 'Watch records proposed actions without taking them.' :
-        data.mode === 'Auto' ? 'Auto permits recovery actions. A manual exit change pauses them for 120 seconds.' : 'Off disables monitoring.'}</p>
-      {write && <Button disabled={!ready || !!busy || !data.circuitTripped} busy={busy === 'Reset'}
-        onClick={() => { setConfirm('Reset') }}>Reset circuit</Button>}
-      {write && confirm && <ConfirmDialog open danger title={confirm === 'Auto' ? 'Enable automatic recovery?' : 'Reset recovery circuit?'}
-        confirmLabel={confirm === 'Auto' ? 'Enable Auto' : 'Reset circuit'} onClose={() => { setConfirm(undefined) }}
+        data.mode === 'Auto' ? 'Auto permits recovery actions. A manual proxy change pauses them for 120 seconds.' : 'Off disables monitoring.'}</p>
+      {write && <div className="actions">
+        <Button variant="caution" immediate tooltip={tips.recovery.resetCircuit} tooltipAlign="start"
+          disabled={!ready || !!busy || !data.circuitTripped} busy={busy === 'Reset'}
+          onClick={() => { setConfirm('Reset') }}>Reset circuit</Button>
+        <ScopeTag kind="live">Applies immediately</ScopeTag>
+      </div>}
+      {write && confirm && <ConfirmDialog open immediate
+        tone={confirm === 'Auto' || (confirm === 'Off' && data.mode === 'Auto') ? 'danger' : confirm === 'Reset' ? 'caution' : 'primary'}
+        title={confirm === 'Reset'
+          ? 'Reset recovery circuit?'
+          : confirm === 'Auto'
+            ? 'Enable automatic recovery?'
+            : confirm === 'Watch'
+              ? 'Switch recovery mode to Watch?'
+              : 'Turn recovery monitoring Off?'}
+        confirmLabel={confirm === 'Reset'
+          ? 'Reset circuit'
+          : confirm === 'Auto'
+            ? 'Enable Auto'
+            : confirm === 'Watch'
+              ? 'Switch to Watch'
+              : 'Turn Off'}
+        onClose={() => { setConfirm(undefined) }}
         busy={!ready || !!busy} onConfirm={() => { void change(confirm) }}>
-        <p>{confirm === 'Auto' ? 'SwitchBoard may reload or restart the Engine automatically. Active connections may be interrupted.'
-          : 'This clears the recovery action history and can allow automatic actions again. Check the last fault first.'}</p>
+        <div className="space-y-2.5">
+          <p>{confirm === 'Reset'
+            ? 'This applies immediately, clears the recovery action history, and can allow automatic actions again. Check the last fault first.'
+            : confirm === 'Auto'
+              ? 'Applies immediately. SwitchBoard may reload or restart the Engine automatically. Active connections may be interrupted.'
+              : confirm === 'Watch'
+                ? 'Applies immediately. SwitchBoard runs read-only connectivity probes and records proposed actions without restarting the Engine.'
+                : 'Applies immediately. Monitoring probes stop and no automatic diagnosis or recovery will run.'}</p>
+          <CliHint command={confirm === 'Reset'
+            ? 'switchboard network recovery reset-circuit'
+            : 'switchboard network recovery mode set ' + confirm} />
+        </div>
       </ConfirmDialog>}
     </>}
   </Card>
@@ -142,23 +186,32 @@ function Guard() {
     refresh()
     setBusy(false)
   }
-  return <Card title="Guard Tunnel" actions={data && <Badge tone={tone}>{guardLabels[phase]}</Badge>}>
+  return <Card title="Guard Tunnel" actions={data && <Badge tone={tone} tooltip={tips.guardState[phase]} tooltipAlign="end">{guardLabels[phase]}</Badge>}>
     {status}
     {failure && <RefusalBanner action="Unseal guard" error={failure} />}
     {data && <>
       <p className={'notice tone-' + tone}>{message}</p>
       <Kv rows={[
-        ['Mode', data.mode], ['State', phase], ['Fault policy', data.faultPolicy],
+        ['Mode', data.mode],
+        ['State', phase],
+        ['Fault policy', data.faultPolicy, tips.recovery.faultPolicy],
         ...(data.faultPolicy === 'ReleaseAfterTimeout' ? [['Release after', String(data.faultReleaseTimeoutSeconds) + ' s'] as const] : []),
-        ['IPv6 when disabled in Engine', data.blockIpv6WhenEngineIpv6Disabled ? 'Block' : 'Allow'],
-        ['Dropped packets', data.supervisorReachable ? data.droppedPacketCount : 'Unknown'],
+        ['IPv6 when disabled in Engine', data.blockIpv6WhenEngineIpv6Disabled ? 'Block' : 'Allow', tips.recovery.ipv6Block],
+        ['Dropped packets', data.supervisorReachable ? data.droppedPacketCount : 'Unknown', tips.recovery.droppedPackets],
       ]} />
       <p>Interface-bound traffic and higher-priority VPN routes are outside the hold.</p>
-      {canUnseal && <Button variant="danger" disabled={!ready} busy={busy}
-        onClick={() => { setConfirm(true) }}>Unseal guard</Button>}
-      {canUnseal && confirm && <ConfirmDialog open danger title="Unseal the guard?" confirmLabel="Unseal guard"
+      {canUnseal && <div className="actions">
+        <Button variant="danger" immediate tooltip={tips.recovery.unsealGuard} tooltipAlign="start"
+          disabled={!ready} busy={busy}
+          onClick={() => { setConfirm(true) }}>Unseal guard</Button>
+        <ScopeTag kind="live">Applies immediately</ScopeTag>
+      </div>}
+      {canUnseal && confirm && <ConfirmDialog open tone="danger" immediate title="Unseal the guard?" confirmLabel="Unseal guard"
         busy={!ready || busy} onClose={() => { setConfirm(false) }} onConfirm={() => { void unseal() }}>
-        <p>This releases the guard and restores network settings. Traffic may leave this Mac directly, even while the Engine is unavailable.</p>
+        <div className="space-y-2.5">
+          <p>This applies immediately, releases the guard, and restores network settings. Traffic may leave this Mac directly, even while the Engine is unavailable.</p>
+          <CliHint command={commands.unseal} />
+        </div>
       </ConfirmDialog>}
     </>}
     <div className="space-y-3 border-t border-line pt-4">
@@ -182,14 +235,16 @@ function LeakAudit() {
   }
   const data = result?.ok ? result.data : null
   return <Card title="Leak Audit" actions={hasCapability(session, 'network.leak_audit.run_summary') &&
-    <Button busy={busy} onClick={() => { void run() }}>{busy ? 'Checking…' : 'Run leak audit'}</Button>}>
+    <Button busy={busy} tooltip={tips.recovery.runLeakAudit} tooltipAlign="end" onClick={() => { void run() }}>{busy ? 'Checking…' : 'Run leak audit'}</Button>}>
     {!result && <p>Check the available evidence for traffic that could bypass Managed Network.</p>}
     {result && !result.ok && <RefusalBanner action="Run leak audit" error={result.error} />}
     {data && <>
       <div className="actions" role="status">
-        {data.missingEvidence.length > 0 && <Badge tone="warn">Incomplete</Badge>}
+        {data.missingEvidence.length > 0 && <Badge tone="warn" tooltip={tips.recovery.auditIncomplete}>Incomplete</Badge>}
         {data.findings.length > 0 ? <Badge tone="alert">{data.findings.length} {data.findings.length === 1 ? 'finding' : 'findings'}</Badge>
-          : !data.missingEvidence.length && (data.clean ? <Badge tone="ok">Passed</Badge> : <Badge tone="warn">Inconclusive</Badge>)}
+          : !data.missingEvidence.length && (data.clean
+            ? <Badge tone="ok" tooltip={tips.recovery.auditPassed}>Passed</Badge>
+            : <Badge tone="warn" tooltip={tips.recovery.auditInconclusive}>Inconclusive</Badge>)}
         <p>{formatUtc(data.evaluatedAtUtc)}</p>
       </div>
       {data.missingEvidence.length > 0 && <p className="text-warn">Missing evidence · {data.missingEvidence.join(', ')}</p>}
@@ -217,7 +272,7 @@ function Routes({ data }: { data: RouteSummary | RouteSurveyDto }) {
       .some(value => value.toLowerCase().includes(search)))
   return <>
     <div className="between">
-      <div className="actions"><Badge>{data.routeCount} {data.routeCount === 1 ? 'route' : 'routes'}</Badge>{data.truncated && <Badge tone="warn">Truncated</Badge>}</div>
+      <div className="actions"><Badge>{data.routeCount} {data.routeCount === 1 ? 'route' : 'routes'}</Badge>{data.truncated && <Badge tone="warn" tooltip={tips.recovery.routeTruncated}>Truncated</Badge>}</div>
       <p>{formatUtc(data.observedAtUtc)}</p>
     </div>
     {'primaryInterfacePresent' in data ? <>
@@ -230,14 +285,14 @@ function Routes({ data }: { data: RouteSummary | RouteSurveyDto }) {
       <div className="between">
         <p>Primary interface · <code>{data.primaryInterface ?? 'Unknown'}</code></p>
         <div className="actions">
-          <label className="flex items-center gap-2"><input type="checkbox" checked={defaults}
+          <label className="flex items-center gap-2" {...tip(tips.recovery.defaultOnly)}><input type="checkbox" checked={defaults}
             onChange={event => { setDefaults(event.target.checked) }} />Default only</label>
           <input type="search" aria-label="Filter routes" placeholder="Filter routes" value={query}
             onChange={event => { setQuery(event.target.value) }} />
         </div>
       </div>
       {rows.length ? <div className="max-h-112 overflow-auto [&_table]:min-w-[500px]"><Table caption="Routes on this Mac"
-        headers={['Destination', 'Gateway', 'Interface', 'Flags', 'Family']}>
+        headers={['Destination', 'Gateway', 'Interface', { label: 'Flags', tooltip: tips.recovery.routeFlags, align: 'end' }, 'Family']}>
         {rows.map((route, i) => <tr key={i}>
           <td><code>{route.destination}</code> {route.isDefault && <Badge>Default</Badge>}</td>
           <td><code>{route.gateway}</code></td><td>{route.interfaceName}</td>

@@ -57,7 +57,7 @@ public sealed partial class SqliteNetworkConfigStore(IStorageLocation location, 
     private static StoredConfigRevision ReadRevision(SqliteStatement row)
     {
         var json = row.Text(1);
-        _ = Require(CanonicalConfigJsonCodec.Deserialize(json, requireCanonicalEncoding: true));
+        _ = Require(CanonicalConfigJsonCodec.DeserializeStored(json, requireCanonicalEncoding: true));
         return new(row.Long(0), json, Require(ContentDigest.Create(row.Text(2))).Value, row.Bool(3),
             row.Text(4), row.Text(5), row.Utc(6), row.Bool(7));
     }
@@ -305,7 +305,7 @@ public sealed partial class SqliteNetworkConfigStore(IStorageLocation location, 
         {
             throw new StoreFailure(new ConflictError("The configuration differs from the staged revision."));
         }
-        var validated = Require(CanonicalConfigJsonCodec.Deserialize(snapshot, requireCanonicalEncoding: true));
+        var validated = Require(CanonicalConfigJsonCodec.DeserializeStored(snapshot, requireCanonicalEncoding: true));
         LiveConfiguration.Replace(db, validated, nowUtc);
         db.Execute("UPDATE cfg_revisions SET materialized_on_root = 1 WHERE revision_no = ?", revision);
         if (db.Execute("""

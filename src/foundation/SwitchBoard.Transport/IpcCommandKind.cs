@@ -62,4 +62,6 @@ public enum IpcCommandKind
     UpdateGetStatus = 56,
     UpdateCheck = 57,
     ConfigImportApply = 58,
+    RoutingGetGlobal = 59,
+    RoutingSelectGlobal = 60,
 }

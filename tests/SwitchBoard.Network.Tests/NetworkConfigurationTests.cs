@@ -4,6 +4,7 @@ using SwitchBoard.Network.Contracts.Connectivity;
 using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Domain.Connectivity;
 using SwitchBoard.Network.Domain.Routing;
+using SwitchBoard.Network.Internal.Configuration;
 
 namespace SwitchBoard.Network.Tests;
 
@@ -78,6 +79,8 @@ public sealed class NetworkConfigurationTests
         Assert.IsType<ReservedNameError>(GroupName.Create("DIRECT").Error);
         Assert.IsType<ReservedNameError>(GroupName.Create("reject").Error);
         Assert.IsType<ReservedNameError>(GroupName.Create("PASS").Error);
+        Assert.IsType<ReservedNameError>(GroupName.Create("GLOBAL").Error);
+        Assert.IsType<ReservedNameError>(GroupName.Create("global").Error);
         Assert.IsType<InvalidValueError>(GroupName.Create("bad#group").Error);
         Assert.IsType<InvalidValueError>(GroupName.Create(" ").Error);
 
@@ -823,7 +826,18 @@ public sealed class NetworkConfigurationTests
         var baseline = NetworkConfiguration.CreateDefault(clock);
         Assert.True(NetworkConfiguration.RequiresProcessRestart(null, baseline));
 
-        var modeChanged = CreateConfig(clock, basic: CreateBasic(mode: RoutingMode.Global, logLevel: EngineLogLevel.Debug)).Value;
+        var exitForGlobal = BuildExit(clock, "EdgeA", ExitProtocol.Socks5, "203.0.113.10", 1080,
+            Socks5ExitOptions.Create(tls: true, udp: false).Value);
+        var exitBForGlobal = BuildExit(clock, "EdgeB", ExitProtocol.Socks5, "203.0.113.11", 1080,
+            Socks5ExitOptions.Create(tls: true, udp: false).Value);
+        var modeChanged = CreateConfig(
+            clock,
+            basic: CreateBasic(mode: RoutingMode.Global, logLevel: EngineLogLevel.Debug, globalTarget: exitForGlobal.Name),
+            exits: [exitForGlobal]).Value;
+        var globalTargetChanged = CreateConfig(
+            clock,
+            basic: CreateBasic(mode: RoutingMode.Global, logLevel: EngineLogLevel.Debug, globalTarget: exitBForGlobal.Name),
+            exits: [exitForGlobal, exitBForGlobal]).Value;
         var dnsNameserverChanged = CreateConfig(clock, dns: CreateDns(nameservers: ["https://9.9.9.9/dns-query"])).Value;
         var rulesChanged = CreateConfig(clock, rules: [LeafRoutingRule.CreateMatch(ProxyName.Direct).Value]).Value;
         var snifferChanged = CreateConfig(
@@ -831,6 +845,7 @@ public sealed class NetworkConfigurationTests
             sniffer: SnifferSettings.Create(enable: true, forceDnsMapping: true, parsePureIp: true, overrideDestination: true).Value).Value;
 
         Assert.False(NetworkConfiguration.RequiresProcessRestart(baseline, modeChanged));
+        Assert.False(NetworkConfiguration.RequiresProcessRestart(modeChanged, globalTargetChanged));
         Assert.False(NetworkConfiguration.RequiresProcessRestart(baseline, dnsNameserverChanged));
         Assert.False(NetworkConfiguration.RequiresProcessRestart(baseline, rulesChanged));
         Assert.False(NetworkConfiguration.RequiresProcessRestart(baseline, snifferChanged));
@@ -963,6 +978,119 @@ public sealed class NetworkConfigurationTests
         Assert.IsType<RecoveryCircuitOpenError>(rehydrated.ChangeMode(RecoveryMode.Auto, clock).Error);
     }
 
+    [Fact]
+    public void GlobalRoutingTarget_EnforcesClosedMembershipAndCanonicalCodecCompatibility()
+    {
+        var clock = new FixedTimeProvider(BaseUtc);
+        var exitA = BuildExit(clock, "EdgeA", ExitProtocol.Socks5, "203.0.113.10", 1080,
+            Socks5ExitOptions.Create(tls: true, udp: false).Value);
+        var exitB = BuildExit(clock, "EdgeB", ExitProtocol.Socks5, "203.0.113.11", 1080,
+            Socks5ExitOptions.Create(tls: true, udp: false).Value);
+        var group = ProxyGroupSpec.Create(EntityId.NewGuidV7(clock), GroupName.Create("Primary").Value,
+            ProxyGroupKind.Select, [exitA.Name, exitB.Name], []).Value;
+
+        Assert.IsType<ReservedNameError>(ExitSpec.Create(
+            EntityId.NewGuidV7(clock),
+            ProxyName.Create("GLOBAL").Value,
+            ExitProtocol.Socks5,
+            HostEndpoint.Create("203.0.113.10").Value,
+            ListenPort.Create(1080).Value,
+            udp: false,
+            excludeFromAutoProbe: true,
+            Socks5ExitOptions.Create(tls: true, udp: false).Value).Error);
+
+        Assert.IsType<GlobalTargetRequiredError>(BasicEngineSettings.Create(
+            ProxyPort.Default, null, null, allowLan: false, BindHost.Loopback, null,
+            RoutingMode.Global, ipv6: false, EngineLogLevel.Info, true, true, 30, false).Error);
+
+        foreach (var forbidden in new[] { "DIRECT", "REJECT", "PASS", "GLOBAL", "global" })
+        {
+            Assert.IsType<GlobalTargetNotAllowedError>(BasicEngineSettings.Create(
+                ProxyPort.Default, null, null, allowLan: false, BindHost.Loopback, null,
+                RoutingMode.Global, ipv6: false, EngineLogLevel.Info, true, true, 30, false,
+                ProxyName.Create(forbidden).Value).Error);
+        }
+
+        Assert.IsType<DanglingProxyTargetError>(CreateConfig(
+            clock,
+            basic: CreateBasic(mode: RoutingMode.Global, globalTarget: ProxyName.Create("Missing").Value),
+            exits: [exitA],
+            proxyGroups: [group]).Error);
+
+        var withGroup = CreateConfig(
+            clock,
+            basic: CreateBasic(mode: RoutingMode.Global, globalTarget: group.Name.ToProxyName()),
+            exits: [exitA, exitB],
+            proxyGroups: [group]).Value;
+        Assert.Equal("Primary", withGroup.Basic.GlobalTarget?.Value);
+
+        var withExit = CreateConfig(
+            clock,
+            basic: CreateBasic(mode: RoutingMode.Global, globalTarget: exitA.Name),
+            exits: [exitA, exitB],
+            proxyGroups: [group]).Value;
+        Assert.Equal("EdgeA", withExit.Basic.GlobalTarget?.Value);
+
+        // Byte-level v1 compatibility: omit "globalTarget" when null and round-trip legacy JSON unchanged.
+        var ruleConfig = CreateConfig(clock, exits: [exitA, exitB], proxyGroups: [group]).Value;
+        var legacyJson = CanonicalConfigJsonCodec.Serialize(ruleConfig);
+        Assert.DoesNotContain("globalTarget", legacyJson, StringComparison.Ordinal);
+        var restored = CanonicalConfigJsonCodec.Deserialize(legacyJson, requireCanonicalEncoding: true);
+        Assert.True(restored.IsSuccess, restored.IsFailure ? restored.Error.Message : null);
+        Assert.Null(restored.Value.Basic.GlobalTarget);
+        Assert.Equal(legacyJson, CanonicalConfigJsonCodec.Serialize(restored.Value));
+
+        var globalJson = CanonicalConfigJsonCodec.Serialize(withGroup);
+        Assert.Contains("\"globalTarget\":\"Primary\"", globalJson, StringComparison.Ordinal);
+        var restoredGlobal = CanonicalConfigJsonCodec.Deserialize(globalJson, requireCanonicalEncoding: true);
+        Assert.True(restoredGlobal.IsSuccess, restoredGlobal.IsFailure ? restoredGlobal.Error.Message : null);
+        Assert.Equal("Primary", restoredGlobal.Value.Basic.GlobalTarget?.Value);
+
+        // Even during legacy rehydration, basic.globalTarget cannot coexist with a group or exit named GLOBAL.
+        var legacyGlobalGroup = ProxyGroupSpec.Create(EntityId.NewGuidV7(clock), GroupName.Rehydrate("GLOBAL").Value,
+            ProxyGroupKind.Select, [exitA.Name], []).Value;
+        Assert.IsType<InvalidValueError>(NetworkConfiguration.Rehydrate(
+            NetworkConfigurationId.New(clock),
+            NetworkLimits.CurrentSchemaVersion,
+            TrafficSettings.CreateDefault(),
+            CreateBasic(mode: RoutingMode.Global, globalTarget: exitA.Name),
+            EngineProfileSettings.CreateDefault(),
+            CreateTunnel(),
+            CreateDns(),
+            SnifferSettings.CreateDefault(),
+            [exitA],
+            [],
+            [],
+            [legacyGlobalGroup],
+            [],
+            allowLegacyGlobal: true).Error);
+
+        var legacyGlobalExit = ExitSpec.Rehydrate(
+            EntityId.NewGuidV7(clock),
+            ProxyName.Create("GLOBAL").Value,
+            ExitProtocol.Socks5,
+            HostEndpoint.Create("203.0.113.12").Value,
+            ListenPort.Create(1080).Value,
+            udp: false,
+            excludeFromAutoProbe: true,
+            Socks5ExitOptions.Create(tls: true, udp: false).Value).Value;
+        Assert.IsType<InvalidValueError>(NetworkConfiguration.Rehydrate(
+            NetworkConfigurationId.New(clock),
+            NetworkLimits.CurrentSchemaVersion,
+            TrafficSettings.CreateDefault(),
+            CreateBasic(mode: RoutingMode.Global, globalTarget: group.Name.ToProxyName()),
+            EngineProfileSettings.CreateDefault(),
+            CreateTunnel(),
+            CreateDns(),
+            SnifferSettings.CreateDefault(),
+            [exitA, exitB, legacyGlobalExit],
+            [],
+            [],
+            [group],
+            [],
+            allowLegacyGlobal: true).Error);
+    }
+
     private static NetworkCidr ParseCidr(string text) => NetworkCidr.Create(text).Value;
 
     private static BasicEngineSettings CreateBasic(
@@ -973,7 +1101,8 @@ public sealed class NetworkConfigurationTests
         RoutingMode mode = RoutingMode.Rule,
         bool ipv6 = false,
         EngineLogLevel logLevel = EngineLogLevel.Info,
-        bool geodataMode = false) =>
+        bool geodataMode = false,
+        ProxyName? globalTarget = null) =>
         BasicEngineSettings.Create(
             proxyPort ?? ProxyPort.Default,
             httpPort,
@@ -987,7 +1116,8 @@ public sealed class NetworkConfigurationTests
             unifiedDelay: true,
             tcpConcurrent: true,
             keepAliveIntervalSeconds: 30,
-            geodataMode).Value;
+            geodataMode,
+            globalTarget).Value;
 
     private static TunnelSettings CreateTunnel(
         bool enable = true,

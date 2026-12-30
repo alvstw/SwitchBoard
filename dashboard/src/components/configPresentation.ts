@@ -1,9 +1,9 @@
 import {
   canonicalEnums as e, type ConfigSnapshot, type ExitFields, type GroupFields, type MatcherFields,
-  type NetworkStatusDto, type ProxyGroupSummaryDto, type RuleFields, type SecretChangeDto,
+  type NetworkStatusDto, type ProxyGroupKind, type ProxyGroupSummaryDto, type RuleFields, type SecretChangeDto,
 } from '../api.ts'
 import { engineLabels } from '../lib/address.ts'
-import { createMatcher, describeMatcher, enumLabel, type Difference } from './configEditorModel.ts'
+import { changeFor, createMatcher, describeMatcher, enumLabel, sections as sectionLabels, type Difference } from './configEditorModel.ts'
 
 export type ExitCredentialKind = 'password' | 'uuid' | 'wireguard'
 
@@ -275,7 +275,7 @@ export function reconcileImportedSnapshot(imported: ConfigSnapshot, active: Conf
       return { ...exit, id: prior.id, hasSecret: true }
     }
     const optional = exit.protocol === e.ExitProtocol.Http || exit.protocol === e.ExitProtocol.Socks5
-    if (!optional) exitsNeedingCredentials.push(exit.name || 'Unnamed exit')
+    if (!optional) exitsNeedingCredentials.push(exit.name || 'Unnamed proxy')
     return { ...exit, hasSecret: false }
   })
 
@@ -367,6 +367,7 @@ export function renderReadableYaml(
     push(`  guard: ${config.traffic.guardMode === e.GuardMode.GuardTunnel ? 'guard-tunnel' : 'off'}`)
     push(`  fault-policy: ${config.traffic.guardFaultPolicy === e.GuardFaultPolicy.HoldUntilUnseal ? 'hold-until-unseal' : 'release-after-timeout'}`)
     push(`  block-ipv6-when-disabled: ${String(config.traffic.blockIpv6WhenEngineIpv6Disabled)}`)
+    if (config.basic.globalTarget) push(`  global-target: ${yamlScalar(config.basic.globalTarget)}`)
   }
 
   push(`mode: ${enumLabel(e.RoutingMode, config.basic.mode).toLowerCase()}`)
@@ -447,8 +448,15 @@ export function renderReadableYaml(
     }
   }
 
+  const globalCandidates = mode === 'effective' && config.basic.mode === e.RoutingMode.Global && config.basic.globalTarget
+    ? Array.from(new Set([
+      config.basic.globalTarget,
+      ...config.proxyGroups.map(g => g.name).filter(Boolean),
+      ...config.exits.map(x => x.name).filter(Boolean),
+    ]))
+    : []
   push('proxy-groups:')
-  if (!config.proxyGroups.length) push('  []', 'comment')
+  if (!config.proxyGroups.length && !globalCandidates.length) push('  []', 'comment')
   for (const group of config.proxyGroups) {
     push(`  - name: ${yamlScalar(group.name || 'Untitled')}`)
     push(`    type: ${groupKindWire[group.kind]}`)
@@ -458,6 +466,12 @@ export function renderReadableYaml(
     if (group.useProviders.length) {
       push(`    use: [${group.useProviders.map(yamlScalar).join(', ')}]`)
     }
+  }
+  if (globalCandidates.length) {
+    push('  - name: "GLOBAL"  # SwitchBoard-managed Global routing selector', 'overlay')
+    push('    type: select', 'overlay')
+    push(`    proxies: [${globalCandidates.map(yamlScalar).join(', ')}]`, 'overlay')
+    push('    lazy: false', 'overlay')
   }
 
   push('rules:')
@@ -486,9 +500,11 @@ export function summarizeDifferences(diffs: readonly Difference[]): string {
   const other = diffs.filter(d => d.section !== 'rules')
   const sections = Array.from(new Set(other.map(d => d.section)))
   if (other.length === 1 && other[0]) {
-    parts.push(other[0].description.slice(0, 80))
+    const desc = other[0].description
+    const globalPrefix = 'basic.globalTarget · '
+    parts.push((desc.startsWith(globalPrefix) ? `Global target: ${desc.slice(globalPrefix.length)}` : desc).slice(0, 80))
   } else if (sections.length) {
-    parts.push(`update ${sections.join(', ')}`)
+    parts.push(`update ${sections.map(s => sectionLabels[s]).join(', ')}`)
   }
 
   const raw = parts.join('; ') || `Apply ${String(diffs.length)} configuration change${diffs.length > 1 ? 's' : ''}`
@@ -650,7 +666,7 @@ export interface GroupedLiveCandidates {
   builtIns: string[]
 }
 
-const protocolDisplay: Record<ExitFields['protocol'], string> = {
+export const protocolDisplay: Record<ExitFields['protocol'], string> = {
   [e.ExitProtocol.Shadowsocks]: 'Shadowsocks',
   [e.ExitProtocol.Trojan]: 'Trojan',
   [e.ExitProtocol.VMess]: 'VMess',
@@ -682,7 +698,7 @@ export function groupCandidatesForLiveGroup(
       continue
     }
     const exit = exitsByName.get(name) ?? null
-    const bucketLabel = exit ? protocolDisplay[exit.protocol] : 'Provider exits'
+    const bucketLabel = exit ? protocolDisplay[exit.protocol] : 'Provider proxies'
     const list = byBucket.get(bucketLabel) ?? []
     list.push({ name, exit })
     byBucket.set(bucketLabel, list)
@@ -735,7 +751,7 @@ export function groupExitsByProxyGroup(
   if (unassigned.length > 0) {
     buckets.push({
       id: 'unassigned',
-      label: 'Unassigned exits',
+      label: 'Unassigned proxies',
       sublabel: null,
       items: unassigned,
     })
@@ -853,10 +869,10 @@ export function essentialExitOptionKeys(protocol: ExitFields['protocol']): reado
 }
 
 const groupKindHints: Record<GroupFields['kind'], { label: string; hint: string }> = {
-  [e.ProxyGroupKind.Select]: { label: 'Manual pick', hint: 'Choose which exit to use from Live Exits.' },
-  [e.ProxyGroupKind.UrlTest]: { label: 'Fastest exit', hint: 'Automatically selects the lowest-latency exit.' },
-  [e.ProxyGroupKind.Fallback]: { label: 'Automatic failover', hint: 'Uses the first healthy exit in order.' },
-  [e.ProxyGroupKind.LoadBalance]: { label: 'Load balance', hint: 'Distributes connections across exits.' },
+  [e.ProxyGroupKind.Select]: { label: 'Manual pick', hint: 'Choose which proxy to use from Proxy Groups.' },
+  [e.ProxyGroupKind.UrlTest]: { label: 'Fastest proxy', hint: 'Automatically selects the lowest-latency proxy.' },
+  [e.ProxyGroupKind.Fallback]: { label: 'Automatic failover', hint: 'Uses the first healthy proxy in order.' },
+  [e.ProxyGroupKind.LoadBalance]: { label: 'Load balance', hint: 'Distributes connections across proxies.' },
 }
 
 export function proxyGroupKindHint(kind: GroupFields['kind']): { label: string; hint: string } {
@@ -982,7 +998,7 @@ export function getLiveRailEmptyMessages(input: {
 }): { groups: string; yaml: string } {
   return {
     groups: input.hasConfig
-      ? 'No live proxy groups reported. Start the engine to switch exits live.'
+      ? 'No live proxy groups reported. Start the engine to switch proxies live.'
       : 'No configuration applied yet. Build or import Revision 1 to configure proxy groups.',
     yaml: !input.canReadDetail
       ? 'Configuration detail requires Administer.'
@@ -999,4 +1015,396 @@ export function getOverviewTrafficLabel(
   if (traffic === 'Tun') return 'Tunnel'
   if (traffic === 'SystemProxy') return 'System proxy'
   return activeRevision === 0 ? 'Not configured' : 'Traffic mode unavailable'
+}
+
+export function formatShellArg(value: string): string {
+  return /^[A-Za-z0-9._:/@-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`
+}
+
+export function formatSelectProxyCommand(groupName: string, proxyName: string): string {
+  return `switchboard network routing select ${formatShellArg(groupName)} ${formatShellArg(proxyName)}`
+}
+
+export function formatSelectGlobalCommand(target: string): string {
+  return `switchboard network routing global select ${formatShellArg(target)}`
+}
+
+export type ProxyGroupDraftStatus = 'clean' | 'modified' | 'removed' | 'draft-only' | 'stopped'
+
+export type ProxyGroupPanelEntry =
+  | {
+      source: 'live'
+      key: string
+      name: string
+      kind: ProxyGroupKind
+      live: ProxyGroupSummaryDto
+      configured: GroupFields | null
+      switchable: boolean
+      memberCount: number
+      draftStatus: ProxyGroupDraftStatus
+    }
+  | {
+      source: 'configured'
+      key: string
+      name: string
+      kind: ProxyGroupKind
+      live: null
+      configured: GroupFields
+      switchable: false
+      memberCount: number
+      draftStatus: 'draft-only' | 'stopped'
+    }
+
+function proxyGroupKindName(kind: GroupFields['kind']): ProxyGroupKind {
+  switch (kind) {
+    case e.ProxyGroupKind.Select: return 'Select'
+    case e.ProxyGroupKind.UrlTest: return 'UrlTest'
+    case e.ProxyGroupKind.Fallback: return 'Fallback'
+    case e.ProxyGroupKind.LoadBalance: return 'LoadBalance'
+  }
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((item, i) => item === b[i])
+}
+
+function proxyGroupsEqual(a: GroupFields, b: GroupFields): boolean {
+  return a.kind === b.kind
+    && sameStringList(a.proxies, b.proxies)
+    && sameStringList(a.useProviders, b.useProviders)
+    && a.healthCheckUrl === b.healthCheckUrl
+    && a.healthCheckIntervalSeconds === b.healthCheckIntervalSeconds
+    && a.healthCheckTimeoutMs === b.healthCheckTimeoutMs
+    && a.lazy === b.lazy
+    && a.loadBalanceStrategy === b.loadBalanceStrategy
+}
+
+export function buildProxyGroupPanelEntries(input: {
+  liveGroups: readonly ProxyGroupSummaryDto[]
+  configuredGroups: readonly GroupFields[]
+  activeGroups?: readonly GroupFields[] | null
+  hasActiveRevision: boolean
+}): ProxyGroupPanelEntry[] {
+  const configuredByName = new Map<string, GroupFields>()
+  for (const group of input.configuredGroups) {
+    if (group.name && !configuredByName.has(group.name)) configuredByName.set(group.name, group)
+  }
+
+  const activeByName = input.activeGroups
+    ? new Map(input.activeGroups.filter(g => Boolean(g.name)).map(g => [g.name, g]))
+    : null
+
+  const liveNames = new Set<string>()
+  const entries: ProxyGroupPanelEntry[] = []
+
+  for (const live of input.liveGroups) {
+    liveNames.add(live.name)
+    const configured = configuredByName.get(live.name) ?? null
+    const active = activeByName?.get(live.name) ?? null
+    let draftStatus: ProxyGroupDraftStatus = 'clean'
+    if (activeByName !== null) {
+      if (configured === null && active !== null) draftStatus = 'removed'
+      else if (configured !== null && active !== null && !proxyGroupsEqual(active, configured)) draftStatus = 'modified'
+    }
+    entries.push({
+      source: 'live',
+      key: `live:${live.id}`,
+      name: live.name,
+      kind: live.kind,
+      live,
+      configured,
+      switchable: live.kind === 'Select' && live.candidates.length > 1,
+      memberCount: live.candidates.length,
+      draftStatus,
+    })
+  }
+
+  for (const group of input.configuredGroups) {
+    if (group.name && liveNames.has(group.name)) continue
+    const draftStatus: 'draft-only' | 'stopped' = !input.hasActiveRevision || (activeByName !== null && !activeByName.has(group.name))
+      ? 'draft-only'
+      : 'stopped'
+    entries.push({
+      source: 'configured',
+      key: `cfg:${group.id}`,
+      name: group.name,
+      kind: proxyGroupKindName(group.kind),
+      live: null,
+      configured: group,
+      switchable: false,
+      memberCount: group.proxies.length,
+      draftStatus,
+    })
+  }
+
+  return entries
+}
+
+export type ProxyGroupConfigDraftStatus = 'clean' | 'modified' | 'draft-only' | 'removed'
+
+export interface ProxyGroupConfigEntry {
+  id: string
+  name: string
+  kind: ProxyGroupKind
+  strategyLabel: string
+  proxies: readonly string[]
+  useProviders: readonly string[]
+  healthCheckConfigured: boolean
+  group: GroupFields
+  draftStatus: ProxyGroupConfigDraftStatus
+}
+
+export function buildProxyGroupConfigEntries(input: {
+  configuredGroups: readonly GroupFields[]
+  activeGroups?: readonly GroupFields[] | null
+  hasActiveRevision: boolean
+}): ProxyGroupConfigEntry[] {
+  const activeById = input.activeGroups
+    ? new Map(input.activeGroups.map(g => [g.id, g]))
+    : null
+  const configuredIds = new Set<string>()
+  const entries: ProxyGroupConfigEntry[] = []
+
+  for (const group of input.configuredGroups) {
+    configuredIds.add(group.id)
+    const active = activeById?.get(group.id) ?? null
+    let draftStatus: ProxyGroupConfigDraftStatus = 'clean'
+    if (!input.hasActiveRevision || (activeById !== null && active === null)) {
+      draftStatus = 'draft-only'
+    } else if (active !== null && (active.name !== group.name || !proxyGroupsEqual(active, group))) {
+      draftStatus = 'modified'
+    }
+    entries.push({
+      id: group.id,
+      name: group.name,
+      kind: proxyGroupKindName(group.kind),
+      strategyLabel: proxyGroupKindHint(group.kind).label,
+      proxies: group.proxies,
+      useProviders: group.useProviders,
+      healthCheckConfigured: Boolean(group.healthCheckUrl),
+      group,
+      draftStatus,
+    })
+  }
+
+  for (const active of input.activeGroups ?? []) {
+    if (configuredIds.has(active.id)) continue
+    entries.push({
+      id: active.id,
+      name: active.name,
+      kind: proxyGroupKindName(active.kind),
+      strategyLabel: proxyGroupKindHint(active.kind).label,
+      proxies: active.proxies,
+      useProviders: active.useProviders,
+      healthCheckConfigured: Boolean(active.healthCheckUrl),
+      group: active,
+      draftStatus: 'removed',
+    })
+  }
+
+  return entries
+}
+
+export type ProxyDraftStatus = 'clean' | 'modified' | 'draft-only' | 'removed'
+export type ProxyCredentialStatus = 'saved' | 'staged' | 'optional' | 'required' | 'removing'
+
+export interface ProxyPanelEntry {
+  id: string
+  name: string
+  protocolLabel: string
+  server: string
+  port: number
+  exit: ExitFields
+  groupNames: string[]
+  credentialStatus: ProxyCredentialStatus
+  draftStatus: ProxyDraftStatus
+}
+
+function proxyPublicSignature(exit: ExitFields): string {
+  return JSON.stringify({ ...exit, hasSecret: false })
+}
+
+function proxyCredentialStatus(exit: ExitFields, secretChanges: SecretChangeDto[]): ProxyCredentialStatus {
+  const change = changeFor(secretChanges, 'Exit', exit.id)
+  if (change?.action === 'Replace') return 'staged'
+  if (change?.action === 'Remove') return 'removing'
+  if (exit.hasSecret) return 'saved'
+  const optional = exit.protocol === e.ExitProtocol.Http || exit.protocol === e.ExitProtocol.Socks5
+  return optional ? 'optional' : 'required'
+}
+
+export function buildProxyPanelEntries(input: {
+  configuredExits: readonly ExitFields[]
+  activeExits?: readonly ExitFields[] | null
+  proxyGroups: readonly GroupFields[]
+  secretChanges: readonly SecretChangeDto[]
+  hasActiveRevision: boolean
+}): ProxyPanelEntry[] {
+  const mutableChanges = [...input.secretChanges]
+  const activeById = input.activeExits
+    ? new Map(input.activeExits.map(x => [x.id, x]))
+    : null
+  const configuredIds = new Set<string>()
+  const entries: ProxyPanelEntry[] = []
+
+  for (const exit of input.configuredExits) {
+    configuredIds.add(exit.id)
+    const active = activeById?.get(exit.id) ?? null
+    const change = changeFor(mutableChanges, 'Exit', exit.id)
+    const hasSecretEdit = change !== undefined && change.action !== 'Keep'
+    let draftStatus: ProxyDraftStatus = 'clean'
+    if (!input.hasActiveRevision || (activeById !== null && active === null)) {
+      draftStatus = 'draft-only'
+    } else if (active !== null && (proxyPublicSignature(active) !== proxyPublicSignature(exit) || hasSecretEdit)) {
+      draftStatus = 'modified'
+    }
+    const groupNames = exit.name
+      ? input.proxyGroups.filter(g => Boolean(g.name) && g.proxies.includes(exit.name)).map(g => g.name)
+      : []
+    entries.push({
+      id: exit.id,
+      name: exit.name,
+      protocolLabel: protocolDisplay[exit.protocol],
+      server: exit.server,
+      port: exit.port,
+      exit,
+      groupNames,
+      credentialStatus: proxyCredentialStatus(exit, mutableChanges),
+      draftStatus,
+    })
+  }
+
+  for (const active of input.activeExits ?? []) {
+    if (configuredIds.has(active.id)) continue
+    entries.push({
+      id: active.id,
+      name: active.name,
+      protocolLabel: protocolDisplay[active.protocol],
+      server: active.server,
+      port: active.port,
+      exit: active,
+      groupNames: [],
+      credentialStatus: proxyCredentialStatus(active, []),
+      draftStatus: 'removed',
+    })
+  }
+
+  return entries
+}
+
+export type ActiveRoutingScope = {
+  mode: 'Rule' | 'Global' | 'Direct'
+  target: string | null
+  targetKind: 'group' | 'proxy' | 'other' | null
+  activeGroupNames: ReadonlySet<string>
+  activeProxyNames: ReadonlySet<string>
+  groupsBypassed: boolean
+  proxiesBypassed: boolean
+  rulesBypassed: boolean
+}
+
+export function computeActiveRoutingScope(input: {
+  mode: 'Rule' | 'Global' | 'Direct'
+  target: string | null
+  groups: readonly { name: string; members: readonly string[] }[]
+  proxyNames: readonly string[]
+}): ActiveRoutingScope {
+  const groupMap = new Map<string, readonly string[]>()
+  for (const group of input.groups) {
+    if (group.name) groupMap.set(group.name, group.members)
+  }
+  const proxySet = new Set(input.proxyNames.filter(Boolean))
+
+  if (input.mode === 'Rule') {
+    return {
+      mode: 'Rule',
+      target: null,
+      targetKind: null,
+      activeGroupNames: new Set(groupMap.keys()),
+      activeProxyNames: proxySet,
+      groupsBypassed: false,
+      proxiesBypassed: false,
+      rulesBypassed: false,
+    }
+  }
+
+  if (input.mode === 'Direct') {
+    return {
+      mode: 'Direct',
+      target: null,
+      targetKind: null,
+      activeGroupNames: new Set(),
+      activeProxyNames: new Set(),
+      groupsBypassed: true,
+      proxiesBypassed: true,
+      rulesBypassed: true,
+    }
+  }
+
+  const target = input.target?.trim() || null
+  if (!target) {
+    return {
+      mode: 'Global',
+      target: null,
+      targetKind: null,
+      activeGroupNames: new Set(),
+      activeProxyNames: new Set(),
+      groupsBypassed: false,
+      proxiesBypassed: false,
+      rulesBypassed: true,
+    }
+  }
+
+  if (groupMap.has(target)) {
+    const activeGroupNames = new Set<string>()
+    const activeProxyNames = new Set<string>()
+    const stack = [target]
+    while (stack.length > 0) {
+      const current = stack.pop()
+      if (!current || activeGroupNames.has(current)) continue
+      activeGroupNames.add(current)
+      const members = groupMap.get(current) ?? []
+      for (const member of members) {
+        if (groupMap.has(member)) {
+          if (!activeGroupNames.has(member)) stack.push(member)
+        } else if (proxySet.has(member)) {
+          activeProxyNames.add(member)
+        }
+      }
+    }
+    return {
+      mode: 'Global',
+      target,
+      targetKind: 'group',
+      activeGroupNames,
+      activeProxyNames,
+      groupsBypassed: false,
+      proxiesBypassed: false,
+      rulesBypassed: true,
+    }
+  }
+
+  if (proxySet.has(target)) {
+    return {
+      mode: 'Global',
+      target,
+      targetKind: 'proxy',
+      activeGroupNames: new Set(),
+      activeProxyNames: new Set([target]),
+      groupsBypassed: true,
+      proxiesBypassed: false,
+      rulesBypassed: true,
+    }
+  }
+
+  return {
+    mode: 'Global',
+    target,
+    targetKind: 'other',
+    activeGroupNames: new Set(),
+    activeProxyNames: new Set(),
+    groupsBypassed: true,
+    proxiesBypassed: true,
+    rulesBypassed: true,
+  }
 }

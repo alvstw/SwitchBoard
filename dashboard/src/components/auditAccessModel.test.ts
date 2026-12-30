@@ -59,6 +59,10 @@ void test('auditEntrySummary prefers stored detail and falls back to readable ta
     auditEntrySummary(fullEntry({ actionKind: 'BaselineApproved', target: 'machine-baseline' })),
     'Approved machine baseline',
   )
+  assert.equal(
+    auditEntrySummary(fullEntry({ actionKind: 'ProxySelected', target: 'global-routing' })),
+    'Updated global routing',
+  )
 })
 
 void test('filterAuditEntries filters by outcome and matches sequence, labels, actor, target, and detail', () => {

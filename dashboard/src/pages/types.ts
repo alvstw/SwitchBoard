@@ -6,7 +6,7 @@ export type Navigate = (destination: Destination) => void
 export interface StagedSetupDraft {
   config: ConfigSnapshot
   changes: SecretChangeDto[]
-  initialTab?: 'rules' | 'groups' | 'exits' | 'settings'
+  openModal?: 'proxy' | 'settings-providers'
   notice?: string[]
 }
 

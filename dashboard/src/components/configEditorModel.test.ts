@@ -131,3 +131,35 @@ void test('draft routing only infers a single static member and refuses ambiguou
   group.name = 'Exit 1'
   assert.equal(draftPaths(config, 4), null)
 })
+
+void test('parseSnapshot preserves legacy basic without globalTarget and rejects extra keys', () => {
+  const legacy = sample()
+  const rawLegacy = JSON.stringify(legacy)
+  const parsedLegacy = parseSnapshot(rawLegacy)
+  assert.ok(parsedLegacy)
+  assert.equal(parsedLegacy.basic.globalTarget, undefined)
+  assert.equal(JSON.stringify(parsedLegacy), rawLegacy)
+  assert.deepEqual(computeConfigDiff(legacy, parsedLegacy, []), [])
+
+  const withTarget = { ...legacy, basic: { ...legacy.basic, mode: e.RoutingMode.Global, globalTarget: 'Main' } }
+  const parsedTarget = parseSnapshot(JSON.stringify(withTarget))
+  assert.ok(parsedTarget)
+  assert.equal(parsedTarget.basic.globalTarget, 'Main')
+  assert.deepEqual(
+    computeConfigDiff(parsedLegacy, parsedTarget, []).map(d => d.description),
+    ['basic.mode · Rule → Global', 'basic.globalTarget · null → "Main"'],
+  )
+  assert.deepEqual(
+    computeConfigDiff(parsedTarget, parsedLegacy, []).map(d => d.description),
+    ['basic.mode · Global → Rule', 'basic.globalTarget · "Main" → null'],
+  )
+
+  const extra = { ...legacy, basic: { ...legacy.basic, unexpected: 'x' } }
+  assert.equal(parseSnapshot(JSON.stringify(extra)), null)
+
+  const draftGlobal = draftPaths(withTarget, 5)
+  assert.ok(draftGlobal?.globalRouting)
+  assert.equal(draftGlobal.routingMode, 'Global')
+  assert.equal(draftGlobal.globalRouting.configuredTarget, 'Main')
+  assert.equal(draftGlobal.globalRouting.resolvedExit, 'Exit 1')
+})

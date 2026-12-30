@@ -1938,6 +1938,40 @@ public sealed class RootSupervisorCoordinatorTests
         return new(new ConfigSubmitRevisionRequest(number, expectedActiveRevision, compiled.PayloadSha256Hex, snapshot), compiled.Payload);
     }
 
+    [Fact]
+    public async Task RevisionStoreReadsVerifiedLegacyGlobalSnapshotWhileCompileCandidateRejectsIt()
+    {
+        await using var supervisor = new Supervisor();
+        var ruleCandidate = GuardTunnelRevision(1, 0, blockIpv6: false, "198.18.0.0/16", GuardFaultPolicy.HoldUntilUnseal, 30);
+        var legacySnapshot = ruleCandidate.Request.CanonicalSnapshotJson
+            .Replace("\"mode\":1,", "\"mode\":2,", StringComparison.Ordinal);
+        var legacyYaml = ruleCandidate.ExpectedYaml
+            .Replace("mode: rule", "mode: global", StringComparison.Ordinal);
+        Assert.DoesNotContain("globalTarget", legacySnapshot, StringComparison.Ordinal);
+
+        var store = new RevisionStore(supervisor.Layout, supervisor.Files);
+        var refused = store.CompileCandidate(
+            legacySnapshot,
+            resolvedSecrets: null,
+            PrivateFiles.Digest(Encoding.UTF8.GetBytes(legacyYaml)),
+            previous: null);
+        Assert.True(refused.IsFailure);
+        Assert.IsType<ValidationFailedError>(refused.Error);
+
+        var revDir = supervisor.Layout.RevisionDir(1);
+        supervisor.Files.EnsureDirectory(revDir);
+        var yamlBytes = Encoding.UTF8.GetBytes(legacyYaml);
+        var snapshotBytes = Encoding.UTF8.GetBytes(legacySnapshot);
+        supervisor.Files.PlaceFileAtomically(supervisor.Layout.RevisionConfigPath(1), yamlBytes);
+        supervisor.Files.PlaceFileAtomically(revDir + "/sha256", Encoding.ASCII.GetBytes(PrivateFiles.Digest(yamlBytes)));
+        supervisor.Files.PlaceFileAtomically(supervisor.Layout.RevisionSnapshotPath(1), snapshotBytes);
+        supervisor.Files.PlaceFileAtomically(supervisor.Layout.RevisionSnapshotPinPath(1), Encoding.ASCII.GetBytes(PrivateFiles.Digest(snapshotBytes)));
+
+        var verified = store.ReadVerifiedRevision(1);
+        Assert.Equal(RoutingMode.Global, verified.Configuration.Basic.Mode);
+        Assert.Null(verified.Configuration.Basic.GlobalTarget);
+    }
+
     private static void Ok(IpcResponseFrame response)
     {
         Assert.True(response.Ok, response.Error?.Code.ToString());

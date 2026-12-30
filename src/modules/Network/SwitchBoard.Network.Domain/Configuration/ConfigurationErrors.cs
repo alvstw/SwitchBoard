@@ -95,6 +95,16 @@ public sealed record DanglingProxyTargetError(string Source, string Target)
         ErrorCode.ValidationFailed,
         $"Target '{Target}' referenced by {Source} does not match any exit, proxy group, DIRECT, or REJECT.");
 
+public sealed record GlobalTargetRequiredError()
+    : Error(
+        ErrorCode.ValidationFailed,
+        "Global routing mode requires a configured proxy group or proxy as basic.globalTarget.");
+
+public sealed record GlobalTargetNotAllowedError(string Target)
+    : Error(
+        ErrorCode.ValidationFailed,
+        $"Global routing target '{Target}' must be a configured proxy group or proxy (use Direct routing mode for direct traffic).");
+
 public sealed record DanglingProviderReferenceError(string Source, string ProviderName)
     : Error(
         ErrorCode.ValidationFailed,

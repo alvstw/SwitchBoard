@@ -41,6 +41,7 @@ function describeFallbackTarget(target: string): string {
   if (target === 'network-config:previous-good') return 'previous good configuration'
   if (target.startsWith('network-config:rev-')) return 'configuration revision ' + target.slice('network-config:rev-'.length)
   if (target.startsWith('proxy-group:')) return 'proxy group ' + target.slice('proxy-group:'.length)
+  if (target === 'global-routing') return 'global routing'
   if (target.startsWith('access-token:')) return 'access token ' + target.slice('access-token:'.length)
   if (target.startsWith('recovery-mode:')) return 'recovery mode ' + target.slice('recovery-mode:'.length)
   if (target === 'recovery:RecoveryModeOff') return 'recovery mode Off'

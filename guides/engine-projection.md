@@ -58,7 +58,7 @@ Every key in `MihomoProjectionWhitelist.StaticSchemas` is exact-case matched (`S
 | `sniffer` | Mapping (`SnifferSchema`) | `Sniffer` | Keys: `enable`, `force-dns-mapping`, `parse-pure-ip`, `override-destination`, `sniff` (`HTTP`, `TLS`, `QUIC` -> `ports`, `override-destination`), `skip-domain`, `force-domain`. |
 | `proxies` | Sequence of mappings (`ProxyItemSchema`) | `Exits` + in-memory secrets | Restricted per `type` via `MihomoProjectionWhitelist.ProxyAllowedKeysByType`. |
 | `proxy-providers` | Map -> `ProxyProviderEntrySchema` | `ProxyProviders` | Keys: `type` (must be `file`), `path` (confined under provider root), `health-check` (`enable`, `url`, `interval`, `lazy`). |
-| `proxy-groups` | Sequence of mappings (`ProxyGroupItemSchema`) | `ProxyGroups` | Keys: `name`, `type`, `proxies`, `use`, `url`, `interval`, `timeout`, `lazy`, `strategy`. |
+| `proxy-groups` | Sequence of mappings (`ProxyGroupItemSchema`) | `ProxyGroups` (+ managed `GLOBAL` in Global mode) | Keys: `name`, `type`, `proxies`, `use`, `url`, `interval`, `timeout`, `lazy`, `strategy`. User groups cannot be named `GLOBAL`. When `Basic.Mode == Global`, `MihomoConfigCompiler` synthesizes a `select` group named `GLOBAL` listing `Basic.GlobalTarget` first followed by all configured groups and exits (no `DIRECT`/`REJECT`/`use:`), keeping Global routing strictly inside existing whitelisted keys. |
 | `rule-providers` | Map -> `RuleProviderEntrySchema` | `RuleProviders` | Keys: `type` (must be `file`), `behavior`, `format`, `path` (confined under provider root). |
 | `rules` | Sequence of scalars | `Rules` | Quoted leaf and compound rules (`AND`/`OR`/`NOT`, depth <= 8). |
 

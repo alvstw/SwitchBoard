@@ -237,9 +237,9 @@ public sealed class ApplicationServicesTests
     [InlineData("127.0.0.1", RoutingMode.Rule, RouteTraceOutcome.LocalBypass)]
     [InlineData("10.0.0.1", RoutingMode.Rule, RouteTraceOutcome.LocalBypass)]
     [InlineData("foo.localhost", RoutingMode.Rule, RouteTraceOutcome.LocalBypass)]
+    [InlineData("127.0.0.1", RoutingMode.Global, RouteTraceOutcome.LocalBypass)]
     [InlineData("git.example.com", RoutingMode.Direct, RouteTraceOutcome.ModeInapplicable)]
-    [InlineData("git.example.com", RoutingMode.Global, RouteTraceOutcome.ModeInapplicable)]
-    public async Task TraceBypassesLocalAddressesAndNonRuleModes(string input, RoutingMode mode, RouteTraceOutcome expected)
+    public async Task TraceBypassesLocalAddressesAndDirectMode(string input, RoutingMode mode, RouteTraceOutcome expected)
     {
         await using var app = DaemonSandbox.Offline();
         var request = new RouteTraceRequestDto(input, DraftCanonicalSnapshotJson: app.Snapshot(mode));
@@ -250,6 +250,21 @@ public sealed class ApplicationServicesTests
         Assert.Empty(trace.EvaluatedSteps);
         Assert.False(File.Exists(app.StorePath));
         Assert.Equal(0, app.Runtime.Events.CurrentWatermark.Sequence);
+    }
+
+    [Fact]
+    public async Task TraceResolvesGlobalRoutingTargetWithoutEvaluatingOrderedRules()
+    {
+        await using var app = DaemonSandbox.Offline();
+        var request = new RouteTraceRequestDto("git.example.com", DraftCanonicalSnapshotJson: app.Snapshot(RoutingMode.Global));
+        var trace = (await app.Runtime.Bus.SendAsync(new TraceRouteCommand(request))).Value;
+        Assert.Equal(RoutingMode.Global, trace.RoutingMode);
+        Assert.Equal(RouteTraceOutcome.Matched, trace.Outcome);
+        Assert.Null(trace.WinningRuleIndex);
+        Assert.Empty(trace.EvaluatedSteps);
+        Assert.Equal(["Work"], trace.GroupChain);
+        Assert.Contains("LiveGlobalSelection", trace.MissingEvidence);
+        Assert.Equal(0, trace.EngineGeneration);
     }
 
     [Fact]
@@ -378,6 +393,203 @@ public sealed class ApplicationServicesTests
         public ControlActionKind ActionKind => ControlActionKind.RecoveryModeChanged;
         public string Target => "recovery-mode:Watch";
         public string? DescribeAuditDetail(object? outcome, Error? failure) => detail;
+    }
+
+    [Fact]
+    public async Task GlobalRoutingEndpointsSyncOnApplyAndEnforceModeTargetAndPermissions()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        var admin = await app.IssueAsync(Administer);
+        var operate = await app.IssueAsync(Operate);
+        var observe = await app.IssueAsync(Observe);
+
+        // Rule mode active: live Global switch must be refused.
+        await app.ConfigureAsync(admin);
+        var inactive = await app.SendAsync(HttpMethod.Put, "/v1/network/routing/global", operate, new { target = "Work" });
+        Assert.Equal(System.Net.HttpStatusCode.UnprocessableEntity, inactive.StatusCode);
+
+        // Apply Global mode: post-commit sync pushes GlobalTarget to engine GLOBAL selector.
+        var applyGlobal = await app.JsonAsync(
+            HttpMethod.Put,
+            "/v1/network/config",
+            admin,
+            new
+            {
+                clientRequestKey = "global-1",
+                expectedActiveRevision = 1,
+                summary = "Switch to Global",
+                canonicalSnapshotJson = app.Snapshot(RoutingMode.Global),
+            },
+            System.Net.HttpStatusCode.Accepted);
+        Assert.Equal("Committed", applyGlobal.GetProperty("outcome").GetString());
+        Assert.Equal("Work", app.Engine.GlobalSelected);
+        Assert.True(app.Engine.GlobalSelectCalls >= 1);
+
+        var configSummary = await app.JsonAsync(HttpMethod.Get, "/v1/network/config", observe);
+        Assert.Equal("Work", configSummary.GetProperty("globalTarget").GetString());
+
+        var globalState = await app.JsonAsync(HttpMethod.Get, "/v1/network/routing/global", observe);
+        Assert.Equal("Global", globalState.GetProperty("routingMode").GetString());
+        Assert.Equal("Work", globalState.GetProperty("configuredTarget").GetString());
+        Assert.Equal("Work", globalState.GetProperty("selectedTarget").GetString());
+        Assert.Equal("Observed", globalState.GetProperty("selectionSource").GetString());
+
+        // Observe cannot mutate live Global selection.
+        var forbidden = await app.SendAsync(HttpMethod.Put, "/v1/network/routing/global", observe, new { target = "Tokyo 01" });
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden, forbidden.StatusCode);
+
+        // Built-in / unknown targets are refused.
+        foreach (var (bad, expectedStatus) in new[]
+        {
+            ("DIRECT", System.Net.HttpStatusCode.BadRequest),
+            ("REJECT", System.Net.HttpStatusCode.BadRequest),
+            ("PASS", System.Net.HttpStatusCode.BadRequest),
+            ("GLOBAL", System.Net.HttpStatusCode.BadRequest),
+            ("Unknown", System.Net.HttpStatusCode.UnprocessableEntity),
+        })
+        {
+            var refused = await app.SendAsync(HttpMethod.Put, "/v1/network/routing/global", operate, new { target = bad });
+            Assert.Equal(expectedStatus, refused.StatusCode);
+        }
+
+        // Map includes GlobalRouting and selection version increments on live switch.
+        var beforeMap = (await app.Runtime.Bus.SendAsync(new GetRoutingMapQuery(Administer))).Value;
+        Assert.NotNull(beforeMap.GlobalRouting);
+        Assert.Equal("Work", beforeMap.GlobalRouting.SelectedTarget);
+
+        var switched = await app.JsonAsync(HttpMethod.Put, "/v1/network/routing/global", operate, new { target = "Tokyo 01" });
+        Assert.Equal("Tokyo 01", switched.GetProperty("selectedTarget").GetString());
+        Assert.Equal("Tokyo 01", switched.GetProperty("resolvedExit").GetString());
+        Assert.Equal("Observed", switched.GetProperty("selectionSource").GetString());
+        Assert.NotNull(switched.GetProperty("manualOverridePauseUntilUtc").GetString());
+
+        var auditRows = (await new SqliteControlAuditRepository(new StorageLocation(app.StorePath), app.Clock).QueryAsync(0, 100)).Value;
+        var globalAudit = auditRows.Where(row => row.Target == "global-routing").ToList();
+        Assert.Contains(globalAudit, row => row.Succeeded && row.Detail is not null && row.Detail.Contains("target=Tokyo 01", StringComparison.Ordinal));
+        var failedGlobal = globalAudit.Where(row => !row.Succeeded).ToList();
+        Assert.NotEmpty(failedGlobal);
+        Assert.All(failedGlobal, row =>
+        {
+            Assert.NotNull(row.Detail);
+            Assert.Contains("select global target failed.", row.Detail, StringComparison.Ordinal);
+            Assert.DoesNotContain("Unknown", row.Detail, StringComparison.Ordinal);
+        });
+
+        var afterMap = (await app.Runtime.Bus.SendAsync(new GetRoutingMapQuery(Administer))).Value;
+        Assert.Equal("Tokyo 01", afterMap.GlobalRouting?.SelectedTarget);
+        Assert.True(afterMap.SelectionVersion > beforeMap.SelectionVersion);
+
+        // Active trace must reflect the live Global switch, not the stale configured default.
+        var trace = await app.JsonAsync(HttpMethod.Post, "/v1/network/routing/trace", admin, new { input = "git.example.com" });
+        Assert.Equal("Global", trace.GetProperty("routingMode").GetString());
+        Assert.Equal("Matched", trace.GetProperty("outcome").GetString());
+        Assert.Equal("Tokyo 01", trace.GetProperty("resolvedDestination").GetString());
+        Assert.Equal(0, trace.GetProperty("groupChain").GetArrayLength());
+
+        // Rollback to Global rev 2 syncs and reads back its GlobalTarget.
+        var callsBeforeReconcile = app.Engine.GlobalSelectCalls;
+        var observationsBeforeReconcile = app.Engine.Observations;
+        var applySecond = await app.JsonAsync(
+            HttpMethod.Put,
+            "/v1/network/config",
+            admin,
+            new
+            {
+                clientRequestKey = "global-2",
+                expectedActiveRevision = 2,
+                summary = "Switch to Global rev 3",
+                canonicalSnapshotJson = app.Snapshot(RoutingMode.Rule),
+            },
+            System.Net.HttpStatusCode.Accepted);
+        Assert.Equal("Committed", applySecond.GetProperty("outcome").GetString());
+        var rollback = await app.JsonAsync(
+            HttpMethod.Post,
+            "/v1/network/config/rollback",
+            admin,
+            new { clientRequestKey = "global-rb", expectedActiveRevision = 3, targetRevision = 2 },
+            System.Net.HttpStatusCode.Accepted);
+        Assert.Equal("RolledBack", rollback.GetProperty("outcome").GetString());
+        Assert.Equal("Work", app.Engine.GlobalSelected);
+        Assert.True(app.Engine.GlobalSelectCalls > callsBeforeReconcile);
+        Assert.True(app.Engine.Observations > observationsBeforeReconcile);
+
+        // Startup reconciliation promotes a diverged Global revision and syncs/reads back its GlobalTarget.
+        await app.JsonAsync(HttpMethod.Put, "/v1/network/routing/global", operate, new { target = "Tokyo 01" });
+        Assert.Equal("Tokyo 01", app.Engine.GlobalSelected);
+        var diverge = new StoreMigrator(new StorageLocation(app.StorePath), [new DivergeActiveRevision()], app.Clock);
+        Assert.True((await diverge.MigrateAsync()).IsSuccess);
+        var callsBeforeStartupReconcile = app.Engine.GlobalSelectCalls;
+        var observationsBeforeStartupReconcile = app.Engine.Observations;
+        var reconciled = await app.Runtime.Bus.SendAsync(new ReconcileNetworkStartupCommand());
+        Assert.True(reconciled.IsSuccess, reconciled.IsFailure ? reconciled.Error.Message : null);
+        Assert.Equal("Work", app.Engine.GlobalSelected);
+        Assert.True(app.Engine.GlobalSelectCalls > callsBeforeStartupReconcile);
+        Assert.True(app.Engine.Observations > observationsBeforeStartupReconcile);
+        var reconciledConfig = await app.JsonAsync(HttpMethod.Get, "/v1/network/config", observe);
+        Assert.Equal(2, reconciledConfig.GetProperty("activeRevision").GetInt64());
+    }
+
+    [Fact]
+    public async Task LegacyActiveGlobalRoutingReadsDirectAndTracesInconclusiveWhenUnobserved()
+    {
+        await using var app = await DaemonSandbox.StartAsync();
+        var admin = await app.IssueAsync(Administer);
+        var observe = await app.IssueAsync(Observe);
+        await app.ConfigureAsync(admin);
+
+        // Simulate an upgraded alpha.13 database whose active revision is Global without globalTarget.
+        var migrate = new StoreMigrator(new StorageLocation(app.StorePath), [new RewriteRev1ToLegacyGlobal()], app.Clock);
+        Assert.True((await migrate.MigrateAsync()).IsSuccess);
+        app.Engine.GlobalMembersOverride = ["DIRECT", "REJECT", "Work", "Tokyo 01", "Singapore 01"];
+        app.Engine.SetGlobalSelected("DIRECT");
+
+        var groups = await app.JsonAsync(HttpMethod.Get, "/v1/network/routing/groups", observe);
+        Assert.Single(groups.EnumerateArray());
+
+        var map = await app.JsonAsync(HttpMethod.Get, "/v1/network/routing/map", observe);
+        var mapGlobal = map.GetProperty("globalRouting");
+        Assert.Equal("DIRECT", mapGlobal.GetProperty("selectedTarget").GetString());
+        Assert.Equal("Direct", mapGlobal.GetProperty("resolutionStatus").GetString());
+        Assert.Equal("Observed", mapGlobal.GetProperty("selectionSource").GetString());
+
+        var globalState = await app.JsonAsync(HttpMethod.Get, "/v1/network/routing/global", observe);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, globalState.GetProperty("configuredTarget").ValueKind);
+        Assert.Equal("DIRECT", globalState.GetProperty("selectedTarget").GetString());
+        Assert.Equal("DIRECT", globalState.GetProperty("resolvedExit").GetString());
+        Assert.Equal("Direct", globalState.GetProperty("resolutionStatus").GetString());
+        Assert.Equal("Observed", globalState.GetProperty("selectionSource").GetString());
+
+        var trace = await app.JsonAsync(HttpMethod.Post, "/v1/network/routing/trace", admin, new { input = "git.example.com" });
+        Assert.Equal("Matched", trace.GetProperty("outcome").GetString());
+        Assert.Equal("DIRECT", trace.GetProperty("resolvedDestination").GetString());
+        Assert.Equal("Direct", trace.GetProperty("destinationStatus").GetString());
+        Assert.Equal(0, trace.GetProperty("missingEvidence").GetArrayLength());
+
+        app.Engine.HideGlobalSelector = true;
+        var unobserved = await app.JsonAsync(HttpMethod.Post, "/v1/network/routing/trace", admin, new { input = "git.example.com" });
+        Assert.Equal("Inconclusive", unobserved.GetProperty("outcome").GetString());
+        Assert.Contains("LiveGlobalSelection", unobserved.GetProperty("missingEvidence").EnumerateArray().Select(e => e.GetString()));
+    }
+
+    private sealed class DivergeActiveRevision : IStoreMigration
+    {
+        public string OwnerName => "TestReconcile";
+        public int TargetVersion => 1;
+        public IReadOnlyList<string> Statements =>
+        [
+            "UPDATE cfg_revision_state SET active_revision_no = 1 WHERE id = 1;",
+        ];
+    }
+
+    private sealed class RewriteRev1ToLegacyGlobal : IStoreMigration
+    {
+        public string OwnerName => "TestLegacyGlobal";
+        public int TargetVersion => 1;
+        public IReadOnlyList<string> Statements =>
+        [
+            "UPDATE cfg_revisions SET canonical_snapshot_json = replace(canonical_snapshot_json, '\"interfaceName\":null,\"mode\":1,\"ipv6\":false', '\"interfaceName\":null,\"mode\":2,\"ipv6\":false') WHERE revision_no = 1;",
+            "UPDATE cfg_engine_settings SET basic_json = replace(basic_json, '\"mode\":1,\"ipv6\":false', '\"mode\":2,\"ipv6\":false') WHERE id = 1;",
+        ];
     }
 
     private sealed class NoOpAuditAnchor : IAuditAnchorPort

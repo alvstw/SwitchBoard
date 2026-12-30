@@ -6,6 +6,7 @@ using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Contracts.Routing;
 using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Domain.Connectivity;
+using SwitchBoard.Network.Domain.Engine;
 using SwitchBoard.Network.Domain.Routing;
 using SwitchBoard.Network.Internal.Configuration;
 using SwitchBoard.Network.Internal.Connectivity;
@@ -100,6 +101,128 @@ public sealed partial class RoutingHandlers(
         return await supervisor.SelectProxyAsync(name.Value, proxy.Value, ct);
     }
 
+    public async ValueTask<Result<GlobalRoutingStateDto>> GetGlobalRoutingAsync(
+        GetGlobalRoutingQuery query, CancellationToken cancellationToken = default)
+    {
+        var state = await store.GetRevisionStateAsync(cancellationToken);
+        if (state.IsFailure) return state.Error;
+        if (state.Value.ActiveRevisionNumber is not { } revision)
+            return new NotFoundError("No active configuration.");
+        var active = await store.LoadActiveAsync(cancellationToken);
+        if (active.IsFailure) return active.Error;
+        if (active.Value is not { } config) return new NotFoundError("No active configuration.");
+
+        LiveProxyGroupsSnapshot? live = null;
+        DateTimeOffset? observed = null;
+        if (config.Basic.Mode == RoutingMode.Global)
+        {
+            var fenced = await ReadFencedLiveGroupsAsync(revision, cancellationToken);
+            if (fenced.IsFailure) return fenced.Error;
+            live = fenced.Value.Live;
+            observed = fenced.Value.ObservedAtUtc;
+        }
+
+        var current = await store.GetRevisionStateAsync(cancellationToken);
+        if (current.IsFailure) return current.Error;
+        if (current.Value != state.Value) return new ConflictError("Revision changed during Global routing read.");
+
+        var graph = RoutingGraph.Create(config, live);
+        return graph.IsFailure ? graph.Error : graph.Value.BuildGlobalState(config, observed);
+    }
+
+    private async ValueTask<Result<(LiveProxyGroupsSnapshot? Live, DateTimeOffset? ObservedAtUtc, long Generation)>> ReadFencedLiveGroupsAsync(
+        long revision, CancellationToken ct)
+    {
+        var before = await supervisor.GetStatusAsync(ct);
+        if (before.IsFailure && before.Error.Code is not (ErrorCode.Unavailable or ErrorCode.Timeout))
+            return before.Error;
+        var status = before.IsSuccess ? before.Value : null;
+        var generation = status?.EngineGeneration ?? 0;
+        LiveProxyGroupsSnapshot? live = null;
+        DateTimeOffset? observed = null;
+        if (status is { EnginePhase: EnginePhase.Running, InFlightRevision: null } && status.ActiveRevision == revision)
+        {
+            var read = await supervisor.ListProxyGroupsDetailedAsync(ct);
+            if (read.IsFailure && read.Error.Code is not (ErrorCode.Unavailable or ErrorCode.Timeout))
+                return read.Error;
+            if (read.IsSuccess)
+            {
+                live = read.Value;
+                observed = clock.GetUtcNow();
+            }
+
+            // SECURITY INVARIANT: Never join observations from a different engine or revision.
+            var after = await supervisor.GetStatusAsync(ct);
+            if (after.IsFailure) return after.Error;
+            if (after.Value.EngineGeneration != generation || after.Value.ActiveRevision != revision
+                || after.Value.InFlightRevision.HasValue || after.Value.EnginePhase != EnginePhase.Running
+                || after.Value.OperationId != status.OperationId)
+                return new ConflictError("Engine changed during Global routing read.");
+        }
+
+        return (live, observed, generation);
+    }
+
+    public async ValueTask<Result<SelectGlobalTargetResultDto>> SelectGlobalTargetAsync(
+        SelectGlobalTargetCommand command, CancellationToken cancellationToken = default)
+    {
+        await _selectionGate.WaitAsync(cancellationToken);
+        try
+        {
+            Result<SelectGlobalTargetResultDto> observation = new UnavailableError("Global routing selection was not observed.");
+            var result = await monitor.ManualSelectionAsync(async ct =>
+            {
+                if (!ProxyName.Create(command.SelectedTarget).TryGetValue(out var target) || !ValidName(command.SelectedTarget))
+                    return new InvalidValueError("Invalid global routing target name.");
+                var active = await store.LoadActiveAsync(ct);
+                if (active.IsFailure) return active.Error;
+                if (active.Value is not { } config) return new NotFoundError("No active configuration.");
+                if (config.Basic.Mode != RoutingMode.Global)
+                    return new GlobalRoutingInactiveError(config.Basic.Mode);
+                if (target.IsReservedBuiltInName)
+                    return new GlobalTargetNotAllowedError(target.Value);
+                var allowed = config.ProxyGroups.Any(g => string.Equals(g.Name.Value, target.Value, StringComparison.Ordinal))
+                    || config.Exits.Any(e => string.Equals(e.Name.Value, target.Value, StringComparison.Ordinal));
+                if (!allowed)
+                    return new GlobalTargetNotFoundError(target);
+
+                var change = await supervisor.SelectProxyAsync(RoutingGraph.GlobalSelectorName, target.Value, ct);
+                if (change.IsFailure) return change;
+                _lastObservation = null;
+                var version = ++_selectionVersion;
+                var read = await supervisor.ListProxyGroupsDetailedAsync(CancellationToken.None);
+                var now = clock.GetUtcNow();
+                events.Publish(new("network.routing.changed", AccessPermission.Observe, now, "Global routing target changed."));
+                if (read.IsFailure) observation = read.Error;
+                else if (!read.Value.Selected.TryGetValue(RoutingGraph.GlobalSelectorName, out var selected) || selected != target.Value
+                    || !read.Value.Groups.TryGetValue(RoutingGraph.GlobalSelectorName, out var members)
+                    || members.Count > 1024 || !members.Contains(selected, StringComparer.Ordinal))
+                    observation = new ConflictError("The requested Global routing selection was not confirmed.");
+                else
+                {
+                    var graph = RoutingGraph.Create(config, read.Value);
+                    if (graph.IsFailure) observation = graph.Error;
+                    else
+                    {
+                        var route = graph.Value.Resolve(selected);
+                        observation = new SelectGlobalTargetResultDto(
+                            selected,
+                            RoutingSelectionSource.Observed,
+                            route.Destination,
+                            route.Status,
+                            route.Chain,
+                            version,
+                            now,
+                            now + RecoveryFsm.ManualOverridePause);
+                    }
+                }
+                return UnitResult.Success();
+            }, cancellationToken);
+            return result.IsFailure ? result.Error : observation;
+        }
+        finally { _selectionGate.Release(); }
+    }
+
     public async ValueTask<Result<RouteTraceResultDto>> TraceRouteAsync(
         TraceRouteCommand command, CancellationToken cancellationToken = default)
     {
@@ -121,10 +244,23 @@ public sealed partial class RoutingHandlers(
         var active = await store.LoadActiveAsync(cancellationToken);
         if (active.IsFailure) return active.Error;
         if (active.Value is null) return new NotFoundError("No active configuration.");
+        LiveProxyGroupsSnapshot? live = null;
+        long engineGeneration = 0;
+        if (active.Value.Basic.Mode == RoutingMode.Global && revision is { } activeRevision)
+        {
+            var fenced = await ReadFencedLiveGroupsAsync(activeRevision, cancellationToken);
+            if (fenced.IsFailure && fenced.Error.Code is not (ErrorCode.Unavailable or ErrorCode.Timeout))
+                return fenced.Error;
+            if (fenced.IsSuccess)
+            {
+                live = fenced.Value.Live;
+                engineGeneration = fenced.Value.Generation;
+            }
+        }
         var current = await store.GetRevisionStateAsync(cancellationToken);
         if (current.IsFailure) return current.Error;
         if (current.Value != state.Value) return new ConflictError("Revision changed during route tracing.");
-        return RouteTracer.Trace(active.Value, request, revision);
+        return RouteTracer.Trace(active.Value, request, revision, live, engineGeneration);
     }
 
     public async ValueTask<Result<int>> TestExitDelayAsync(

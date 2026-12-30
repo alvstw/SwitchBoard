@@ -226,7 +226,7 @@ public sealed class RevisionStore(RootLayout layout, RootFilesystem files)
         }
 
         var snapshotJson = StrictUtf8.GetString(snapshotBytes);
-        var parsed = CanonicalConfigJsonCodec.Deserialize(snapshotJson, requireCanonicalEncoding: true);
+        var parsed = CanonicalConfigJsonCodec.DeserializeStored(snapshotJson, requireCanonicalEncoding: true);
         if (parsed.IsFailure)
         {
             throw new InvalidDataException("Revision snapshot verification failed.");

@@ -290,9 +290,79 @@ internal sealed partial class LegacyConfiguration
             remoteUrlSecretRef: source.Url, localFilePath: source.Path, refreshIntervalSeconds: source.Interval), fields);
     }
 
-    private ProxyGroupSpec? Group(Fields fields)
+    private List<ProxyGroupSpec> Groups(Fields root)
     {
-        var name = Checked(GroupName.Create(fields.Text("name")), fields, "name");
+        var values = new List<ProxyGroupSpec>();
+        if (_error is not null || root.Sequence("proxy-groups") is not { } items)
+        {
+            return values;
+        }
+
+        if (items.Count > NetworkLimits.MaxProxyGroups)
+        {
+            _error = new CollectionCapExceededError("proxy-groups", items.Count, NetworkLimits.MaxProxyGroups);
+            return values;
+        }
+
+        foreach (var item in items)
+        {
+            var fields = Open(item, "proxy-groups");
+            var rawName = fields.Text("name");
+            if (string.Equals(rawName?.Trim(), "GLOBAL", StringComparison.OrdinalIgnoreCase))
+            {
+                if (_sawLegacyGlobalGroup)
+                {
+                    fields.Reject("name");
+                    break;
+                }
+
+                _sawLegacyGlobalGroup = true;
+                ConsumeLegacyGlobalGroup(fields);
+                if (_error is not null)
+                {
+                    break;
+                }
+
+                continue;
+            }
+
+            if (Group(fields, rawName) is not { } value || _error is not null)
+            {
+                fields.Reject();
+                break;
+            }
+
+            values.Add(value);
+        }
+
+        return values;
+    }
+
+    private void ConsumeLegacyGlobalGroup(Fields fields)
+    {
+        _ = fields.Text("type") switch
+        {
+            "select" or "url-test" or "fallback" or "load-balance" => true,
+            _ => Invalid<bool>(fields, "type"),
+        };
+        var proxies = fields.Values("proxies", ProxyName.Create);
+        _ = fields.Values("use", ProviderName.Create);
+        _ = fields.Optional("url", SafeHttpUrl.Create);
+        _ = fields.Int("interval");
+        _ = fields.Int("timeout");
+        _ = fields.Bool("lazy");
+        _ = fields.Text("strategy");
+        if (_error is not null || proxies is null)
+        {
+            return;
+        }
+
+        _importedGlobalTarget = proxies.FirstOrDefault(static candidate => !candidate.IsReservedBuiltInName);
+    }
+
+    private ProxyGroupSpec? Group(Fields fields, string? rawName)
+    {
+        var name = Checked(GroupName.Create(rawName), fields, "name");
         var kind = fields.Text("type") switch
         {
             "select" => ProxyGroupKind.Select,

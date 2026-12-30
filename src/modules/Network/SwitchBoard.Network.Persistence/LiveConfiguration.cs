@@ -63,7 +63,7 @@ internal static class LiveConfiguration
             Rows(db, "SELECT id, sort_order, rule_json FROM cfg_routing_rules ORDER BY sort_order",
                 MaxRules, r => Decode(r, 2, Json.RuleFields)));
 
-        var configuration = StoredValue.Require(CanonicalConfigJsonCodec.Restore(snapshot));
+        var configuration = StoredValue.Require(CanonicalConfigJsonCodec.RestoreStored(snapshot));
         if (CanonicalConfigJsonCodec.Serialize(configuration) != active.Text(1))
         {
             throw new InvalidDataException();

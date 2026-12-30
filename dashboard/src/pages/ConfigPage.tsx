@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type {
   ApiFailure, ApiResult, ConfigImportPreviewDto, ConfigSnapshot, GeodataKind, GeodataStatusDto,
-  MaterializedAssetDto, NetworkStatusDto, ProvidersStatusDto, RevisionSummary, RollbackRequest,
+  MaterializedAssetDto, ProvidersStatusDto, RevisionSummary, RollbackRequest,
 } from '../api.ts'
 import { ConfigEditor } from '../components/ConfigEditor.tsx'
 import { createClientRequestKey } from '../components/configEditorModel.ts'
 import { parseSnapshot } from '../components/configEditorSchema.ts'
 import { useConfigOperation } from '../components/configOperation.tsx'
-import { getEngineStartState, renderReadableYaml } from '../components/configPresentation.ts'
+import { renderReadableYaml } from '../components/configPresentation.ts'
 import { useReading } from '../components/RoutingMap.tsx'
 import { useSession } from '../frame/SessionContext.tsx'
-import { engineLabels, guardLabels } from '../lib/address.ts'
 import { hasCapability } from '../lib/permissions.ts'
 import { formatUtc } from '../lib/time.ts'
-import { Badge } from '../ui/Badge.tsx'
+import { tips } from '../lib/tooltips.ts'
+import { Badge, ScopeTag } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Card } from '../ui/Card.tsx'
 import { CliHint } from '../ui/CliHint.tsx'
@@ -24,92 +24,13 @@ import { RefusalBanner } from '../ui/RefusalBanner.tsx'
 import { Table } from '../ui/Table.tsx'
 import type { PageProps } from './types.ts'
 
-type Action = 'Start' | 'Stop' | 'Reload' | 'Restart'
-
-function EngineRuntimeHeader({
-  status, disabled, refresh,
-}: {
-  status: NetworkStatusDto
-  disabled: boolean
-  refresh: () => void
-}) {
-  const { api, session } = useSession()
-  const [confirm, setConfirm] = useState<Action>()
-  const [busy, setBusy] = useState<Action>()
-  const [result, setResult] = useState<ApiResult<undefined>>()
-  const canControl = hasCapability(session, 'network.engine.control')
-  const hasActiveConfig = status.activeRevision > 0
-  const startState = getEngineStartState(status)
-  const canStart = startState.canStart
-  const running = status.enginePhase === 'Running'
-
-  const commands = { Start: api.startEngine, Stop: api.stopEngine, Reload: api.reloadEngine, Restart: api.restartEngine }
-  async function run(action: Action) {
-    if (busy || disabled || !canControl) return
-    if (action === 'Start' && !canStart) return
-    if (action !== 'Start' && !status.supervisorReachable) return
-    setBusy(action)
-    setConfirm(undefined)
-    setResult(undefined)
-    setResult(await commands[action]())
-    setBusy(undefined)
-    refresh()
-  }
-
-  return <div className="space-y-2.5 w-full">
-    <div className="between">
-      <div className="actions">
-        <h2 className="text-base font-semibold tracking-tight">Engine</h2>
-        <Badge tone={running ? 'ok' : hasActiveConfig ? 'warn' : 'neutral'}>
-          <span className="status-dot" />
-          {engineLabels[status.enginePhase]}
-        </Badge>
-        {hasActiveConfig && <span className="scope-tag scope-tag-live">Applies immediately</span>}
-        <small className="text-xs">
-          {guardLabels[status.guardPhase]} · Health {status.healthPhase} · Rev {status.activeRevision || '—'}
-        </small>
-      </div>
-      <div className="actions">
-        {canControl && !running && (hasActiveConfig || !status.supervisorReachable) && <Button
-          variant="primary"
-          disabled={disabled || !!busy || !canStart}
-          busy={busy === 'Start'}
-          {...(startState.reason ? { title: startState.reason } : {})}
-          onClick={() => { void run('Start') }}>
-          Start
-        </Button>}
-        {canControl && running && (['Reload', 'Restart', 'Stop'] as const).map(action =>
-          <Button key={action} disabled={disabled || !!busy || !status.supervisorReachable} busy={action === busy}
-            variant={action === 'Stop' ? 'danger' : 'secondary'}
-            onClick={() => {
-              if (action === 'Stop' || action === 'Restart') setConfirm(action)
-              else void run(action)
-            }}>{action}</Button>)}
-        <Button variant="ghost" onClick={refresh}>Refresh</Button>
-      </div>
-    </div>
-    {!running && !hasActiveConfig && status.supervisorReachable &&
-      <p className="text-xs">
-        {hasCapability(session, 'network.config.write')
-          ? 'No active configuration yet. Build or import Revision 1 below to start the engine.'
-          : 'No active configuration yet.'}
-      </p>}
-    {result && !result.ok && <RefusalBanner action="Engine control" error={result.error} />}
-    {confirm && <ConfirmDialog open title={confirm + ' Engine?'} confirmLabel={confirm} danger busy={disabled}
-      onConfirm={() => { void run(confirm) }} onClose={() => { setConfirm(undefined) }}>
-      <p>Active connections may be interrupted. Check Guard coverage before continuing.</p>
-      <CliHint command={'switchboard network engine ' + confirm.toLowerCase()} />
-    </ConfirmDialog>}
-  </div>
-}
-
 function RevisionDetail({ number, close }: { number: number; close: () => void }) {
   const { api, configTick } = useSession()
   const [format, setFormat] = useState<'yaml' | 'json'>('yaml')
   const read = useCallback(() => api.getConfigRevisionDetail(number), [api, number])
   const { data, notice } = useReading(read, configTick, 'revision details')
   const snapshot = data && parseSnapshot(data.canonicalSnapshotJson)
-  return <Dialog open title={'Revision ' + String(number)} onClose={close}>
+  return <Dialog open size="wide" title={'Revision ' + String(number)} onClose={close}>
     {notice}
     {data && <div className="space-y-3">
       <p>{data.summary}</p>
@@ -141,20 +62,31 @@ function Revisions({ rows, revision, disabled, submit }: {
   const eligible = (row: RevisionSummary) => row.materializedOnRoot && !row.isActive && row.revisionNumber !== revision
   const target = rows.find(row => row.revisionNumber === rollback?.to && eligible(row))
   const blocked = disabled || revision !== rollback?.from || !target
-  return <Card title="Revision history">
+  return <Card title="Revision history" actions={restore && rows.some(eligible) && <ScopeTag kind="live">Applies immediately</ScopeTag>}>
     {!rows.length ? <p>No revisions yet.</p> : <Table caption="Configuration revisions" headers={['Revision', 'Created', 'Summary', 'Status', 'Restore']}>
       {rows.map(row => <tr key={row.revisionNumber}>
-        <td>{read ? <Button variant="ghost" onClick={() => { setInspect(row.revisionNumber) }}>Rev {row.revisionNumber}</Button> : `Rev ${String(row.revisionNumber)}`}</td>
+        <td>{read ? <Button variant="ghost" tooltip={tips.config.inspectRevision} tooltipAlign="start" onClick={() => { setInspect(row.revisionNumber) }}>Rev {row.revisionNumber}</Button> : `Rev ${String(row.revisionNumber)}`}</td>
         <td>{formatUtc(row.createdAtUtc)}<p>{row.createdBy}</p></td>
         <td>{row.summary}{row.requiresRestart && <p>Restart required</p>}</td>
-        <td><Badge tone={row.isActive ? 'ok' : 'neutral'}>{row.isActive ? 'Active' : row.isPreviousGood ? 'Previous good' : row.materializedOnRoot ? 'Available' : 'Unavailable'}</Badge></td>
-        <td>{restore && eligible(row) && <Button disabled={disabled} onClick={() => {
+        <td><Badge tone={row.isActive ? 'ok' : 'neutral'}
+          tooltip={row.isActive
+            ? tips.revisionStatus.active
+            : row.isPreviousGood
+              ? tips.revisionStatus.previousGood
+              : row.materializedOnRoot
+                ? tips.revisionStatus.available
+                : tips.revisionStatus.unavailable}>
+          {row.isActive ? 'Active' : row.isPreviousGood ? 'Previous good' : row.materializedOnRoot ? 'Available' : 'Unavailable'}
+        </Badge></td>
+        <td>{restore && eligible(row) && <Button variant="caution" immediate
+          tooltip={tips.config.rollback} tooltipAlign="end"
+          disabled={disabled} onClick={() => {
           setRollback({ from: revision, to: row.revisionNumber })
         }}>Rollback</Button>}</td>
       </tr>)}
     </Table>}
     {read && inspect !== undefined && <RevisionDetail number={inspect} close={() => { setInspect(undefined) }} />}
-    {restore && rollback && <ConfirmDialog open title={'Roll back to revision ' + String(rollback.to) + '?'} danger
+    {restore && rollback && <ConfirmDialog open immediate tone="caution" title={'Roll back to revision ' + String(rollback.to) + '?'}
       confirmLabel="Rollback" busy={blocked} onClose={() => { setRollback(undefined) }} onConfirm={() => {
         if (blocked) return
         submit({ targetRevision: rollback.to, expectedActiveRevision: rollback.from, clientRequestKey: createClientRequestKey() })
@@ -199,12 +131,12 @@ function ImportPreview({ load, close }: { load: (snapshot: ConfigSnapshot) => vo
       setBusy(false)
     }
   }
-  return <Dialog open title="Import YAML" onClose={close}>
+  return <Dialog open size="wide" title="Import YAML" onClose={close}>
     <div className="space-y-3">
-      <p>Unchanged exits automatically keep their saved credentials when loaded into your draft. For bulk new credentials, import from Terminal.</p>
+      <p>Unchanged proxies automatically keep their saved credentials when loaded into your draft. For bulk new credentials, import from Terminal.</p>
       <form className="space-y-3" onSubmit={event => { event.preventDefault(); void submit(event.currentTarget) }}>
         <input type="file" name="file" accept=".yaml,.yml" aria-label="YAML file" />
-        <textarea className="w-full [-webkit-text-security:disc]" rows={4} name="text" placeholder="Or paste engine YAML"
+        <textarea className="w-full font-mono text-xs" rows={4} name="text" placeholder="Or paste engine YAML"
           aria-label="Paste YAML" autoComplete="off" spellCheck={false} maxLength={4194304} />
         <Button type="submit" variant="primary" busy={busy}>Parse YAML</Button>
       </form>
@@ -217,7 +149,7 @@ function ImportPreview({ load, close }: { load: (snapshot: ConfigSnapshot) => vo
         {preview.errors.map((w, i) => <p key={i} className="text-alert">{w}</p>)}
         {preview.valid && !config && <p role="alert">Unsupported public snapshot.</p>}
         {config && <>
-          <p>{config.exits.length} exits · {config.proxyGroups.length} groups · {config.rules.length} rules</p>
+          <p>{config.exits.length} {config.exits.length === 1 ? 'proxy' : 'proxies'} · {config.proxyGroups.length} groups · {config.rules.length} rules</p>
           <Button variant="primary" onClick={() => { load(config) }}>Load into editor</Button>
         </>}
       </>}
@@ -261,6 +193,7 @@ function AssetForm({ action, close, finish, disabled }: {
   }
   return <Dialog open title={action} onClose={() => { if (!busy) close() }}>
     <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void send(event.currentTarget) }}>
+      <ScopeTag kind="live">Applies immediately</ScopeTag>
       <label className="grid">Kind<select name="kind">
         {(sync ? ['ProxyProvider', 'RuleProvider'] : kinds).map(k => <option key={k}>{k}</option>)}
       </select></label>
@@ -273,7 +206,10 @@ function AssetForm({ action, close, finish, disabled }: {
         <input name="digest" required pattern="[A-Fa-f0-9]{64}" maxLength={64} spellCheck={false} />
       </label>
       {error && <RefusalBanner error={error} action={action} />}
-      <Button variant="primary" type="submit" busy={busy} disabled={disabled}>{action}</Button>
+      <div className="actions justify-end pt-1">
+        <Button onClick={close} disabled={busy}>Cancel</Button>
+        <Button variant="primary" immediate type="submit" busy={busy} disabled={disabled}>{action}</Button>
+      </div>
     </form>
   </Dialog>
 }
@@ -308,7 +244,10 @@ function Assets({
         </tr>)}
       </Table> : geo.fresh && providers.fresh && <p>No installed assets.</p>}
       {manage && <div className="actions">{assetActions.map(label =>
-        <Button key={label} disabled={disabled} onClick={() => { setAction(label) }}>{label}</Button>)}</div>}
+        <Button key={label} disabled={disabled}
+          tooltip={label === 'Fetch geodata' ? tips.assets.fetchGeodata : label === 'Import local geodata' ? tips.assets.importLocalGeodata : tips.assets.syncProvider}
+          tooltipAlign={label === 'Fetch geodata' ? 'start' : 'center'}
+          onClick={() => { setAction(label) }}>{label}</Button>)}</div>}
       {manage && action && <AssetForm action={action} disabled={disabled} close={() => { setAction(undefined) }}
         finish={item => { setAction(undefined); setResult(item); geo.refresh(); providers.refresh() }} />}
       {result && <p role="status">{result.name} · {result.sizeBytes} bytes · {formatUtc(result.promotedAtUtc)}</p>}
@@ -319,7 +258,7 @@ function Assets({
 export function ConfigPage({
   stagedSetupDraft, consumeStagedSetupDraft, pendingOpenAssets, consumeOpenAssets,
 }: PageProps) {
-  const { api, session, networkTick, routingTick, configTick, connection } = useSession()
+  const { api, session, routingTick, configTick, connection } = useSession()
   const operation = useConfigOperation()
   const [imported, load] = useState<ConfigSnapshot | null>(null)
   const [importOpen, setImportOpen] = useState(false)
@@ -335,7 +274,6 @@ export function ConfigPage({
   }, [pendingOpenAssets, consumeOpenAssets])
 
   const tick = [configTick, operation.refresh].join('/')
-  const network = useReading(api.getNetworkStatus, [networkTick, operation.refresh].join('/'), 'Engine')
   const config = useReading(api.getNetworkConfig, tick, 'configuration')
   const history = useReading(api.listConfigRevisions, tick, 'revisions')
   const groups = useReading(api.listProxyGroups, [routingTick, operation.refresh].join('/'), 'live proxy groups')
@@ -365,7 +303,6 @@ export function ConfigPage({
     window.setTimeout(() => { URL.revokeObjectURL(url) }, 1000)
   }
 
-  const refreshLive = () => { network.refresh(); groups.refresh() }
   const openAssets = useCallback(() => {
     setAssetsOpen(true)
     window.requestAnimationFrame(() => {
@@ -375,7 +312,7 @@ export function ConfigPage({
   const activeRevision = config.data?.activeRevision ?? 0
 
   return <div className="space-y-4">
-    {network.notice}{groups.notice}
+    {groups.notice}
     {exportError && <RefusalBanner action="Export JSON" error={exportError} />}
     {config.notice}
     {config.data && <ConfigEditor
@@ -391,8 +328,6 @@ export function ConfigPage({
       exporting={exporting}
       operationBanner={operation.panel}
       operationLocked={operation.locked}
-      engineHeader={network.data && <EngineRuntimeHeader status={network.data} disabled={disabled || !network.fresh} refresh={refreshLive} />}
-      onRefreshLive={refreshLive}
       {...(stagedSetupDraft ? { stagedSetupDraft } : {})}
       {...(consumeStagedSetupDraft ? { consumeStagedSetupDraft } : {})}
       installedGeodata={geo.data?.installed ?? []}

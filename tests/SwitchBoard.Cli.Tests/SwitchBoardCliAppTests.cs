@@ -81,6 +81,24 @@ public sealed class SwitchBoardCliAppTests
     }
 
     [Fact]
+    public async Task GlobalRoutingCommandsDispatchExpectedIpcRequests()
+    {
+        const string payload = """{"routingMode":"Global","configuredTarget":"Work"}""";
+        var stub = new Stub(payload);
+        var show = await stub.RunAsync("--json", "network", "routing", "global", "show");
+        Assert.Equal(payload + "\n", show.Success());
+        Assert.Equal(DaemonControl, stub.Calls[0].Socket);
+        Assert.Equal(RoutingGetGlobal, stub.Calls[0].Request.Command);
+        Assert.Equal("{}", stub.Calls[0].Request.PayloadJson);
+
+        var select = await stub.RunAsync("--json", "network", "routing", "global", "select", "Work");
+        Assert.Equal(payload + "\n", select.Success());
+        Assert.Equal(DaemonControl, stub.Calls[1].Socket);
+        Assert.Equal(RoutingSelectGlobal, stub.Calls[1].Request.Command);
+        Assert.Equal("""{"target":"Work"}""", stub.Calls[1].Request.PayloadJson);
+    }
+
+    [Fact]
     public async Task PlainOutputFormatsObjectsAndAcknowledgementsWhileJsonPreservesThePayload()
     {
         var ack = new Stub("{}");

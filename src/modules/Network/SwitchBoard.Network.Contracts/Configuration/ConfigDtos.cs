@@ -123,7 +123,8 @@ public sealed record NetworkConfigSummaryDto(
     int RuleProviderCount,
     int RuleCount,
     IReadOnlyList<string> Warnings,
-    string? CanonicalSnapshotJson);
+    string? CanonicalSnapshotJson,
+    string? GlobalTarget = null);
 
 public sealed record ConfigRevisionSummaryDto(
     long RevisionNumber,

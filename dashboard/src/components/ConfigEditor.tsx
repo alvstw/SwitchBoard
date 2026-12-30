@@ -6,9 +6,10 @@ import {
 } from '../api.ts'
 import { useSession } from '../frame/SessionContext.tsx'
 import { hasCapability } from '../lib/permissions.ts'
+import { tip, tips } from '../lib/tooltips.ts'
 import type { StagedSetupDraft } from '../pages/types.ts'
-import { Badge } from '../ui/Badge.tsx'
-import { Button } from '../ui/Button.tsx'
+import { Badge, ScopeTag } from '../ui/Badge.tsx'
+import { Button, CodeIcon, SlidersIcon } from '../ui/Button.tsx'
 import { Card } from '../ui/Card.tsx'
 import { ConfirmDialog } from '../ui/ConfirmDialog.tsx'
 import { Dialog } from '../ui/Dialog.tsx'
@@ -24,15 +25,18 @@ import {
   ProviderCredential,
 } from './configFormFields.tsx'
 import {
-  groupExitsByProtocol, groupExitsByProxyGroup, proxyGroupKindHint, reconcileImportedSnapshot,
-  requiresRestartHint, summarizeDifferences,
+  computeActiveRoutingScope, groupExitsByProtocol, groupExitsByProxyGroup, proxyGroupKindHint,
+  reconcileImportedSnapshot, requiresRestartHint, summarizeDifferences,
 } from './configPresentation.ts'
 import { FirstConfigSetup } from './FirstConfigSetup.tsx'
-import { LiveExitsMatrix, LiveExitsRibbon, PolicyYamlView, useLiveRoutingControls } from './LiveExitsPanel.tsx'
+import { ProxyGroupsConfigPanel } from './ProxyGroupsConfigPanel.tsx'
+import { PolicyYamlView } from './ProxyGroupsPanel.tsx'
+import { ProxyPanel } from './ProxyPanel.tsx'
 import { RuleRoutingWorkspace } from './RuleRoutingWorkspace.tsx'
 
 const emptyChanges: SecretChangeDto[] = []
 const emptyAssets: MaterializedAssetDto[] = []
+const emptyLatencies: Readonly<Record<string, number | 'error'>> = {}
 const listenerFields = ['proxyPort', 'httpPort', 'socksPort', 'allowLan', 'bindAddress', 'interfaceName']
 const fakeFields = ['syntheticIpPool', 'syntheticIpBypassPatterns']
 
@@ -96,11 +100,16 @@ function Collection<T>({ rows, limit, noun, describe, create, change, children }
   </div>
 }
 
-function ProxyGroupsEditor({ config, onChangeGroups }: {
+function ProxyGroupsEditor({ config, initialGroupName, onChangeGroups }: {
   config: ConfigSnapshot
+  initialGroupName?: string
   onChangeGroups: (next: GroupFields[]) => void
 }) {
-  const [selectedIndex, setSelectedIndex] = useState(0)
+  const [selectedIndex, setSelectedIndex] = useState(() => {
+    if (!initialGroupName) return 0
+    const idx = config.proxyGroups.findIndex(g => g.name === initialGroupName)
+    return idx >= 0 ? idx : 0
+  })
   const safeIndex = Math.min(selectedIndex, Math.max(0, config.proxyGroups.length - 1))
   const selected = config.proxyGroups[safeIndex]
 
@@ -137,7 +146,7 @@ function ProxyGroupsEditor({ config, onChangeGroups }: {
 
   return <div className="space-y-3">
     <div className="between">
-      <small>{config.proxyGroups.length} of {limits.proxyGroups} groups · combine exits into manual, fastest, or failover groups</small>
+      <small>{config.proxyGroups.length} of {limits.proxyGroups} groups · combine proxies into manual, fastest, or failover groups</small>
       <Button disabled={config.proxyGroups.length >= limits.proxyGroups} onClick={addGroup}>+ New group</Button>
     </div>
 
@@ -170,6 +179,9 @@ function ProxyGroupsEditor({ config, onChangeGroups }: {
           <label className={field}>Group name
             <input value={selected.name} placeholder="Required" autoComplete="off"
               onChange={ev => { updateSelected({ ...selected, name: ev.target.value }) }} />
+            {selected.name.trim().toUpperCase() === 'GLOBAL' && <small className="text-xs text-warn">
+              GLOBAL is reserved — SwitchBoard manages it automatically for Global routing mode.
+            </small>}
           </label>
           <div className="space-y-1">
             <Choice label="Strategy" values={e.ProxyGroupKind} value={selected.kind}
@@ -184,7 +196,7 @@ function ProxyGroupsEditor({ config, onChangeGroups }: {
             <strong className="text-sm">Included members · {selected.proxies.length}</strong>
             <small>Order sets failover &amp; display order</small>
           </div>
-          {!selected.proxies.length ? <p className="text-xs">No members yet. Pick exits or groups below.</p>
+          {!selected.proxies.length ? <p className="text-xs">No members yet. Pick proxies or groups below.</p>
             : <div className="space-y-1.5">
               {selected.proxies.map((member, i) => <div key={member + ':' + String(i)} className="member-chip">
                 <span className="flex min-w-0 items-center gap-2">
@@ -239,15 +251,20 @@ function ProxyGroupsEditor({ config, onChangeGroups }: {
   </div>
 }
 
-function GroupedExitsEditor({ config, changes, draftEpoch, onChangeExits, onChangeChanges }: {
+function GroupedExitsEditor({ config, initialProxyId, changes, draftEpoch, onChangeExits, onChangeChanges }: {
   config: ConfigSnapshot
+  initialProxyId?: string
   changes: SecretChangeDto[]
   draftEpoch: number
   onChangeExits: (next: ExitFields[], nextChanges?: SecretChangeDto[]) => void
   onChangeChanges: (next: SecretChangeDto[]) => void
 }) {
   const [groupBy, setGroupBy] = useState<'group' | 'protocol'>('group')
-  const [selectedIndex, setSelectedIndex] = useState(0)
+  const [selectedIndex, setSelectedIndex] = useState(() => {
+    if (!initialProxyId) return 0
+    const idx = config.exits.findIndex(x => x.id === initialProxyId)
+    return idx >= 0 ? idx : 0
+  })
   const [query, setQuery] = useState('')
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
 
@@ -282,19 +299,19 @@ function GroupedExitsEditor({ config, changes, draftEpoch, onChangeExits, onChan
   return <div className="space-y-3">
     <div className="between">
       <div className="actions">
-        <div className="seg" role="group" aria-label="Group exits by">
+        <div className="seg" role="group" aria-label="Group proxies by">
           <button type="button" aria-pressed={groupBy === 'group'} onClick={() => { setGroupBy('group') }}>By Proxy Group</button>
           <button type="button" aria-pressed={groupBy === 'protocol'} onClick={() => { setGroupBy('protocol') }}>By Protocol</button>
         </div>
-        <input type="search" aria-label="Find exit" className="w-44 text-xs" placeholder="Find exit…" value={query}
+        <input type="search" aria-label="Find proxy" className="w-44 text-xs" placeholder="Find proxy…" value={query}
           onChange={ev => { setQuery(ev.target.value) }} />
       </div>
-      <Button disabled={config.exits.length >= limits.exits} onClick={addExit}>+ Add exit</Button>
+      <Button disabled={config.exits.length >= limits.exits} onClick={addExit}>+ Add proxy</Button>
     </div>
 
     <div className="grid min-w-0 gap-3 lg:grid-cols-[minmax(14rem,1fr)_minmax(0,2.4fr)]">
       <div className="max-h-64 space-y-2 overflow-auto lg:max-h-[60vh]">
-        {!buckets.length && <p className="text-xs">No exits match.</p>}
+        {!buckets.length && <p className="text-xs">No proxies match.</p>}
         {buckets.map((bucket, bIdx) => {
           const isOpen = collapsed[bucket.id] ?? (bIdx === 0 || !!query.trim())
           return <section key={bucket.id} className="exit-group-card">
@@ -322,11 +339,11 @@ function GroupedExitsEditor({ config, changes, draftEpoch, onChangeExits, onChan
 
       {selected !== undefined && <div className={box}>
         <div className="between">
-          <h3>{selected.name || `Exit ${String(safeIndex + 1)}`}</h3>
+          <h3>{selected.name || `Proxy ${String(safeIndex + 1)}`}</h3>
           <Button variant="danger" onClick={() => {
             onChangeExits(config.exits.toSpliced(safeIndex, 1))
             setSelectedIndex(Math.max(0, safeIndex - 1))
-          }}>Remove exit</Button>
+          }}>Remove proxy</Button>
         </div>
         <Dependencies name={selected.name} config={config} />
         <EditExit exit={selected} change={next => {
@@ -347,6 +364,7 @@ function GroupedExitsEditor({ config, changes, draftEpoch, onChangeExits, onChan
 function Dependencies({ config, name }: { config: ConfigSnapshot; name: string }) {
   if (!name) return null
   const refs = [
+    ...(config.basic.globalTarget === name ? ['Global routing target'] : []),
     ...config.rules.flatMap((r, i) => r.target === name ? ['Rule ' + String(i + 1)] : []),
     ...config.proxyGroups.filter(g => g.proxies.includes(name)).map(g => g.name),
     ...[...config.dns.nameservers, ...config.dns.fallback].filter(resolver => resolver.endsWith('#' + name)),
@@ -387,12 +405,11 @@ interface Draft {
   changes: SecretChangeDto[]
 }
 
-type LeftWorkspace = 'rules' | 'live' | 'groups' | 'exits' | 'yaml' | 'settings'
 type SettingsSub = 'traffic' | 'dns' | 'listeners' | 'providers' | 'sniffer'
 
 export function ConfigEditor({
   summary, liveGroups, disabled, submit, imported, clearImport, onOpenImport, onExport, exporting = false,
-  operationBanner, operationLocked = false, engineHeader, onRefreshLive,
+  operationBanner, operationLocked = false,
   stagedSetupDraft, consumeStagedSetupDraft,
   installedGeodata = emptyAssets, installedProxyProviders = emptyAssets, installedRuleProviders = emptyAssets,
   onOpenAssets,
@@ -408,8 +425,6 @@ export function ConfigEditor({
   exporting?: boolean
   operationBanner?: ReactNode
   operationLocked?: boolean
-  engineHeader?: ReactNode
-  onRefreshLive: () => void
   stagedSetupDraft?: StagedSetupDraft | null
   consumeStagedSetupDraft?: () => void
   installedGeodata?: readonly MaterializedAssetDto[]
@@ -431,21 +446,22 @@ export function ConfigEditor({
     }
   })
   const [draftEpoch, setDraftEpoch] = useState(0)
-  const [workspace, setWorkspace] = useState<LeftWorkspace>(() => (stagedSetupDraft && current === 0 ? stagedSetupDraft.initialTab : undefined) ?? 'rules')
-  const [settingsSub, setSettingsSub] = useState<SettingsSub>('traffic')
-  const [latencies, setLatencies] = useState<Record<string, number | 'error'>>({})
-  const liveControls = useLiveRoutingControls({
-    liveGroups,
-    latencies,
-    onLatenciesChange: setLatencies,
-    onRefreshLive,
-    disabled,
+  const [settingsSub, setSettingsSub] = useState<SettingsSub>(() => (
+    stagedSetupDraft?.openModal === 'settings-providers' && current === 0 ? 'providers' : 'traffic'
+  ))
+  const [modal, setModal] = useState<'apply' | 'restart' | 'discard' | 'rebase' | 'diff' | 'groups' | 'proxy' | 'yaml' | 'settings' | null>(() => {
+    if (current !== 0) return null
+    if (stagedSetupDraft?.openModal === 'proxy') return 'proxy'
+    if (stagedSetupDraft?.openModal === 'settings-providers') return 'settings'
+    return null
   })
-  const [modal, setModal] = useState<'restart' | 'discard' | 'rebase' | 'diff' | null>(null)
+  const [editGroupFocus, setEditGroupFocus] = useState<string | undefined>(undefined)
+  const [editProxyFocus, setEditProxyFocus] = useState<string | undefined>(undefined)
   const [customSummary, setCustomSummary] = useState('')
   const [checking, setChecking] = useState(false)
   const [validation, setValidation] = useState<ApiResult<ValidationResponse>>()
   const [importNotice, setImportNotice] = useState<string[]>(() => (stagedSetupDraft && current === 0 ? stagedSetupDraft.notice : undefined) ?? [])
+  const [rulesRevealedMode, setRulesRevealedMode] = useState<string | null>(null)
   const mountedRef = useRef(true)
   const actionEpochRef = useRef(0)
 
@@ -462,7 +478,6 @@ export function ConfigEditor({
   const config = draft?.config ?? active
   const changes = draft?.changes ?? emptyChanges
   const stale = current !== revision
-  const showLiveChrome = current > 0 || liveGroups.length > 0
 
   const diffs = useMemo<Difference[]>(() => {
     if (!draft) return []
@@ -473,6 +488,20 @@ export function ConfigEditor({
   }, [draft])
 
   const likelyRestart = useMemo(() => draft ? requiresRestartHint(draft.base, draft.config) : false, [draft])
+  const groupDiffCount = useMemo(() => diffs.filter(d => d.section === 'proxyGroups').length, [diffs])
+  const proxyDiffCount = useMemo(() => diffs.filter(d => d.section === 'exits').length, [diffs])
+  const rulesDiffCount = useMemo(() => diffs.filter(d => d.section === 'rules').length, [diffs])
+  const advancedDiffCount = useMemo(() => diffs.filter(d => {
+    if (d.section === 'exits' || d.section === 'proxyGroups' || d.section === 'rules') return false
+    if (d.section === 'general' && (
+      d.description === 'Initial configuration'
+      || d.description.startsWith('basic.mode · ')
+      || d.description.startsWith('basic.globalTarget · ')
+      || d.description.startsWith('traffic.mode · ')
+      || d.description.startsWith('traffic.guardMode · ')
+    )) return false
+    return true
+  }).length, [diffs])
 
   const autoSummary = useMemo(() => summarizeDifferences(diffs), [diffs])
   const effectiveSummary = customSummary.trim() || autoSummary || 'Update network configuration'
@@ -536,7 +565,7 @@ export function ConfigEditor({
       setModal('restart')
       return
     }
-    dispatchApply()
+    setModal('apply')
   }
 
   function handleOpenSetupDraft(next: StagedSetupDraft) {
@@ -548,7 +577,15 @@ export function ConfigEditor({
       changes: retainChanges(next.config, next.changes),
     })
     setDraftEpoch(n => n + 1)
-    setWorkspace(next.initialTab ?? 'rules')
+    setEditProxyFocus(undefined)
+    if (next.openModal === 'settings-providers') {
+      setSettingsSub('providers')
+      setModal('settings')
+    } else if (next.openModal === 'proxy') {
+      setModal('proxy')
+    } else {
+      setModal(null)
+    }
     setImportNotice(next.notice ?? [])
     setValidation(undefined)
   }
@@ -559,14 +596,47 @@ export function ConfigEditor({
   })
   const health = { healthCheckUrl: null, healthCheckIntervalSeconds: null }
 
-  const modeDirty = !!draft?.base && draft.base.basic.mode !== draft.config.basic.mode
+  const modeDirty = !!draft?.base && (
+    draft.base.basic.mode !== draft.config.basic.mode
+    || (draft.base.basic.globalTarget ?? null) !== (draft.config.basic.globalTarget ?? null)
+  )
   const trafficDirty = !!draft?.base && draft.base.traffic.mode !== draft.config.traffic.mode
   const guardDirty = !!draft?.base && draft.base.traffic.guardMode !== draft.config.traffic.guardMode
 
   const dockSticky = dirty || operationLocked || !!validation
 
+  const globalGroupNames = config ? config.proxyGroups.map(g => g.name).filter(Boolean) : []
+  const globalExitNames = config ? config.exits.map(x => x.name).filter(Boolean) : []
+  const currentGlobalTarget = config?.basic.globalTarget ?? null
+  const globalTargetValid = !!currentGlobalTarget && (
+    globalGroupNames.includes(currentGlobalTarget) || globalExitNames.includes(currentGlobalTarget)
+  )
+  const hasAnyGlobalCandidate = globalGroupNames.length > 0 || globalExitNames.length > 0
+  const routingScope = useMemo(() => {
+    const groups = (config?.proxyGroups ?? []).map(g => ({ name: g.name, members: g.proxies }))
+    const proxyNames = (config?.exits ?? []).map(x => x.name)
+    const rawTarget = config?.basic.mode === e.RoutingMode.Global ? (config.basic.globalTarget ?? null) : null
+    const valid = !!rawTarget && (groups.some(g => g.name === rawTarget) || proxyNames.includes(rawTarget))
+    return computeActiveRoutingScope({
+      mode: config?.basic.mode === e.RoutingMode.Global ? 'Global' : config?.basic.mode === e.RoutingMode.Direct ? 'Direct' : 'Rule',
+      target: valid ? rawTarget : null,
+      groups,
+      proxyNames,
+    })
+  }, [config])
+  const unusedGroupCount = config ? config.proxyGroups.filter(g => g.name && !routingScope.activeGroupNames.has(g.name)).length : 0
+  const unusedProxyCount = config ? config.exits.filter(x => x.name && !routingScope.activeProxyNames.has(x.name)).length : 0
+  const rulesCollapsed = routingScope.rulesBypassed && rulesDiffCount === 0 && rulesRevealedMode !== routingScope.mode
+  const switchToRule = () => {
+    if (!config || blocked || !canWrite) return
+    edit(updateSection(config, 'basic', { ...config.basic, mode: e.RoutingMode.Rule, globalTarget: null }))
+  }
+  const plural = (n: number, one: string, many: string) => `${String(n)} ${n === 1 ? one : many}`
+
   const modeHint = config?.basic.mode === e.RoutingMode.Global
-    ? 'Send all traffic through your active proxy group.'
+    ? (currentGlobalTarget && globalTargetValid
+      ? `All traffic routes via ${currentGlobalTarget}, bypassing ordered rules.`
+      : 'Choose a proxy group or proxy to route all traffic through.')
     : config?.basic.mode === e.RoutingMode.Direct
       ? 'Bypass proxy for all connections.'
       : 'Match traffic using the ordered rules below.'
@@ -580,80 +650,134 @@ export function ConfigEditor({
       : 'Traffic falls back to direct if the engine stops.'
 
   return <div className="space-y-5">
-    {/* LAYER 1: ENGINE STATUS & MACHINE-WIDE POLICY */}
-    <section className="engine-scope-card" aria-label="Engine status and machine-wide policy">
-      <div className="engine-scope-runtime">
-        {engineHeader ?? <div className="between w-full">
-          <div className="actions">
-            <h2 className="text-base font-semibold tracking-tight">Engine</h2>
-            <Badge>Rev {summary.activeRevision ?? '—'}</Badge>
-          </div>
-        </div>}
-      </div>
-
-      {allowed && config && <div className="engine-scope-policy">
-        <div className="policy-band-head">
-          <span className="text-xs font-semibold uppercase tracking-wide text-secondary">Machine-wide policy</span>
+    {/* MACHINE-WIDE POLICY */}
+    {allowed && config && <section className={'card rail-card space-y-3' + ((modeDirty || trafficDirty || guardDirty) ? ' card-dirty' : '')}
+      aria-label="Machine-wide policy">
+      <div className="policy-band-head">
+        <div className="actions">
+          <h2 className="text-sm font-semibold tracking-tight">Machine-wide policy</h2>
           {(modeDirty || trafficDirty || guardDirty)
-            ? <span className="scope-tag scope-tag-staged">Unsaved · Apply below</span>
-            : <span className="scope-tag scope-tag-draft">Saves on Apply</span>}
+            ? <ScopeTag kind="staged">Unsaved · Apply below</ScopeTag>
+            : <ScopeTag kind="draft">Saves on Apply · Rev {revision}</ScopeTag>}
+          {routingScope.mode === 'Global' && <Badge tone="warn">
+            Global mode · → {globalTargetValid && currentGlobalTarget ? currentGlobalTarget : 'Choose target'}
+          </Badge>}
+          {routingScope.mode === 'Direct' && <Badge tone="warn">
+            Direct mode · Proxies &amp; rules bypassed
+          </Badge>}
         </div>
-        <div className="policy-grid">
-          <div className={'policy-tile' + (modeDirty ? ' policy-tile-dirty' : '')}>
-            <div className="between">
-              <strong className="text-xs uppercase tracking-wide text-secondary">Routing Mode</strong>
-              {modeDirty ? <Badge tone="warn">Unsaved</Badge> : <small>Hot-reload</small>}
-            </div>
-            <div className="seg" role="group" aria-label="Routing mode">
-              {([
-                [e.RoutingMode.Rule, 'Rule'],
-                [e.RoutingMode.Global, 'Global'],
-                [e.RoutingMode.Direct, 'Direct'],
-              ] as const).map(([modeVal, label]) => <button key={label} type="button" disabled={blocked || !canWrite}
-                aria-pressed={config.basic.mode === modeVal}
-                onClick={() => { edit(updateSection(config, 'basic', { ...config.basic, mode: modeVal })) }}>{label}</button>)}
-            </div>
-            <small className="text-xs">{modeHint}</small>
-          </div>
-
-          <div className={'policy-tile' + (trafficDirty ? ' policy-tile-dirty' : '')}>
-            <div className="between">
-              <strong className="text-xs uppercase tracking-wide text-secondary">Traffic Capture</strong>
-              {trafficDirty ? <Badge tone="warn">Unsaved</Badge> : <small>Restart</small>}
-            </div>
-            <div className="seg" role="group" aria-label="Traffic mode">
-              <button type="button" disabled={blocked || !canWrite} aria-pressed={config.traffic.mode === e.TrafficMode.Tun}
-                onClick={() => {
-                  edit({
-                    ...config,
-                    traffic: { ...config.traffic, mode: e.TrafficMode.Tun },
-                    tunnel: { ...config.tunnel, enable: true },
-                  })
-                }}>Tunnel</button>
-              <button type="button" disabled={blocked || !canWrite} aria-pressed={config.traffic.mode === e.TrafficMode.SystemProxy}
-                onClick={() => { edit(updateSection(config, 'traffic', { ...config.traffic, mode: e.TrafficMode.SystemProxy, guardMode: e.GuardMode.Off })) }}>System proxy</button>
-            </div>
-            <small className="text-xs">{trafficHint}</small>
-          </div>
-
-          <div className={'policy-tile' + (guardDirty ? ' policy-tile-dirty' : '')}>
-            <div className="between">
-              <strong className="text-xs uppercase tracking-wide text-secondary">Leak Guard</strong>
-              {guardDirty ? <Badge tone="warn">Unsaved</Badge> : <small>Restart</small>}
-            </div>
-            <div className="seg" role="group" aria-label="Guard mode">
-              <button type="button" disabled={blocked || !canWrite || config.traffic.mode !== e.TrafficMode.Tun}
-                aria-pressed={config.traffic.guardMode === e.GuardMode.GuardTunnel}
-                onClick={() => { edit(updateSection(config, 'traffic', { ...config.traffic, guardMode: e.GuardMode.GuardTunnel })) }}>Protected</button>
-              <button type="button" disabled={blocked || !canWrite}
-                aria-pressed={config.traffic.guardMode === e.GuardMode.Off}
-                onClick={() => { edit(updateSection(config, 'traffic', { ...config.traffic, guardMode: e.GuardMode.Off })) }}>Off</button>
-            </div>
-            <small className="text-xs">{guardHint}</small>
-          </div>
+        <div className="actions">
+          {current === 0 && <Button variant="ghost" tooltip={tips.config.backToSetup} disabled={operationLocked || checking} onClick={reset}>← Back to setup</Button>}
+          {onOpenImport && <Button variant="ghost" tooltip={tips.config.importYaml} disabled={disabled || checking} onClick={onOpenImport}>Import YAML</Button>}
+          {onExport && current > 0 && <Button variant="ghost" tooltip={tips.config.exportJson} busy={exporting} disabled={disabled} onClick={onExport}>Export JSON</Button>}
+          {(current === 0 || onOpenImport || (onExport && current > 0)) && <span className="action-divider" aria-hidden="true" />}
+          <Button variant="secondary" tooltip={tips.config.policyYaml} tooltipAlign="end" onClick={() => { setModal('yaml') }}>
+            <CodeIcon />Policy YAML
+          </Button>
+          <Button variant="secondary" tooltip={tips.config.advanced} tooltipAlign="end" onClick={() => { setModal('settings') }}>
+            <SlidersIcon />
+            {advancedDiffCount > 0 ? `Advanced (${String(advancedDiffCount)})` : 'Advanced'}
+          </Button>
         </div>
+      </div>
+      <div className="policy-grid">
+        <div className={'policy-tile' + (modeDirty ? ' policy-tile-dirty' : routingScope.mode !== 'Rule' ? ' border-warn/40 bg-warn/5' : '')}>
+          <div className="between">
+            <strong className="text-xs uppercase tracking-wide text-secondary">Routing Mode</strong>
+            {modeDirty ? <Badge tone="warn">Unsaved</Badge> : <small {...tip(tips.config.hotReloadHint, 'top', 'end')}>Hot-reload</small>}
+          </div>
+          <div className="seg" role="group" aria-label="Routing mode">
+            {([
+              [e.RoutingMode.Rule, 'Rule', tips.config.routingRule],
+              [e.RoutingMode.Global, 'Global', tips.config.routingGlobal],
+              [e.RoutingMode.Direct, 'Direct', tips.config.routingDirect],
+            ] as const).map(([modeVal, label, tooltip]) => <button key={label} type="button" disabled={blocked || !canWrite}
+              {...tip(tooltip, 'top', label === 'Rule' ? 'start' : 'center')}
+              aria-pressed={config.basic.mode === modeVal}
+              onClick={() => {
+                const nextGlobalTarget = modeVal === e.RoutingMode.Global
+                  ? (globalTargetValid ? currentGlobalTarget : (globalGroupNames[0] ?? globalExitNames[0] ?? null))
+                  : null
+                edit(updateSection(config, 'basic', { ...config.basic, mode: modeVal, globalTarget: nextGlobalTarget }))
+              }}>{label}</button>)}
+          </div>
+          {config.basic.mode === e.RoutingMode.Global && <div className="mt-1 space-y-1">
+            <label className="flex flex-col gap-1 text-xs text-secondary" {...tip(tips.config.globalTarget, 'top', 'start')}>
+              <span>Global target</span>
+              <select aria-label="Global routing target" disabled={blocked || !canWrite || !hasAnyGlobalCandidate}
+                value={currentGlobalTarget ?? ''}
+                onChange={ev => {
+                  edit(updateSection(config, 'basic', { ...config.basic, globalTarget: ev.target.value || null }))
+                }}>
+                <option value="">Choose proxy group or proxy…</option>
+                {globalGroupNames.length > 0 && <optgroup label="Proxy groups">
+                  {globalGroupNames.map(name => <option key={name} value={name}>{name}</option>)}
+                </optgroup>}
+                {globalExitNames.length > 0 && <optgroup label="Proxies">
+                  {globalExitNames.map(name => <option key={name} value={name}>{name}</option>)}
+                </optgroup>}
+              </select>
+            </label>
+            {!hasAnyGlobalCandidate
+              ? <small className="block text-xs text-warn">Add at least one proxy or proxy group before applying Global mode.</small>
+              : !globalTargetValid
+                ? <small className="block text-xs text-warn">Choose a proxy group or proxy before applying Global mode.</small>
+                : null}
+          </div>}
+          <small className="text-xs">{modeHint}</small>
+        </div>
+
+        <div className={'policy-tile' + (trafficDirty ? ' policy-tile-dirty' : '')}>
+          <div className="between">
+            <strong className="text-xs uppercase tracking-wide text-secondary">Traffic Capture</strong>
+            {trafficDirty ? <Badge tone="warn">Unsaved</Badge> : <small {...tip(tips.config.restartHint, 'top', 'end')}>Restart</small>}
+          </div>
+          <div className="seg" role="group" aria-label="Traffic mode">
+            <button type="button" disabled={blocked || !canWrite} aria-pressed={config.traffic.mode === e.TrafficMode.Tun}
+              {...tip(tips.config.captureTunnel, 'top', 'start')}
+              onClick={() => {
+                edit({
+                  ...config,
+                  traffic: { ...config.traffic, mode: e.TrafficMode.Tun },
+                  tunnel: { ...config.tunnel, enable: true },
+                })
+              }}>Tunnel</button>
+            <button type="button" disabled={blocked || !canWrite} aria-pressed={config.traffic.mode === e.TrafficMode.SystemProxy}
+              {...tip(tips.config.captureSystemProxy)}
+              onClick={() => { edit(updateSection(config, 'traffic', { ...config.traffic, mode: e.TrafficMode.SystemProxy, guardMode: e.GuardMode.Off })) }}>System proxy</button>
+          </div>
+          <small className="text-xs">{trafficHint}</small>
+        </div>
+
+        <div className={'policy-tile' + (guardDirty ? ' policy-tile-dirty' : '')}>
+          <div className="between">
+            <strong className="text-xs uppercase tracking-wide text-secondary">Leak Guard</strong>
+            {guardDirty ? <Badge tone="warn">Unsaved</Badge> : <small {...tip(tips.config.restartHint, 'top', 'end')}>Restart</small>}
+          </div>
+          <div className="seg" role="group" aria-label="Guard mode">
+            <button type="button" disabled={blocked || !canWrite || config.traffic.mode !== e.TrafficMode.Tun}
+              {...tip(tips.config.guardProtected, 'top', 'start')}
+              aria-pressed={config.traffic.guardMode === e.GuardMode.GuardTunnel}
+              onClick={() => { edit(updateSection(config, 'traffic', { ...config.traffic, guardMode: e.GuardMode.GuardTunnel })) }}>Protected</button>
+            <button type="button" disabled={blocked || !canWrite}
+              {...tip(tips.config.guardOff)}
+              aria-pressed={config.traffic.guardMode === e.GuardMode.Off}
+              onClick={() => { edit(updateSection(config, 'traffic', { ...config.traffic, guardMode: e.GuardMode.Off })) }}>Off</button>
+          </div>
+          <small className="text-xs">{guardHint}</small>
+        </div>
+      </div>
+      {routingScope.mode !== 'Rule' && <div className="notice tone-warn text-xs">
+        <span>
+          {routingScope.mode === 'Direct'
+            ? <>All traffic bypasses proxies — <strong>{plural(config.proxyGroups.length, 'group', 'groups')}</strong>, <strong>{plural(config.exits.length, 'proxy', 'proxies')}</strong>, and <strong>{plural(config.rules.length, 'rule', 'rules')}</strong> below are bypassed and stay saved and editable.</>
+            : globalTargetValid && currentGlobalTarget
+              ? <>All traffic routes via <strong>{currentGlobalTarget}</strong> — {unusedGroupCount > 0 ? <><strong>{plural(unusedGroupCount, 'unused group', 'unused groups')}</strong>, </> : null}{unusedProxyCount > 0 ? <><strong>{plural(unusedProxyCount, 'unused proxy', 'unused proxies')}</strong>, and </> : null}<strong>{plural(config.rules.length, 'paused rule', 'paused rules')}</strong> below stay saved and editable.</>
+              : <>Global mode is selected — choose a Global target above. <strong>{plural(config.rules.length, 'ordered rule', 'ordered rules')}</strong> below are paused and stay saved and editable.</>}
+        </span>
+        <Button variant="ghost" disabled={blocked || !canWrite} onClick={switchToRule}>Switch to Rule</Button>
       </div>}
-    </section>
+    </section>}
 
     {/* SMART IMPORT RECONCILIATION DIALOG */}
     {reconciledPreview && <ConfirmDialog open title="Load imported configuration into draft?" confirmLabel="Load into draft"
@@ -664,7 +788,7 @@ export function ConfigEditor({
         setValidation(undefined)
         const notes: string[] = []
         if (reconciledPreview.exitsNeedingCredentials.length > 0) {
-          notes.push(`Enter credentials for new or modified exit(s): ${reconciledPreview.exitsNeedingCredentials.join(', ')}.`)
+          notes.push(`Enter credentials for new or modified proxy/proxies: ${reconciledPreview.exitsNeedingCredentials.join(', ')}.`)
         }
         if (reconciledPreview.providersNeedingCredentials.length > 0) {
           notes.push(`Enter remote HTTPS URL for provider(s): ${reconciledPreview.providersNeedingCredentials.join(', ')}.`)
@@ -672,12 +796,12 @@ export function ConfigEditor({
         setImportNotice(notes)
         clearImport()
       }}>
-      <p>{reconciledPreview.config.exits.length} exits · {reconciledPreview.config.proxyGroups.length} groups · {reconciledPreview.config.rules.length} rules.</p>
+      <p>{reconciledPreview.config.exits.length} {reconciledPreview.config.exits.length === 1 ? 'proxy' : 'proxies'} · {reconciledPreview.config.proxyGroups.length} groups · {reconciledPreview.config.rules.length} rules.</p>
       {reconciledPreview.preservedExitCount > 0 && <p className="text-ok">
-        {reconciledPreview.preservedExitCount} unchanged exit(s) matched your active config and will keep their saved credentials automatically.
+        {reconciledPreview.preservedExitCount} unchanged {reconciledPreview.preservedExitCount === 1 ? 'proxy' : 'proxies'} matched your active config and will keep saved credentials automatically.
       </p>}
       {reconciledPreview.exitsNeedingCredentials.length > 0 && <p className="text-warn">
-        New or modified exit(s) need credentials entered in plain fields before applying: {reconciledPreview.exitsNeedingCredentials.join(', ')}.
+        New or modified {reconciledPreview.exitsNeedingCredentials.length === 1 ? 'proxy needs' : 'proxies need'} credentials entered in plain fields before applying: {reconciledPreview.exitsNeedingCredentials.join(', ')}.
       </p>}
       {current > 0 && !active && <p>Refresh the active configuration before replacing it.</p>}
     </ConfirmDialog>}
@@ -692,237 +816,91 @@ export function ConfigEditor({
       <Button variant="ghost" onClick={() => { setImportNotice([]) }}>Dismiss</Button>
     </div>}
 
-    {/* LIVE EXITS RIBBON */}
-    {showLiveChrome && workspace !== 'live' && <LiveExitsRibbon
+    {/* DEDICATED PROXY GROUPS SECTION (CONFIG-ONLY) */}
+    {allowed && config && <ProxyGroupsConfigPanel
       config={config}
-      liveGroups={liveGroups}
-      controls={liveControls}
-      latencies={latencies}
-      {...(allowed && config ? {
-        onOpenAllLive: () => { setWorkspace('live') },
-        onManageGroups: () => { setWorkspace('groups') },
-      } : {})}
+      activeConfig={active}
+      revision={current}
+      groupDiffCount={groupDiffCount}
+      routingScope={routingScope}
+      onOpenEditGroups={(name?: string) => {
+        setEditGroupFocus(name)
+        setModal('groups')
+      }}
     />}
 
-    {/* FULL-WIDTH CONFIGURATION WORKSPACE */}
-    <Card className={dirty ? 'card-dirty' : ''}>
-      {!allowed ? <p>Read only · Administer is required to inspect or modify configuration.</p>
-        : !config ? (current > 0
-            ? <p>The active snapshot is unavailable. Refresh the page.</p>
-            : <FirstConfigSetup
-                disabled={disabled}
-                operationBanner={operationBanner}
-                installedGeodata={installedGeodata}
-                installedProxyProviders={installedProxyProviders}
-                installedRuleProviders={installedRuleProviders}
-                {...(onOpenAssets ? { onOpenAssets } : {})}
-                onSubmitConfig={submit}
-                onOpenInEditor={handleOpenSetupDraft}
-              />)
-          : <>
-            <div className="workspace-bar">
-              <div className="seg" role="tablist" aria-label="Workspace sections">
-                <button type="button" role="tab" aria-selected={workspace === 'rules'} onClick={() => { setWorkspace('rules') }}>
-                  Rules ({config.rules.length})
-                </button>
-                {showLiveChrome && <button type="button" role="tab" aria-selected={workspace === 'live'} onClick={() => { setWorkspace('live') }}>
-                  All Live Exits ({liveGroups.length})
-                </button>}
-                <button type="button" role="tab" aria-selected={workspace === 'groups'} onClick={() => { setWorkspace('groups') }}>
-                  Group Config ({config.proxyGroups.length})
-                </button>
-                <button type="button" role="tab" aria-selected={workspace === 'exits'} onClick={() => { setWorkspace('exits') }}>
-                  Exits ({config.exits.length})
-                </button>
-                <button type="button" role="tab" aria-selected={workspace === 'yaml'} onClick={() => { setWorkspace('yaml') }}>
-                  Policy YAML
-                </button>
-                <button type="button" role="tab" aria-selected={workspace === 'settings'} onClick={() => { setWorkspace('settings') }}>
-                  Advanced
-                </button>
+    {/* DEDICATED PROXY PANEL */}
+    {allowed && config && <ProxyPanel
+      config={config}
+      activeConfig={active}
+      revision={current}
+      changes={changes}
+      latencies={emptyLatencies}
+      proxyDiffCount={proxyDiffCount}
+      routingScope={routingScope}
+      onOpenEditProxy={(id?: string) => {
+        setEditProxyFocus(id)
+        setModal('proxy')
+      }}
+    />}
+
+    {/* DEDICATED RULES SECTION */}
+    {!allowed ? <Card><p>Read only · Administer is required to inspect or modify configuration.</p></Card>
+      : !config ? <Card>{current > 0
+          ? <p>The active snapshot is unavailable. Refresh the page.</p>
+          : <FirstConfigSetup
+              disabled={disabled}
+              operationBanner={operationBanner}
+              installedGeodata={installedGeodata}
+              installedProxyProviders={installedProxyProviders}
+              installedRuleProviders={installedRuleProviders}
+              {...(onOpenAssets ? { onOpenAssets } : {})}
+              onSubmitConfig={submit}
+              onOpenInEditor={handleOpenSetupDraft}
+            />}</Card>
+        : <section className={'card rail-card space-y-3'
+            + (rulesDiffCount > 0 ? ' card-dirty' : routingScope.rulesBypassed ? ' border-dashed border-line/80' : '')} aria-label="Rules">
+            <div className="between">
+              <div className="actions">
+                <h2 className="text-sm font-semibold tracking-tight">Rules</h2>
+                <Badge>{config.rules.length}</Badge>
+                {routingScope.rulesBypassed && <Badge tone="warn">Paused in {routingScope.mode}</Badge>}
+                {rulesDiffCount > 0
+                  ? <ScopeTag kind="staged">{rulesDiffCount} unsaved edit{rulesDiffCount === 1 ? '' : 's'} · Apply below</ScopeTag>
+                  : <ScopeTag kind="draft">Saves on Apply</ScopeTag>}
               </div>
               <div className="actions">
-                {workspace === 'live'
-                  ? <span className="scope-tag scope-tag-live">Applies immediately</span>
-                  : <>
-                      {current === 0 && <Button variant="ghost" disabled={operationLocked || checking} onClick={reset}>← Back to setup</Button>}
-                      {dirty
-                        ? <span className="scope-tag scope-tag-staged">{diffs.length} unsaved · Apply below</span>
-                        : <span className="scope-tag scope-tag-draft">Saves on Apply · Rev {revision}</span>}
-                      {onOpenImport && <Button variant="secondary" disabled={disabled || checking} onClick={onOpenImport}>Import YAML</Button>}
-                      {onExport && current > 0 && <Button variant="ghost" busy={exporting} disabled={disabled} onClick={onExport}>Export JSON</Button>}
-                    </>}
+                {routingScope.rulesBypassed ? <>
+                  <Button variant="ghost" disabled={blocked || !canWrite} onClick={switchToRule}>Switch to Rule</Button>
+                  {rulesDiffCount === 0 && <Button variant={rulesCollapsed ? 'secondary' : 'ghost'}
+                    aria-expanded={!rulesCollapsed}
+                    onClick={() => { setRulesRevealedMode(rulesCollapsed ? routingScope.mode : null) }}>
+                    {rulesCollapsed ? 'Show & edit rules' : 'Hide rules'}
+                  </Button>}
+                </> : <small>Evaluated top to bottom · first match wins</small>}
               </div>
             </div>
 
-            {showLiveChrome && workspace === 'live' && <LiveExitsMatrix
-              config={config}
-              liveGroups={liveGroups}
-              controls={liveControls}
-              latencies={latencies}
-              onManageGroups={() => { setWorkspace('groups') }}
-            />}
+            {rulesCollapsed
+              ? <p className="text-xs">
+                  {plural(config.rules.length, 'saved rule is', 'saved rules are')} paused while Routing Mode is {routingScope.mode}. They remain preserved and editable via Show &amp; edit rules.
+                </p>
+              : <div className={routingScope.rulesBypassed ? 'space-y-3 opacity-80 hover:opacity-100 focus-within:opacity-100 transition-opacity' : 'space-y-3'}>
+                  <RuleRoutingWorkspace
+                    config={config}
+                    revision={revision}
+                    liveGroups={liveGroups}
+                    latencies={emptyLatencies}
+                    disabled={blocked || !canWrite}
+                    onChangeRules={rules => { edit(updateSection(config, 'rules', rules)) }}
+                    onOpenRuleProviders={() => { setSettingsSub('providers'); setModal('settings') }}
+                    renderPredicateEditor={(rule, onChangeMatcher) =>
+                      <Predicate root={rule.matcher} node={rule.matcher} path={[]} change={onChangeMatcher} />}
+                  />
+                </div>}
 
-            {workspace === 'yaml' && <PolicyYamlView config={config} changes={changes} hasDraftChanges={dirty} hasConfig={current > 0} />}
-
-              {workspace === 'rules' && <RuleRoutingWorkspace
-                config={config}
-                revision={revision}
-                liveGroups={liveGroups}
-                latencies={latencies}
-                disabled={blocked || !canWrite}
-                onChangeRules={rules => { edit(updateSection(config, 'rules', rules)) }}
-                onOpenRuleProviders={() => { setWorkspace('settings'); setSettingsSub('providers') }}
-                renderPredicateEditor={(rule, onChangeMatcher) =>
-                  <Predicate root={rule.matcher} node={rule.matcher} path={[]} change={onChangeMatcher} />}
-              />}
-
-              {workspace === 'groups' && <fieldset disabled={blocked || !canWrite} className="min-w-0 space-y-3 border-0 p-0">
-                <ProxyGroupsEditor
-                  config={config}
-                  onChangeGroups={rows => { edit(updateSection(config, 'proxyGroups', rows)) }}
-                />
-              </fieldset>}
-
-              {workspace === 'exits' && <fieldset disabled={blocked || !canWrite} className="min-w-0 space-y-3 border-0 p-0">
-                <GroupedExitsEditor
-                  config={config}
-                  changes={changes}
-                  draftEpoch={draftEpoch}
-                  onChangeExits={(rows, nextChanges) => { edit(updateSection(config, 'exits', rows), nextChanges) }}
-                  onChangeChanges={next => { edit(config, next) }}
-                />
-              </fieldset>}
-
-              {workspace === 'settings' && <div className="space-y-4">
-                <div className="actions" role="tablist" aria-label="Advanced sections">
-                  {([
-                    ['traffic', 'Traffic & Tunnel'],
-                    ['dns', 'DNS & Synthetic IP'],
-                    ['listeners', 'Listeners & General'],
-                    ['providers', `Providers (${String(config.proxyProviders.length + config.ruleProviders.length)})`],
-                    ['sniffer', 'Sniffer'],
-                  ] as const).map(([key, label]) => <Button key={key} role="tab" aria-selected={settingsSub === key}
-                    variant={settingsSub === key ? 'primary' : 'ghost'}
-                    onClick={() => { setSettingsSub(key) }}>{label}</Button>)}
-                </div>
-
-                <fieldset disabled={blocked || !canWrite} className="min-w-0 space-y-4 border-0 p-0">
-                  {settingsSub === 'traffic' && <>
-                    <Fields value={config.traffic} omit={['mode', 'guardMode']}
-                      change={v => { edit(updateSection(config, 'traffic', v)) }}
-                      enums={{ guardFaultPolicy: e.GuardFaultPolicy }} />
-
-                    <details className="fold-section" open>
-                      <summary>Tunnel options</summary>
-                      <div className="pt-3">
-                        <Fields value={config.tunnel} change={v => { edit(updateSection(config, 'tunnel', v)) }}
-                          enums={{ stack: e.TunnelStack }} />
-                      </div>
-                    </details>
-                  </>}
-
-                  {settingsSub === 'dns' && <>
-                    <Fields value={config.dns} omit={['fallbackFilter', ...fakeFields]}
-                      change={v => { edit(updateSection(config, 'dns', v)) }}
-                      enums={{ resolutionMode: e.DnsResolutionMode }} />
-                    <div className="border-t border-line pt-3">
-                      <h3 className="mb-2">Synthetic IP</h3>
-                      <Fields value={config.dns} only={fakeFields} change={v => { edit(updateSection(config, 'dns', v)) }} />
-                    </div>
-                    <details className="fold-section">
-                      <summary>Fallback filter</summary>
-                      <div className="pt-3">
-                        <Fields value={config.dns.fallbackFilter}
-                          change={fallbackFilter => { edit(updateSection(config, 'dns', { ...config.dns, fallbackFilter })) }} />
-                      </div>
-                    </details>
-                  </>}
-
-                  {settingsSub === 'listeners' && <>
-                    <Fields value={config.basic} only={listenerFields} change={v => { edit(updateSection(config, 'basic', v)) }} />
-                    <div className="border-t border-line pt-3">
-                      <h3 className="mb-2">Engine behavior</h3>
-                      <Fields value={config.basic} omit={listenerFields} change={v => { edit(updateSection(config, 'basic', v)) }}
-                        enums={{ mode: e.RoutingMode, logLevel: e.EngineLogLevel }} />
-                    </div>
-                    <div className="border-t border-line pt-3">
-                      <h3 className="mb-2">Profile persistence</h3>
-                      <Fields value={config.profile} change={v => { edit(updateSection(config, 'profile', v)) }} />
-                    </div>
-                  </>}
-
-                  {settingsSub === 'providers' && <div className="space-y-5">
-                    <section className="space-y-2.5">
-                      <h3 className="text-sm font-semibold">Proxy providers ({config.proxyProviders.length})</h3>
-                      <Collection rows={config.proxyProviders} limit={limits.proxyProviders} noun="proxy provider"
-                        describe={p => p.name} change={rows => { edit(updateSection(config, 'proxyProviders', rows)) }}
-                        create={() => ({ ...newProvider(), ...health, healthCheckLazy: false })}>
-                        {(item, change) => <>
-                          <Fields value={item} enums={{ sourceKind: e.ProviderSourceKind }} change={next => {
-                            const stagedAction = changeFor(changes, 'ProxyProvider', next.id)?.action
-                            if (next.sourceKind !== item.sourceKind && (
-                              (next.sourceKind !== e.ProviderSourceKind.Remote && stagedAction === 'Replace')
-                              || (next.sourceKind === e.ProviderSourceKind.Remote && stagedAction === 'Remove')
-                            )) {
-                              edit(updateSection(config, 'proxyProviders', config.proxyProviders.map(p => p.id === next.id ? next : p)),
-                                setSecretChange(changes, { ownerId: next.id, ownerKind: 'ProxyProvider', action: 'Keep' }))
-                            } else {
-                              change(next)
-                            }
-                          }} />
-                          <ProviderCredential key={`${item.id}:${String(item.sourceKind)}:${String(draftEpoch)}`} kind="ProxyProvider" item={item}
-                            optional={item.sourceKind !== e.ProviderSourceKind.Remote} changes={changes}
-                            change={next => { edit(config, next) }} />
-                        </>}
-                      </Collection>
-                    </section>
-                    <section className="space-y-2.5 border-t border-line pt-4">
-                      <h3 className="text-sm font-semibold">Rule providers ({config.ruleProviders.length})</h3>
-                      <Collection rows={config.ruleProviders} limit={limits.ruleProviders} noun="rule provider"
-                        describe={p => p.name} change={rows => { edit(updateSection(config, 'ruleProviders', rows)) }}
-                        create={() => ({ ...newProvider(), behavior: e.RuleSetBehavior.Domain, format: e.RuleSetFormat.Structured })}>
-                        {(item, change) => <>
-                          <Fields value={item}
-                            enums={{ sourceKind: e.ProviderSourceKind, behavior: e.RuleSetBehavior, format: e.RuleSetFormat }}
-                            change={next => {
-                              const stagedAction = changeFor(changes, 'RuleProvider', next.id)?.action
-                              if (next.sourceKind !== item.sourceKind && (
-                                (next.sourceKind !== e.ProviderSourceKind.Remote && stagedAction === 'Replace')
-                                || (next.sourceKind === e.ProviderSourceKind.Remote && stagedAction === 'Remove')
-                              )) {
-                                edit(updateSection(config, 'ruleProviders', config.ruleProviders.map(p => p.id === next.id ? next : p)),
-                                  setSecretChange(changes, { ownerId: next.id, ownerKind: 'RuleProvider', action: 'Keep' }))
-                              } else {
-                                change(next)
-                              }
-                            }} />
-                          <ProviderCredential key={`${item.id}:${String(item.sourceKind)}:${String(draftEpoch)}`} kind="RuleProvider" item={item}
-                            optional={item.sourceKind !== e.ProviderSourceKind.Remote} changes={changes}
-                            change={next => { edit(config, next) }} />
-                        </>}
-                      </Collection>
-                    </section>
-                  </div>}
-
-                  {settingsSub === 'sniffer' && <>
-                    <Fields value={config.sniffer} omit={['protocols']} change={v => { edit(updateSection(config, 'sniffer', v)) }} />
-                    <Collection rows={config.sniffer.protocols} limit={3} noun="protocol"
-                      describe={p => enumLabel(e.SniffProtocol, p.protocol)}
-                      change={protocols => { edit(updateSection(config, 'sniffer', { ...config.sniffer, protocols })) }}
-                      create={() => ({ protocol: e.SniffProtocol.Http, ports: ['80'], overrideDestination: null })}>
-                      {(protocol, change) => <>
-                        <Choice label="Protocol" values={e.SniffProtocol} value={protocol.protocol} change={p => { change({ ...protocol, protocol: p }) }} />
-                        <Ordered label="Ports" rows={protocol.ports} change={ports => { change({ ...protocol, ports }) }} />
-                      </>}
-                    </Collection>
-                  </>}
-                </fieldset>
-              </div>}
-
-              <Warnings config={config} />
-            </>}
-      </Card>
+            <Warnings config={config} />
+          </section>}
 
     {/* STICKY BOTTOM STAGED CHANGES & LIVE OPERATION DOCK */}
     {(dirty || (!!config && !!operationBanner) || !!validation) && <div className={dockSticky ? 'apply-dock apply-dock-sticky' : 'apply-dock'} role="region" aria-label="Staged changes and apply">
@@ -933,7 +911,9 @@ export function ConfigEditor({
       </div>}
       {dirty && <div className="between">
         <div className="actions min-w-0 flex-1">
-          <Badge tone={current === 0 || !likelyRestart ? 'ok' : 'warn'}>
+          <Badge tone={current === 0 || !likelyRestart ? 'ok' : 'warn'}
+            tooltip={current === 0 ? tips.config.dockInitial : likelyRestart ? tips.config.dockRestart : tips.config.dockHotReload}
+            tooltipAlign="start">
             {current === 0 ? 'Initial apply · starts engine' : likelyRestart ? 'Brief engine restart' : 'Hot-reload'}
           </Badge>
           <strong className="shrink-0 text-xs">{diffs.length} unsaved change{diffs.length > 1 ? 's' : ''}</strong>
@@ -942,30 +922,232 @@ export function ConfigEditor({
             onChange={ev => { setCustomSummary(ev.target.value) }} />
         </div>
         <div className="actions">
-          <Button variant="ghost" onClick={() => { setModal('diff') }}>Diff</Button>
-          <Button variant="ghost" disabled={checking} onClick={() => { setModal('discard') }}>Discard</Button>
-          {canWrite && <Button variant="primary" busy={checking} disabled={blocked || !config || !validSecretChangesForConfig(config, changes)}
-            onClick={() => { void handleOneStepApply() }}>
-            {checking ? 'Validating…' : current === 0 ? 'Apply & Start Engine' : likelyRestart ? 'Apply & Restart' : 'Apply changes'}
-          </Button>}
+          <Button variant="ghost" tooltip={tips.config.diff} onClick={() => { setModal('diff') }}>Diff</Button>
+          <Button variant="ghost" tooltip={tips.config.discard} disabled={checking} onClick={() => { setModal('discard') }}>Discard</Button>
+          {canWrite && <>
+            <span className="action-divider" aria-hidden="true" />
+            <Button variant={likelyRestart && current > 0 ? 'caution' : 'primary'} immediate
+              tooltip={tips.config.apply} tooltipAlign="end"
+              busy={checking} disabled={blocked || !config || !validSecretChangesForConfig(config, changes)}
+              onClick={() => { void handleOneStepApply() }}>
+              {checking ? 'Validating…' : current === 0 ? 'Apply & Start Engine' : likelyRestart ? 'Apply & Restart' : 'Apply changes'}
+            </Button>
+          </>}
         </div>
       </div>}
     </div>}
 
     {/* DIALOGS */}
-    {modal === 'diff' && <Dialog open title="Staged configuration changes" onClose={() => { setModal(null) }}>
+    {modal === 'groups' && allowed && config && <Dialog open size="wide" title="Edit proxy groups"
+      onClose={() => { setModal(null) }}
+      actions={<Button variant="primary" onClick={() => { setModal(null) }}>Done</Button>}>
+      <div className="space-y-3">
+        <div className="between">
+          {groupDiffCount > 0
+            ? <ScopeTag kind="staged">{groupDiffCount} unsaved group edit{groupDiffCount === 1 ? '' : 's'} · click Apply below after closing</ScopeTag>
+            : <ScopeTag kind="draft">Saves on Apply · Rev {revision}</ScopeTag>}
+          {!canWrite && <small>Read only · Administer required to edit</small>}
+        </div>
+        <fieldset disabled={blocked || !canWrite} className="min-w-0 space-y-3 border-0 p-0">
+          <ProxyGroupsEditor key={editGroupFocus ?? '__all__'} config={config}
+            {...(editGroupFocus ? { initialGroupName: editGroupFocus } : {})}
+            onChangeGroups={rows => { edit(updateSection(config, 'proxyGroups', rows)) }} />
+        </fieldset>
+      </div>
+    </Dialog>}
+
+    {modal === 'proxy' && allowed && config && <Dialog open size="wide" title="Edit proxy"
+      onClose={() => { setModal(null) }}
+      actions={<Button variant="primary" onClick={() => { setModal(null) }}>Done</Button>}>
+      <div className="space-y-3">
+        <div className="between">
+          {proxyDiffCount > 0
+            ? <ScopeTag kind="staged">{proxyDiffCount} unsaved proxy edit{proxyDiffCount === 1 ? '' : 's'} · click Apply below after closing</ScopeTag>
+            : <ScopeTag kind="draft">Saves on Apply · Rev {revision}</ScopeTag>}
+          {!canWrite && <small>Read only · Administer required to edit</small>}
+        </div>
+        <fieldset disabled={blocked || !canWrite} className="min-w-0 space-y-3 border-0 p-0">
+          <GroupedExitsEditor key={editProxyFocus ?? '__all__'} config={config}
+            {...(editProxyFocus ? { initialProxyId: editProxyFocus } : {})}
+            changes={changes}
+            draftEpoch={draftEpoch}
+            onChangeExits={(rows, nextChanges) => { edit(updateSection(config, 'exits', rows), nextChanges) }}
+            onChangeChanges={next => { edit(config, next) }} />
+        </fieldset>
+      </div>
+    </Dialog>}
+
+    {modal === 'yaml' && allowed && config && <Dialog open size="wide" title="Policy YAML"
+      onClose={() => { setModal(null) }}
+      actions={<Button variant="primary" onClick={() => { setModal(null) }}>Done</Button>}>
+      <PolicyYamlView config={config} changes={changes} hasDraftChanges={dirty} hasConfig={current > 0} />
+    </Dialog>}
+
+    {modal === 'settings' && allowed && config && <Dialog open size="wide" title="Advanced settings"
+      onClose={() => { setModal(null) }}
+      actions={<Button variant="primary" onClick={() => { setModal(null) }}>Done</Button>}>
+      <div className="space-y-4">
+        <div className="between">
+          {advancedDiffCount > 0
+            ? <ScopeTag kind="staged">{advancedDiffCount} unsaved setting edit{advancedDiffCount === 1 ? '' : 's'} · click Apply below after closing</ScopeTag>
+            : <ScopeTag kind="draft">Saves on Apply · Rev {revision}</ScopeTag>}
+          {!canWrite && <small>Read only · Administer required to edit</small>}
+        </div>
+
+        <div className="actions" role="tablist" aria-label="Advanced sections">
+          {([
+            ['traffic', 'Traffic & Tunnel', tips.config.advTraffic],
+            ['dns', 'DNS & Synthetic IP', tips.config.advDns],
+            ['listeners', 'Listeners & General', tips.config.advListeners],
+            ['providers', `Providers (${String(config.proxyProviders.length + config.ruleProviders.length)})`, tips.config.advProviders],
+            ['sniffer', 'Sniffer', tips.config.advSniffer],
+          ] as const).map(([key, label, tooltip]) => <Button key={key} role="tab" aria-selected={settingsSub === key}
+            tooltip={tooltip} tooltipPos="bottom" tooltipAlign={key === 'traffic' ? 'start' : key === 'sniffer' ? 'end' : 'center'}
+            variant={settingsSub === key ? 'primary' : 'ghost'}
+            onClick={() => { setSettingsSub(key) }}>{label}</Button>)}
+        </div>
+
+        <fieldset disabled={blocked || !canWrite} className="min-w-0 space-y-4 border-0 p-0">
+          {settingsSub === 'traffic' && <>
+            <Fields value={config.traffic} omit={['mode', 'guardMode']}
+              change={v => { edit(updateSection(config, 'traffic', v)) }}
+              enums={{ guardFaultPolicy: e.GuardFaultPolicy }} />
+
+            <details className="fold-section" open>
+              <summary>Tunnel options</summary>
+              <div className="pt-3">
+                <Fields value={config.tunnel} change={v => { edit(updateSection(config, 'tunnel', v)) }}
+                  enums={{ stack: e.TunnelStack }} />
+              </div>
+            </details>
+          </>}
+
+          {settingsSub === 'dns' && <>
+            <Fields value={config.dns} omit={['fallbackFilter', ...fakeFields]}
+              change={v => { edit(updateSection(config, 'dns', v)) }}
+              enums={{ resolutionMode: e.DnsResolutionMode }} />
+            <div className="border-t border-line pt-3">
+              <h3 className="mb-2">Synthetic IP</h3>
+              <Fields value={config.dns} only={fakeFields} change={v => { edit(updateSection(config, 'dns', v)) }} />
+            </div>
+            <details className="fold-section">
+              <summary>Fallback filter</summary>
+              <div className="pt-3">
+                <Fields value={config.dns.fallbackFilter}
+                  change={fallbackFilter => { edit(updateSection(config, 'dns', { ...config.dns, fallbackFilter })) }} />
+              </div>
+            </details>
+          </>}
+
+          {settingsSub === 'listeners' && <>
+            <Fields value={config.basic} only={listenerFields} change={v => { edit(updateSection(config, 'basic', v)) }} />
+            <div className="border-t border-line pt-3">
+              <h3 className="mb-2">Engine behavior</h3>
+              <Fields value={config.basic} omit={[...listenerFields, 'globalTarget']} change={v => { edit(updateSection(config, 'basic', v)) }}
+                enums={{ mode: e.RoutingMode, logLevel: e.EngineLogLevel }} />
+            </div>
+            <div className="border-t border-line pt-3">
+              <h3 className="mb-2">Profile persistence</h3>
+              <Fields value={config.profile} change={v => { edit(updateSection(config, 'profile', v)) }} />
+            </div>
+          </>}
+
+          {settingsSub === 'providers' && <div className="space-y-5">
+            <section className="space-y-2.5">
+              <h3 className="text-sm font-semibold">Proxy providers ({config.proxyProviders.length})</h3>
+              <Collection rows={config.proxyProviders} limit={limits.proxyProviders} noun="proxy provider"
+                describe={p => p.name} change={rows => { edit(updateSection(config, 'proxyProviders', rows)) }}
+                create={() => ({ ...newProvider(), ...health, healthCheckLazy: false })}>
+                {(item, change) => <>
+                  <Fields value={item} enums={{ sourceKind: e.ProviderSourceKind }} change={next => {
+                    const stagedAction = changeFor(changes, 'ProxyProvider', next.id)?.action
+                    if (next.sourceKind !== item.sourceKind && (
+                      (next.sourceKind !== e.ProviderSourceKind.Remote && stagedAction === 'Replace')
+                      || (next.sourceKind === e.ProviderSourceKind.Remote && stagedAction === 'Remove')
+                    )) {
+                      edit(updateSection(config, 'proxyProviders', config.proxyProviders.map(p => p.id === next.id ? next : p)),
+                        setSecretChange(changes, { ownerId: next.id, ownerKind: 'ProxyProvider', action: 'Keep' }))
+                    } else {
+                      change(next)
+                    }
+                  }} />
+                  <ProviderCredential key={`${item.id}:${String(item.sourceKind)}:${String(draftEpoch)}`} kind="ProxyProvider" item={item}
+                    optional={item.sourceKind !== e.ProviderSourceKind.Remote} changes={changes}
+                    change={next => { edit(config, next) }} />
+                </>}
+              </Collection>
+            </section>
+            <section className="space-y-2.5 border-t border-line pt-4">
+              <h3 className="text-sm font-semibold">Rule providers ({config.ruleProviders.length})</h3>
+              <Collection rows={config.ruleProviders} limit={limits.ruleProviders} noun="rule provider"
+                describe={p => p.name} change={rows => { edit(updateSection(config, 'ruleProviders', rows)) }}
+                create={() => ({ ...newProvider(), behavior: e.RuleSetBehavior.Domain, format: e.RuleSetFormat.Structured })}>
+                {(item, change) => <>
+                  <Fields value={item}
+                    enums={{ sourceKind: e.ProviderSourceKind, behavior: e.RuleSetBehavior, format: e.RuleSetFormat }}
+                    change={next => {
+                      const stagedAction = changeFor(changes, 'RuleProvider', next.id)?.action
+                      if (next.sourceKind !== item.sourceKind && (
+                        (next.sourceKind !== e.ProviderSourceKind.Remote && stagedAction === 'Replace')
+                        || (next.sourceKind === e.ProviderSourceKind.Remote && stagedAction === 'Remove')
+                      )) {
+                        edit(updateSection(config, 'ruleProviders', config.ruleProviders.map(p => p.id === next.id ? next : p)),
+                          setSecretChange(changes, { ownerId: next.id, ownerKind: 'RuleProvider', action: 'Keep' }))
+                      } else {
+                        change(next)
+                      }
+                    }} />
+                  <ProviderCredential key={`${item.id}:${String(item.sourceKind)}:${String(draftEpoch)}`} kind="RuleProvider" item={item}
+                    optional={item.sourceKind !== e.ProviderSourceKind.Remote} changes={changes}
+                    change={next => { edit(config, next) }} />
+                </>}
+              </Collection>
+            </section>
+          </div>}
+
+          {settingsSub === 'sniffer' && <>
+            <Fields value={config.sniffer} omit={['protocols']} change={v => { edit(updateSection(config, 'sniffer', v)) }} />
+            <Collection rows={config.sniffer.protocols} limit={3} noun="protocol"
+              describe={p => enumLabel(e.SniffProtocol, p.protocol)}
+              change={protocols => { edit(updateSection(config, 'sniffer', { ...config.sniffer, protocols })) }}
+              create={() => ({ protocol: e.SniffProtocol.Http, ports: ['80'], overrideDestination: null })}>
+              {(protocol, change) => <>
+                <Choice label="Protocol" values={e.SniffProtocol} value={protocol.protocol} change={p => { change({ ...protocol, protocol: p }) }} />
+                <Ordered label="Ports" rows={protocol.ports} change={ports => { change({ ...protocol, ports }) }} />
+              </>}
+            </Collection>
+          </>}
+        </fieldset>
+
+        <Warnings config={config} />
+      </div>
+    </Dialog>}
+
+    {modal === 'diff' && <Dialog open size="wide" title="Staged configuration changes" onClose={() => { setModal(null) }}>
       <Changes differences={diffs} />
     </Dialog>}
 
+    <ConfirmDialog open={modal === 'apply' && dirty && !blocked} tone="primary" immediate
+      title={current === 0 ? 'Apply Revision 1 and start Engine?' : 'Apply configuration changes?'}
+      confirmLabel={current === 0 ? 'Apply & Start Engine' : 'Apply changes'}
+      onClose={() => { setModal(null) }} onConfirm={dispatchApply}>
+      <p>{current === 0
+        ? 'This writes Revision 1 and starts the engine on this Mac.'
+        : 'This validates and activates a new configuration revision without restarting the engine process.'}</p>
+      <p>Summary: <strong>{effectiveSummary}</strong></p>
+      {validation?.ok && validation.data.warnings.map((w, i) => <p key={i} className="text-warn">{w}</p>)}
+      <Changes differences={diffs} />
+    </ConfirmDialog>
+
     <ConfirmDialog open={modal === 'restart' && dirty && !blocked} title="Apply changes with brief engine restart?"
-      confirmLabel="Apply and restart" danger onClose={() => { setModal(null) }} onConfirm={dispatchApply}>
+      confirmLabel="Apply & Restart" tone="caution" immediate onClose={() => { setModal(null) }} onConfirm={dispatchApply}>
       <p>This update changes tunnel, guard, or listener settings and requires a brief engine restart. Active connections may reconnect.</p>
       <p>Summary: <strong>{effectiveSummary}</strong></p>
       {validation?.ok && validation.data.warnings.map((w, i) => <p key={i} className="text-warn">{w}</p>)}
       <Changes differences={diffs} />
     </ConfirmDialog>
 
-    <ConfirmDialog open={modal === 'discard'} title="Discard unsaved changes?" confirmLabel="Discard" danger
+    <ConfirmDialog open={modal === 'discard'} title="Discard unsaved changes?" confirmLabel="Discard" tone="danger"
       onClose={() => { setModal(null) }} onConfirm={reset}>
       <p>Every local edit and staged credential in this browser will be removed.</p>
     </ConfirmDialog>

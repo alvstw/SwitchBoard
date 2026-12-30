@@ -8,11 +8,13 @@ import {
   latestAuditAfter, mergeTransitionMachines, nextPageSize, olderAuditAfter, pageSizeOptions,
   transitionDetailSummary, transitionMetaLabel, type AuditOutcomeFilter, type PageSizeOption,
 } from '../components/auditAccessModel.ts'
+import { formatShellArg } from '../components/configPresentation.ts'
 import { useSession } from '../frame/SessionContext.tsx'
 import { actionLabels } from '../lib/address.ts'
 import { hasCapability } from '../lib/permissions.ts'
 import { formatUtc, relativeAge } from '../lib/time.ts'
-import { Badge } from '../ui/Badge.tsx'
+import { tip, tips } from '../lib/tooltips.ts'
+import { Badge, ScopeTag } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Card } from '../ui/Card.tsx'
 import { CliHint } from '../ui/CliHint.tsx'
@@ -43,6 +45,10 @@ function active(token: AccessTokenDto, now: number) {
   return token.revokedAtUtc === null && (token.expiresAtUtc === null || Date.parse(token.expiresAtUtc) > now)
 }
 
+function activeNow(token: AccessTokenDto) {
+  return active(token, Date.now())
+}
+
 function AccessTokens({ now }: { now: number }) {
   const { api, session } = useSession()
   const { data, ready, refresh, status } = usePlatformReading(api.listAccessTokens, 'List access tokens')
@@ -53,7 +59,7 @@ function AccessTokens({ now }: { now: number }) {
   const target = data?.find(item => item.id === selected && active(item, now))
 
   async function revoke(token: AccessTokenDto) {
-    if (!ready || busy || !active(token, Date.now()) || !hasCapability(session, 'platform.tokens.revoke')) return
+    if (!ready || busy || !activeNow(token) || !hasCapability(session, 'platform.tokens.revoke')) return
     select(undefined)
     setBusy(token.id)
     setFailure(undefined)
@@ -64,7 +70,10 @@ function AccessTokens({ now }: { now: number }) {
   }
 
   return <section className="space-y-3 border-t border-line pt-4 [&_table]:min-w-[710px]">
-    <h3>Access Tokens</h3>
+    <div className="actions">
+      <h3>Access Tokens</h3>
+      {canRevoke && <ScopeTag kind="live">Applies immediately</ScopeTag>}
+    </div>
     {status}
     {failure && <RefusalBanner action="Revoke token" error={failure} />}
     {data && (data.length ? <Table caption="Issued access tokens"
@@ -75,30 +84,34 @@ function AccessTokens({ now }: { now: number }) {
         <td>{token.expiresAtUtc === null ? 'Never' : formatUtc(token.expiresAtUtc)}</td>
         <td>{token.revokedAtUtc ? <><Badge>Revoked</Badge><p>{formatUtc(token.revokedAtUtc)}</p></> :
           active(token, now) ? <Badge tone="ok">Active</Badge> : <Badge tone="warn">Expired</Badge>}</td>
-        {canRevoke && <td>{active(token, now) && <Button variant="danger" busy={busy === token.id}
+        {canRevoke && <td>{active(token, now) && <Button variant="danger" immediate
+          tooltip={tips.audit.revokeToken} tooltipAlign="end"
+          busy={busy === token.id}
           disabled={!ready || !!busy} onClick={() => { select(token.id) }}>Revoke</Button>}</td>}
       </tr>)}
     </Table> : <p>No access tokens issued.</p>)}
-    {canRevoke && target && <ConfirmDialog open danger title="Revoke this token?" confirmLabel="Revoke token"
+    {canRevoke && target && <ConfirmDialog open tone="danger" immediate title="Revoke this token?" confirmLabel="Revoke token"
       busy={!ready || !!busy} onClose={() => { select(undefined) }} onConfirm={() => { void revoke(target) }}>
       <strong>{target.label} · {target.permission}</strong>
       <code className="my-3 block">{target.id}</code>
-      <p>Automation using this token will lose access. Revocation cannot be undone.</p>
+      <p>Automation using this token will lose access immediately. Revocation cannot be undone.</p>
+      <CliHint command={'switchboard platform token revoke ' + formatShellArg(target.id)} />
     </ConfirmDialog>}
   </section>
 }
 
 // WKWebView reports a style-src-attr violation even for an empty native select under the gateway policy.
-function Choices<T extends string | number>({ label, options, value, change, format, subtle = false }: {
+function Choices<T extends string | number>({ label, options, value, change, format, subtle = false, tooltipFor, labelTooltip }: {
   label: string; options: readonly T[]; value: T; change: (choice: T) => void
-  format?: (choice: T) => string; subtle?: boolean
+  format?: (choice: T) => string; subtle?: boolean; tooltipFor?: (option: T) => string | undefined; labelTooltip?: string
 }) {
   const renderLabel = (option: T) => format ? format(option) : option === '' ? 'All' : option
   if (subtle) {
     return <div className="actions gap-2">
-      <span className="text-xs text-secondary">{label}</span>
+      <span className={'text-xs text-secondary' + (labelTooltip ? ' tip-label' : '')} {...tip(labelTooltip, 'top', 'start')}>{label}</span>
       <div className="seg" role="group" aria-label={label}>
         {options.map(option => <button key={option} type="button" aria-pressed={value === option}
+          {...tip(tooltipFor?.(option))}
           onClick={() => { change(option) }}>
           {renderLabel(option)}
         </button>)}
@@ -106,12 +119,22 @@ function Choices<T extends string | number>({ label, options, value, change, for
     </div>
   }
   return <div className="actions gap-1" role="group" aria-label={label}>
-    <span className="mr-2 text-sm text-secondary">{label}</span>
-    {options.map(option => <Button key={option} aria-pressed={value === option}
-      variant={value === option ? 'primary' : 'ghost'} onClick={() => { change(option) }}>
-      {renderLabel(option)}
-    </Button>)}
+    <span className={'mr-2 text-sm text-secondary' + (labelTooltip ? ' tip-label' : '')} {...tip(labelTooltip, 'top', 'start')}>{label}</span>
+    {options.map(option => {
+      const optionTip = tooltipFor?.(option)
+      return <Button key={option} aria-pressed={value === option}
+        {...(optionTip ? { tooltip: optionTip } : {})}
+        variant={value === option ? 'primary' : 'ghost'} onClick={() => { change(option) }}>
+        {renderLabel(option)}
+      </Button>
+    })}
   </div>
+}
+
+const tokenPermissionTips: Record<string, string> = {
+  observe: tips.permission.Observe,
+  operate: tips.permission.Operate,
+  administer: tips.permission.Administer,
 }
 
 function SessionAccess() {
@@ -122,20 +145,24 @@ function SessionAccess() {
     const timer = window.setInterval(() => { setNow(Date.now()) }, 15_000)
     return () => { window.clearInterval(timer) }
   }, [])
-  return <Card title="Session & Access" actions={<Button onClick={logout}>Sign out</Button>}>
+  return <Card title="Session & Access" actions={<div className="actions">
+    <ScopeTag kind="live">Applies immediately</ScopeTag>
+    <Button variant="caution" immediate tooltip={tips.header.signOut} tooltipAlign="end" onClick={logout}>Sign out</Button>
+  </div>}>
     <div className="between">
-      <div className="actions"><strong>{session.actor.identifier}</strong><Badge>{session.actor.kind}</Badge><Badge>{session.permission}</Badge></div>
+      <div className="actions"><strong>{session.actor.identifier}</strong><Badge>{session.actor.kind}</Badge><Badge tooltip={tips.permission[session.permission]}>{session.permission}</Badge></div>
       <p>Expires {formatUtc(session.expiresAtUtc)} · {relativeAge(session.expiresAtUtc, now)}</p>
     </div>
     <details>
-      <summary>Session capabilities ({session.capabilities.length})</summary>
+      <summary {...tip(tips.audit.capabilities, 'top', 'start')}>Session capabilities ({session.capabilities.length})</summary>
       <div className="actions mt-3">{session.capabilities.map(cap => <Badge key={cap}><code>{cap}</code></Badge>)}</div>
     </details>
     {hasCapability(session, 'platform.tokens.list') ? <AccessTokens now={now} /> :
       <p>Listing access tokens requires Administer access.</p>}
     <div className="between">
       <p>Issue tokens only in Terminal. Replace <code>LABEL</code> with a name.</p>
-      <Choices label="Token permission" options={['observe', 'operate', 'administer']} value={permission} change={setPermission} />
+      <Choices label="Token permission" options={['observe', 'operate', 'administer']} value={permission} change={setPermission}
+        tooltipFor={option => tokenPermissionTips[option]} />
     </div>
     <CliHint command={'switchboard platform token issue LABEL --permission ' + permission} />
   </Card>
@@ -155,7 +182,7 @@ function ReleaseUpdates() {
     setChecking(false)
   }
   return <Card title="Release Updates" actions={hasCapability(session, 'platform.update.check') &&
-    <Button disabled={pending} busy={checking} onClick={() => { void check() }}>
+    <Button disabled={pending} busy={checking} tooltip={tips.audit.checkUpdates} tooltipAlign="end" onClick={() => { void check() }}>
       {checking ? 'Checking…' : 'Check for updates'}
     </Button>}>
     {status}
@@ -163,8 +190,15 @@ function ReleaseUpdates() {
     {data && <>
       <div className="between">
         <div className="actions">
-          <span>Signature</span><Badge tone={data.signatureVerified ? 'ok' : 'warn'}>{data.signatureVerified ? 'Verified' : 'Unverified'}</Badge>
-          <Badge tone={data.updateEligible && data.signatureVerified ? 'ok' : 'neutral'}>{data.updateEligible ? 'Eligible' : 'Not eligible'}</Badge>
+          <span>Signature</span>
+          <Badge tone={data.signatureVerified ? 'ok' : 'warn'}
+            tooltip={data.signatureVerified ? tips.audit.signatureVerified : tips.audit.signatureUnverified}>
+            {data.signatureVerified ? 'Verified' : 'Unverified'}
+          </Badge>
+          <Badge tone={data.updateEligible && data.signatureVerified ? 'ok' : 'neutral'}
+            tooltip={data.updateEligible ? tips.audit.updateEligible : tips.audit.updateNotEligible}>
+            {data.updateEligible ? 'Eligible' : 'Not eligible'}
+          </Badge>
         </div>
         <p>{data.lastCheckedAtUtc ? 'Last check · ' + formatUtc(data.lastCheckedAtUtc) : 'No check recorded'}</p>
       </div>
@@ -222,9 +256,9 @@ function AuditTable({ data, outcome, newestFirst, search }: {
   const rows = newestFirst ? [...filtered].reverse() : filtered
   return <>
     <div className="actions">
-      <Badge>Tip #{data.tipSequence}</Badge>
-      <Badge tone={data.droppedWithinFloorCount ? 'warn' : 'neutral'}>Dropped within retention floor · {data.droppedWithinFloorCount}</Badge>
-      <Badge tone={data.rootAnchorAvailable ? 'neutral' : 'warn'}>Root anchor · {data.rootAnchorAvailable
+      <Badge tooltip={tips.audit.tipSequence} tooltipAlign="start">Tip #{data.tipSequence}</Badge>
+      <Badge tone={data.droppedWithinFloorCount ? 'warn' : 'neutral'} tooltip={tips.audit.droppedFloor}>Dropped within retention floor · {data.droppedWithinFloorCount}</Badge>
+      <Badge tone={data.rootAnchorAvailable ? 'neutral' : 'warn'} tooltip={tips.audit.rootAnchor}>Root anchor · {data.rootAnchorAvailable
         ? full && data.rootAnchorSequence === null ? 'Missing' : 'Available' : 'Unavailable'}</Badge>
       {(outcome !== 'all' || search.trim()) && <Badge>Showing {rows.length} of {data.entries.length}</Badge>}
     </div>
@@ -298,14 +332,14 @@ function AuditTrail() {
     setBusy(false)
   }
   return <Card title="Audit Trail" actions={hasCapability(session, 'platform.audit.verify') &&
-    <Button busy={busy} onClick={() => { void verify() }}>{busy ? 'Verifying…' : 'Verify audit chain'}</Button>}>
+    <Button busy={busy} tooltip={tips.audit.verifyAuditChain} tooltipAlign="end" onClick={() => { void verify() }}>{busy ? 'Verifying…' : 'Verify audit chain'}</Button>}>
     {verification && (verification.ok ? <Verification result={verification.data} /> :
       <RefusalBanner action="Verify audit chain" error={verification.error} />)}
     <div className="between">
       <div className="actions">
-        <Choices label="Outcome" options={['all', 'succeeded', 'failed'] as const} value={outcome} change={setOutcome}
+        <Choices label="Outcome" labelTooltip={tips.audit.outcomeFilter} options={['all', 'succeeded', 'failed'] as const} value={outcome} change={setOutcome}
           format={choice => choice === 'all' ? 'All' : choice === 'succeeded' ? 'Succeeded' : 'Failed'} />
-        <Button aria-pressed={newestFirst} variant="ghost" onClick={() => { setNewestFirst(value => !value) }}>
+        <Button aria-pressed={newestFirst} variant="ghost" tooltip={tips.audit.sortOrder} onClick={() => { setNewestFirst(value => !value) }}>
           {newestFirst ? 'Newest first' : 'Oldest first'}
         </Button>
       </div>
@@ -318,14 +352,16 @@ function AuditTrail() {
     {status}
     {data && <AuditTable data={data} outcome={outcome} newestFirst={newestFirst} search={search} />}
     <div className="between border-t border-line pt-3">
-      <Choices label="Entries per page" subtle options={pageSizeOptions} value={limit} change={setLimit} />
+      <Choices label="Entries per page" labelTooltip={tips.audit.entriesPerPage} subtle options={pageSizeOptions} value={limit} change={setLimit} />
       <div className="actions">
-        {effectiveAfter > floor && <Button onClick={() => { setAfter(floor) }}>First retained</Button>}
+        {effectiveAfter > floor && <Button tooltip={tips.audit.firstRetained} onClick={() => { setAfter(floor) }}>First retained</Button>}
         <Button disabled={pending || !data || olderAfter === null || olderAfter >= effectiveAfter}
+          tooltip={tips.audit.loadOlder}
           onClick={() => { if (olderAfter !== null) setAfter(olderAfter) }}>Load older</Button>
         <Button disabled={pending || !data || last === undefined || last >= data.tipSequence}
+          tooltip={tips.audit.loadNewer} tooltipAlign="end"
           onClick={() => { if (last !== undefined) setAfter(last) }}>Load newer</Button>
-        {data && effectiveAfter < latestAfter && <Button onClick={() => { setAfter(null) }}>Latest</Button>}
+        {data && effectiveAfter < latestAfter && <Button tooltip={tips.audit.latestEntries} tooltipAlign="end" onClick={() => { setAfter(null) }}>Latest</Button>}
       </div>
     </div>
   </Card>
@@ -348,9 +384,9 @@ function Transitions() {
   const rows = data ? filterTransitions(data, search, full) : null
   const nextLimit = nextPageSize(limit)
   return <Card title="State Transitions">
-    <Choices label="Machine" options={['', ...machines]} value={machine} change={setMachine} />
+    <Choices label="Machine" labelTooltip={tips.audit.transitionsMachine} options={['', ...machines]} value={machine} change={setMachine} />
     <div className="between">
-      <Choices label="View" options={['changes', 'all'] as const} value={changesOnly ? 'changes' : 'all'}
+      <Choices label="View" labelTooltip={tips.audit.transitionsView} options={['changes', 'all'] as const} value={changesOnly ? 'changes' : 'all'}
         change={choice => { setChangesOnly(choice === 'changes') }}
         format={choice => choice === 'changes' ? 'State changes' : 'All events'} />
       <label className="actions gap-2">
@@ -375,7 +411,10 @@ function Transitions() {
                 {row.fromState} → {row.toState}
               </td>
               <td>{row.eventName}</td>
-              <td><Badge tone={!row.accepted ? 'warn' : changed ? 'ok' : 'neutral'}>{row.accepted ? 'Accepted' : 'Refused'}</Badge></td>
+              <td><Badge tone={!row.accepted ? 'warn' : changed ? 'ok' : 'neutral'}
+                tooltip={row.accepted ? tips.audit.transitionAccepted : tips.audit.transitionRefused}>
+                {row.accepted ? 'Accepted' : 'Refused'}
+              </Badge></td>
               <td>
                 <div className="space-y-0.5">
                   <p className={full ? 'whitespace-pre-wrap text-ink' : 'text-secondary'}>{transitionDetailSummary(row, full)}</p>
@@ -386,9 +425,10 @@ function Transitions() {
           })}
         </Table></div>)}
     <div className="between border-t border-line pt-3">
-      <Choices label="Entries per page" subtle options={pageSizeOptions} value={limit} change={setLimit} />
+      <Choices label="Entries per page" labelTooltip={tips.audit.entriesPerPage} subtle options={pageSizeOptions} value={limit} change={setLimit} />
       <div className="actions">
         <Button disabled={pending || !data || data.length < limit || nextLimit === null}
+          tooltip={tips.audit.loadMoreTransitions} tooltipAlign="end"
           onClick={() => { if (nextLimit !== null) setLimit(nextLimit) }}>Load more</Button>
       </div>
     </div>

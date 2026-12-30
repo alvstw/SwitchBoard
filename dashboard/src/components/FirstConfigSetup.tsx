@@ -9,6 +9,7 @@ import type { StagedSetupDraft } from '../pages/types.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
 import { CliHint } from '../ui/CliHint.tsx'
+import { ConfirmDialog } from '../ui/ConfirmDialog.tsx'
 import { RefusalBanner } from '../ui/RefusalBanner.tsx'
 import { createClientRequestKey, setSecretChange, validSecretChangesForConfig } from './configEditorModel.ts'
 import { parseSnapshot } from './configEditorSchema.ts'
@@ -23,9 +24,9 @@ type SetupTab = 'build' | 'import'
 const MAX_YAML_BYTES = 4 * 1024 * 1024
 
 const presetCards: readonly { id: StarterPreset; title: string; subtitle: string }[] = [
-  { id: 'proxy-all', title: 'Proxy all traffic', subtitle: 'Route internet through your exit; bypass LAN and *.local directly.' },
+  { id: 'proxy-all', title: 'Proxy all traffic', subtitle: 'Route internet through your proxy; bypass LAN and *.local directly.' },
   { id: 'direct-default', title: 'Direct by default', subtitle: 'Keep traffic direct except domains and apps you add to Proxy.' },
-  { id: 'direct-only', title: 'Direct only', subtitle: 'Start Managed Network and DNS with no exit; add exits later.' },
+  { id: 'direct-only', title: 'Direct only', subtitle: 'Start Managed Network and DNS with no proxy; add proxies later.' },
 ]
 
 export function FirstConfigSetup({
@@ -53,6 +54,11 @@ export function FirstConfigSetup({
   const [credEpoch, setCredEpoch] = useState(0)
   const [checking, setChecking] = useState(false)
   const [validation, setValidation] = useState<ApiResult<ValidationResponse>>()
+  const [pendingApply, setPendingApply] = useState<{
+    source: 'starter' | 'import'
+    request: ApplyConfigRequest
+    warnings: readonly string[]
+  } | null>(null)
 
   // Inline YAML import & preflight state (pasted YAML stays uncontrolled so plaintext secrets never linger in state).
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -133,15 +139,17 @@ export function FirstConfigSetup({
     setChecking(false)
     setValidation(response)
     if (!response.ok || !response.data.valid || latestDisabledRef.current) return
-    onSubmitConfig({
-      canonicalSnapshotJson: JSON.stringify(buildSnapshot),
-      summary: preset === 'direct-only' ? 'Initial direct configuration' : `Initial configuration (${firstExit.name.trim() || 'primary-exit'})`,
-      expectedActiveRevision: 0,
-      clientRequestKey: createClientRequestKey(),
-      secretChanges: buildChanges,
+    setPendingApply({
+      source: 'starter',
+      request: {
+        canonicalSnapshotJson: JSON.stringify(buildSnapshot),
+        summary: preset === 'direct-only' ? 'Initial direct configuration' : `Initial configuration (${firstExit.name.trim() || 'primary-proxy'})`,
+        expectedActiveRevision: 0,
+        clientRequestKey: createClientRequestKey(),
+        secretChanges: buildChanges,
+      },
+      warnings: response.data.warnings,
     })
-    setChanges([])
-    setCredEpoch(n => n + 1)
   }
 
   async function runImportPreview(raw: string, sourceName: string | null, epoch: number) {
@@ -216,17 +224,22 @@ export function FirstConfigSetup({
     setImportApplying(false)
     setImportValidation(response)
     if (!response.ok || !response.data.valid || latestDisabledRef.current) return
-    onSubmitConfig({
-      canonicalSnapshotJson: JSON.stringify(parsedImport),
-      summary: `Imported ${safeCliImportFilename(fileName)}`,
-      expectedActiveRevision: 0,
-      clientRequestKey: createClientRequestKey(),
-      secretChanges: [],
+    setPendingApply({
+      source: 'import',
+      request: {
+        canonicalSnapshotJson: JSON.stringify(parsedImport),
+        summary: `Imported ${safeCliImportFilename(fileName)}`,
+        expectedActiveRevision: 0,
+        clientRequestKey: createClientRequestKey(),
+        secretChanges: [],
+      },
+      warnings: response.data.warnings,
     })
   }
 
   function resetImport() {
     actionEpochRef.current += 1
+    setPendingApply(null)
     setImportResult(undefined)
     setImportProblem('')
     setImportValidation(undefined)
@@ -287,8 +300,8 @@ export function FirstConfigSetup({
 
       {needsExit && <fieldset disabled={locked || !canWrite} className={formBoxClass}>
         <div className="between">
-          <h3 className="text-sm font-semibold text-ink">2. First exit</h3>
-          <small className="text-xs">You can add more exits later.</small>
+          <h3 className="text-sm font-semibold text-ink">2. First proxy</h3>
+          <small className="text-xs">You can add more proxies later.</small>
         </div>
         <EditExit
           exit={firstExit}
@@ -319,14 +332,14 @@ export function FirstConfigSetup({
           onOpenInEditor({
             config: buildSnapshot,
             changes: buildChanges,
-            initialTab: needsExit && !firstExit.server.trim() ? 'exits' : 'rules',
+            ...(needsExit && !firstExit.server.trim() ? { openModal: 'proxy' as const } : {}),
           })
         }}>
           Customize rules, groups &amp; DNS →
         </Button>
-        {canWrite && <Button variant="primary" busy={checking} disabled={locked || !buildSecretsValid}
+        {canWrite && <Button variant="primary" immediate busy={checking} disabled={locked || !buildSecretsValid}
           onClick={() => { void validateAndStartStarter() }}>
-          {checking ? 'Validating…' : 'Validate & Start Engine →'}
+          {checking ? 'Validating…' : 'Validate & Start Engine'}
         </Button>}
       </div>
     </div>}
@@ -375,7 +388,7 @@ export function FirstConfigSetup({
         }}>
           <textarea
             name="yaml"
-            className="w-full [-webkit-text-security:disc]"
+            className="w-full font-mono text-xs"
             rows={5}
             aria-label="Paste engine YAML"
             placeholder="Paste engine YAML contents here"
@@ -395,7 +408,7 @@ export function FirstConfigSetup({
         {importResult && !importResult.ok && <RefusalBanner action="Import YAML" error={importResult.error} />}
 
         <div className="space-y-1.5 border-t border-line pt-3">
-          <small className="block text-xs">Or import from Terminal (imports exit credentials automatically):</small>
+          <small className="block text-xs">Or import from Terminal (imports proxy credentials automatically):</small>
           <CliHint command="switchboard network config import config.yaml --apply" />
         </div>
       </> : <div className="space-y-3 rounded-xl border border-edge bg-raised p-4">
@@ -410,7 +423,7 @@ export function FirstConfigSetup({
 
         {parsedImport && <>
           <div className="setup-stat-strip">
-            <div className="setup-stat-box"><small>Exits</small><strong>{parsedImport.exits.length}</strong></div>
+            <div className="setup-stat-box"><small>Proxy</small><strong>{parsedImport.exits.length}</strong></div>
             <div className="setup-stat-box"><small>Groups</small><strong>{parsedImport.proxyGroups.length}</strong></div>
             <div className="setup-stat-box"><small>Rules</small><strong>{parsedImport.rules.length}</strong></div>
             <div className="setup-stat-box">
@@ -461,9 +474,9 @@ export function FirstConfigSetup({
               onOpenInEditor({
                 config: parsedImport,
                 changes: [],
-                initialTab: hasExits ? 'exits' : 'settings',
+                openModal: hasExits ? 'proxy' : 'settings-providers',
                 notice: [hasExits
-                  ? `Enter write-only credentials for imported exits before applying (${String(preview.extractedSecretCount)} stripped from browser preview).`
+                  ? `Enter write-only credentials for imported proxies before applying (${String(preview.extractedSecretCount)} stripped from browser preview).`
                   : `Enter write-only remote provider URLs under Advanced → Providers before applying (${String(preview.extractedSecretCount)} stripped from browser preview).`],
               })
             }}>
@@ -473,18 +486,39 @@ export function FirstConfigSetup({
         </div> : <div className="space-y-3 border-t border-line pt-3">
           <div className="between">
             <Button variant="secondary" disabled={locked} onClick={() => {
-              onOpenInEditor({ config: parsedImport, changes: [], initialTab: 'rules' })
+              onOpenInEditor({ config: parsedImport, changes: [] })
             }}>
               Edit draft first →
             </Button>
-            {canWrite && <Button variant="primary" busy={importApplying} disabled={locked}
+            {canWrite && <Button variant="primary" immediate busy={importApplying} disabled={locked}
               onClick={() => { void validateAndStartImported() }}>
-              {importApplying ? 'Validating…' : 'Validate & Start Engine →'}
+              {importApplying ? 'Validating…' : 'Validate & Start Engine'}
             </Button>}
           </div>
           <CliHint command={cliCommand} />
         </div>)}
       </div>}
     </div>}
+
+    {pendingApply && <ConfirmDialog open tone="primary" immediate
+      title="Apply Revision 1 and start Engine?"
+      confirmLabel="Apply & Start Engine"
+      busy={disabled}
+      onClose={() => { setPendingApply(null) }}
+      onConfirm={() => {
+        const target = pendingApply
+        setPendingApply(null)
+        onSubmitConfig(target.request)
+        if (target.source === 'starter') {
+          setChanges([])
+          setCredEpoch(n => n + 1)
+        }
+      }}>
+      <div className="space-y-2.5">
+        <p>Summary: <strong>{pendingApply.request.summary}</strong></p>
+        <p className="text-xs">Applies Revision 1 immediately and starts the engine on this Mac.</p>
+        {pendingApply.warnings.map((w, i) => <p key={i} className="text-xs text-warn">{w}</p>)}
+      </div>
+    </ConfirmDialog>}
   </div>
 }

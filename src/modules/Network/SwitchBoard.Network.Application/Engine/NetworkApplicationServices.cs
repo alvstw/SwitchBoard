@@ -58,6 +58,8 @@ public sealed record NetworkApplicationServices(
         builder.Register<TraceRouteCommand, RouteTraceResultDto>(Routing.TraceRouteAsync);
         builder.Register<SelectProxyDetailedCommand, SelectProxyResultDto>(Routing.SelectProxyDetailedAsync);
         builder.Register<SelectProxyCommand>(Routing.SelectProxyAsync);
+        builder.Register<GetGlobalRoutingQuery, GlobalRoutingStateDto>(Routing.GetGlobalRoutingAsync);
+        builder.Register<SelectGlobalTargetCommand, SelectGlobalTargetResultDto>(Routing.SelectGlobalTargetAsync);
         builder.Register<TestExitDelayCommand, int>(Routing.TestExitDelayAsync);
         builder.Register<GetRecoveryStatusQuery, RecoveryStatusDto>(Connectivity.GetRecoveryStatusAsync);
         builder.Register<SetRecoveryModeCommand, RecoveryStatusDto>(Connectivity.SetRecoveryModeAsync);

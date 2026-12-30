@@ -179,6 +179,23 @@ public sealed record SelectProxyDetailedCommand(
             : "select proxy";
 }
 
+public sealed record GetGlobalRoutingQuery : IQuery<Result<GlobalRoutingStateDto>>;
+
+public sealed record SelectGlobalTargetCommand(
+    string SelectedTarget,
+    ControlActionContext Context)
+    : ICommand<Result<SelectGlobalTargetResultDto>>, IAuditedCommand
+{
+    public ControlActionKind ActionKind => ControlActionKind.ProxySelected;
+
+    public string Target => "global-routing";
+
+    public string? DescribeAuditDetail(object? outcome, Error? failure) =>
+        failure is null && outcome is SelectGlobalTargetResultDto selected
+            ? FormattableString.Invariant($"target={selected.SelectedTarget}, source={selected.SelectionSource}, version={selected.SelectionVersion}")
+            : "select global target";
+}
+
 public sealed record ExportRedactedConfigQuery : IQuery<Result<string>>;
 
 public sealed record ImportNetworkConfigCommand(string RawEngineConfigPayload)

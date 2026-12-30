@@ -38,9 +38,10 @@ export function draftPaths(config: ConfigSnapshot, revision: number): RoutingMap
   }
   const id = (name: string) => byName.get(name) ?? (['DIRECT', 'REJECT'].includes(name.toUpperCase()) ? name.toUpperCase() : '')
   if (config.rules.some(r => !id(r.target)) || config.proxyGroups.some(g => g.proxies.some(name => !id(name)))) return null
+  const modeName = enumLabel(e.RoutingMode, config.basic.mode) as RoutingMapSnapshotDto['routingMode']
   const snapshot: RoutingMapSnapshotDto = {
     snapshotId: 'draft', engineGeneration: 0, selectionVersion: 0, configUpdatedAtUtc: '', selectionObservedAtUtc: null,
-    routingMode: 'Rule', activeRevision: revision, effectiveRevision: null, freshness: 'Preview',
+    routingMode: modeName, activeRevision: revision, effectiveRevision: null, freshness: 'Preview',
     totalRuleCount: config.rules.length, returnedRuleCount: config.rules.length, nextCursor: null,
     truncated: false, destinationCounts: {}, streamWatermark: { epoch: '', sequence: 0 },
     rules: config.rules.map((rule, ruleIndex) => {
@@ -73,6 +74,31 @@ export function draftPaths(config: ConfigSnapshot, revision: number): RoutingMap
   for (const rule of snapshot.rules) {
     const end = index.path(rule.targetRef).destination
     if (end) snapshot.destinationCounts[end.id] = ++end.referringRuleCount
+  }
+  if (modeName === 'Global') {
+    const configuredTarget = config.basic.globalTarget ?? null
+    const candidates = Array.from(new Set([
+      ...(configuredTarget ? [configuredTarget] : []),
+      ...config.proxyGroups.map(g => g.name).filter(Boolean),
+      ...config.exits.map(x => x.name).filter(Boolean),
+    ]))
+    const targetId = configuredTarget ? id(configuredTarget) : ''
+    const resolved = targetId ? index.path(targetId) : null
+    const resolvedExit = resolved?.destination?.label ?? null
+    const resolutionStatus = resolved?.destination
+      ? (resolved.destination.kind === 'Exit' ? 'Resolved' : resolved.destination.kind)
+      : 'Unresolved'
+    snapshot.globalRouting = {
+      routingMode: 'Global',
+      configuredTarget,
+      selectedTarget: configuredTarget,
+      selectionSource: configuredTarget ? 'Inferred' : 'Unresolved',
+      resolvedExit,
+      resolutionStatus,
+      groupChain: resolved ? Array.from(resolved.chain, index.label) : [],
+      candidates,
+      observedAtUtc: null,
+    }
   }
   return snapshot
 }

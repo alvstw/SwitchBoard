@@ -19,3 +19,19 @@ public sealed record ProxyNotInGroupError(GroupName Group, ProxyName Proxy)
     : Error(
         ErrorCode.BusinessRule,
         $"'{Proxy}' is not a candidate in proxy group '{Group}'.");
+
+/// <summary>
+/// Live Global routing selection is only valid while routing mode is Global.
+/// </summary>
+public sealed record GlobalRoutingInactiveError(RoutingMode CurrentMode)
+    : Error(
+        ErrorCode.BusinessRule,
+        $"Cannot select a live global target while routing mode is {CurrentMode}; switch routing mode to Global first.");
+
+/// <summary>
+/// Only a configured proxy group or proxy may be selected as the Global routing target.
+/// </summary>
+public sealed record GlobalTargetNotFoundError(ProxyName Target)
+    : Error(
+        ErrorCode.BusinessRule,
+        $"'{Target}' is not a configured proxy group or proxy available for Global routing.");

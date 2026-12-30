@@ -124,7 +124,8 @@ public sealed class NetworkConfiguration
         IReadOnlyList<ProxyProviderSpec> proxyProviders,
         IReadOnlyList<RuleProviderSpec> ruleProviders,
         IReadOnlyList<ProxyGroupSpec> proxyGroups,
-        IReadOnlyList<RoutingRule> rules)
+        IReadOnlyList<RoutingRule> rules,
+        bool allowLegacyGlobal = false)
     {
         if (id.Value == Guid.Empty)
         {
@@ -144,7 +145,38 @@ public sealed class NetworkConfiguration
             proxyProviders,
             ruleProviders,
             proxyGroups,
-            rules);
+            rules,
+            allowLegacyGlobal);
+    }
+
+    public IReadOnlyList<string> BuildGlobalCandidates()
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var candidates = new List<string>(1 + ProxyGroups.Count + Exits.Count);
+        void Add(ProxyName name)
+        {
+            if (!name.IsReservedBuiltInName && seen.Add(name.Value))
+            {
+                candidates.Add(name.Value);
+            }
+        }
+
+        if (Basic.GlobalTarget is { } configured)
+        {
+            Add(configured);
+        }
+
+        foreach (var group in ProxyGroups)
+        {
+            Add(group.Name.ToProxyName());
+        }
+
+        foreach (var exit in Exits)
+        {
+            Add(exit.Name);
+        }
+
+        return candidates;
     }
 
     public static NetworkConfiguration CreateDefault(TimeProvider clock)
@@ -382,7 +414,8 @@ public sealed class NetworkConfiguration
         IReadOnlyList<ProxyProviderSpec> proxyProviders,
         IReadOnlyList<RuleProviderSpec> ruleProviders,
         IReadOnlyList<ProxyGroupSpec> proxyGroups,
-        IReadOnlyList<RoutingRule> rules)
+        IReadOnlyList<RoutingRule> rules,
+        bool allowLegacyGlobal = false)
     {
         ArgumentNullException.ThrowIfNull(traffic);
         ArgumentNullException.ThrowIfNull(basic);
@@ -590,6 +623,31 @@ public sealed class NetworkConfiguration
         if (DetectGroupCycle(adjacency) is { } cycleNode)
         {
             return new ProxyGroupCycleError(cycleNode);
+        }
+
+        if (!allowLegacyGlobal && basic.Mode == RoutingMode.Global && basic.GlobalTarget is null)
+        {
+            return new GlobalTargetRequiredError();
+        }
+
+        if (basic.GlobalTarget is { } globalTarget)
+        {
+            if (globalTarget.IsReservedBuiltInName)
+            {
+                return new GlobalTargetNotAllowedError(globalTarget.Value);
+            }
+
+            if (!groupNames.Contains(globalTarget.Value) && !exitNames.Contains(globalTarget.Value))
+            {
+                return new DanglingProxyTargetError("basic.globalTarget", globalTarget.Value);
+            }
+        }
+
+        if (basic.GlobalTarget is not null
+            && (proxyGroupsCopy.Any(g => g.Name.ToProxyName().IsReservedBuiltInName)
+                || exitsCopy.Any(e => e.Name.IsReservedBuiltInName)))
+        {
+            return new InvalidValueError("A configuration with basic.globalTarget cannot also define a group or exit named GLOBAL.", nameof(basic));
         }
 
         // Validate DNS egress #GroupName tags against resolved exits/groups/built-ins.

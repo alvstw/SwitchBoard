@@ -72,6 +72,8 @@ internal sealed class CliArguments
         new("network providers sync", ProviderSync, "KIND NAME URL", "--sha256 HEX"),
         new("network routing groups", RoutingListGroups),
         new("network routing select", RoutingSelectProxy, "GROUP PROXY"),
+        new("network routing global show", RoutingGetGlobal),
+        new("network routing global select", RoutingSelectGlobal, "TARGET"),
         new("network recovery status", RecoveryGetStatus),
         new("network recovery mode set", RecoverySetMode, "Off|Watch|Auto"),
         new("network recovery reset-circuit", RecoveryResetCircuit),
@@ -306,6 +308,8 @@ internal sealed class CliArguments
                 return JsonSerializer.Serialize(new SyncRequest(provider, args[1], uri, hash), json.SyncRequest);
             case RoutingSelectProxy:
                 return JsonSerializer.Serialize(new SelectRequest(args[0], args[1]), json.SelectRequest);
+            case RoutingSelectGlobal:
+                return JsonSerializer.Serialize(new SelectGlobalRequest(args[0]), json.SelectGlobalRequest);
             case RecoverySetMode:
                 if (!Named<RecoveryMode>(args[0], out var mode)) return new InvalidValueError("Use Off, Watch or Auto.");
                 return JsonSerializer.Serialize(new ModeRequest(mode), json.ModeRequest);

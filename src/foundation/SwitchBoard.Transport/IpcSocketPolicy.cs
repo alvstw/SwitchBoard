@@ -85,6 +85,8 @@ public static class IpcSocketPolicy
         IpcCommandKind.GeodataImport,
         IpcCommandKind.RoutingListGroups,
         IpcCommandKind.RoutingSelectProxy,
+        IpcCommandKind.RoutingGetGlobal,
+        IpcCommandKind.RoutingSelectGlobal,
         IpcCommandKind.RecoveryGetStatus,
         IpcCommandKind.RecoverySetMode,
         IpcCommandKind.RecoveryResetCircuit,

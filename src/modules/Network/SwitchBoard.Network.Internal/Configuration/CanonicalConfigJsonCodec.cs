@@ -42,12 +42,18 @@ public static class CanonicalConfigJsonCodec
     public static Result<NetworkConfiguration> Deserialize(
         string canonicalSnapshotJson,
         bool requireCanonicalEncoding = false) =>
-        Deserialize(canonicalSnapshotJson, bindSecrets: null, requireCanonicalEncoding);
+        Deserialize(canonicalSnapshotJson, bindSecrets: null, requireCanonicalEncoding, allowLegacyGlobal: false);
+
+    public static Result<NetworkConfiguration> DeserializeStored(
+        string canonicalSnapshotJson,
+        bool requireCanonicalEncoding = false) =>
+        Deserialize(canonicalSnapshotJson, bindSecrets: null, requireCanonicalEncoding, allowLegacyGlobal: true);
 
     internal static Result<NetworkConfiguration> Deserialize(
         string canonicalSnapshotJson,
         Func<ConfigSnapshot, UnitResult>? bindSecrets,
-        bool requireCanonicalEncoding = false)
+        bool requireCanonicalEncoding = false,
+        bool allowLegacyGlobal = false)
     {
         try
         {
@@ -69,7 +75,7 @@ public static class CanonicalConfigJsonCodec
                 }
             }
 
-            var configuration = snapshot.Restore();
+            var configuration = snapshot.Restore(allowLegacyGlobal);
             if (requireCanonicalEncoding && !string.Equals(Serialize(configuration), canonicalSnapshotJson, StringComparison.Ordinal))
             {
                 return new InvalidValueError("Invalid canonical network configuration snapshot.");
@@ -120,7 +126,7 @@ public static class CanonicalConfigJsonCodec
 
     public static IReadOnlySet<Guid> ExtractReferencedSecretIds(string canonicalSnapshotJson)
     {
-        var parsed = Deserialize(canonicalSnapshotJson, requireCanonicalEncoding: true);
+        var parsed = DeserializeStored(canonicalSnapshotJson, requireCanonicalEncoding: true);
         if (parsed.IsFailure)
         {
             throw new InvalidDataException("Invalid canonical network configuration snapshot.");
@@ -131,11 +137,17 @@ public static class CanonicalConfigJsonCodec
             .ToHashSet();
     }
 
-    internal static Result<NetworkConfiguration> Restore(ConfigSnapshot snapshot)
+    internal static Result<NetworkConfiguration> Restore(ConfigSnapshot snapshot) =>
+        RestoreCore(snapshot, allowLegacyGlobal: false);
+
+    internal static Result<NetworkConfiguration> RestoreStored(ConfigSnapshot snapshot) =>
+        RestoreCore(snapshot, allowLegacyGlobal: true);
+
+    private static Result<NetworkConfiguration> RestoreCore(ConfigSnapshot snapshot, bool allowLegacyGlobal)
     {
         try
         {
-            return snapshot.Restore();
+            return snapshot.Restore(allowLegacyGlobal);
         }
         catch (InvalidFieldException invalid)
         {

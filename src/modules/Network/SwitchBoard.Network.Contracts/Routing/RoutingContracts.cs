@@ -62,6 +62,27 @@ public sealed record SelectProxyResultDto(
     DateTimeOffset ObservedAtUtc,
     DateTimeOffset? ManualOverridePauseUntilUtc);
 
+public sealed record GlobalRoutingStateDto(
+    RoutingMode RoutingMode,
+    string? ConfiguredTarget,
+    string? SelectedTarget,
+    RoutingSelectionSource SelectionSource,
+    string? ResolvedExit,
+    RoutingResolutionStatus ResolutionStatus,
+    IReadOnlyList<string> GroupChain,
+    IReadOnlyList<string> Candidates,
+    DateTimeOffset? ObservedAtUtc);
+
+public sealed record SelectGlobalTargetResultDto(
+    string SelectedTarget,
+    RoutingSelectionSource SelectionSource,
+    string? ResolvedExit,
+    RoutingResolutionStatus ResolutionStatus,
+    IReadOnlyList<string> GroupChain,
+    long SelectionVersion,
+    DateTimeOffset ObservedAtUtc,
+    DateTimeOffset? ManualOverridePauseUntilUtc);
+
 public sealed record RoutingRuleMapEntryDto(
     int RuleIndex,
     string TargetRef,
@@ -109,7 +130,8 @@ public sealed record RoutingMapSnapshotDto(
     IReadOnlyDictionary<string, int> DestinationCounts,
     IReadOnlyList<RoutingRuleMapEntryDto> Rules,
     IReadOnlyList<RoutingGroupMapEntryDto> Groups,
-    IReadOnlyList<RoutingDestinationMapEntryDto> Destinations);
+    IReadOnlyList<RoutingDestinationMapEntryDto> Destinations,
+    GlobalRoutingStateDto? GlobalRouting = null);
 
 public sealed record RouteTraceRequestDto(
     string Input,

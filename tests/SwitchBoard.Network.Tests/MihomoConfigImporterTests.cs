@@ -598,6 +598,70 @@ public sealed class MihomoConfigImporterTests
         Assert.DoesNotContain("secret-key-name", secretKeyUnsupported.Error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Import_NormalizesLegacyGlobalGroupAndEnforcesGlobalTarget()
+    {
+        var withLegacyGlobal = Import("""
+            mode: global
+            proxies:
+              - {name: EdgeA, type: socks5, server: edge-a.example.test, port: 1080, tls: true}
+              - {name: EdgeB, type: socks5, server: edge-b.example.test, port: 1080, tls: true}
+            proxy-groups:
+              - name: GLOBAL
+                type: select
+                proxies: [DIRECT, EdgeB, EdgeA]
+              - name: Primary
+                type: select
+                proxies: [EdgeA, EdgeB]
+            """);
+        Assert.Equal(RoutingMode.Global, withLegacyGlobal.Configuration.Basic.Mode);
+        Assert.Equal("EdgeB", withLegacyGlobal.Configuration.Basic.GlobalTarget?.Value);
+        Assert.Single(withLegacyGlobal.Configuration.ProxyGroups);
+        Assert.Equal("Primary", withLegacyGlobal.Configuration.ProxyGroups[0].Name.Value);
+        Assert.Contains(withLegacyGlobal.Warnings, w => w.Contains("basic.globalTarget", StringComparison.Ordinal));
+
+        var withoutLegacyGlobal = Import("""
+            mode: global
+            proxies:
+              - {name: EdgeA, type: socks5, server: edge-a.example.test, port: 1080, tls: true}
+            proxy-groups:
+              - name: Primary
+                type: select
+                proxies: [EdgeA]
+            """);
+        Assert.Equal("Primary", withoutLegacyGlobal.Configuration.Basic.GlobalTarget?.Value);
+        Assert.Contains(withoutLegacyGlobal.Warnings, w => w.Contains("basic.globalTarget", StringComparison.Ordinal));
+
+        var emptyGlobal = new MihomoConfigImporter().Import("mode: global\n", Clock);
+        Assert.True(emptyGlobal.IsFailure);
+        Assert.IsType<GlobalTargetRequiredError>(emptyGlobal.Error);
+
+        var danglingRule = Import("""
+            mode: rule
+            proxies:
+              - {name: EdgeA, type: socks5, server: edge-a.example.test, port: 1080, tls: true}
+            proxy-groups:
+              - name: GLOBAL
+                type: select
+                proxies: [MissingGroup]
+            """);
+        Assert.Null(danglingRule.Configuration.Basic.GlobalTarget);
+        Assert.Contains(danglingRule.Warnings, w => w.Contains("did not match any imported proxy", StringComparison.Ordinal));
+
+        var danglingGlobal = Import("""
+            mode: global
+            proxies:
+              - {name: EdgeA, type: socks5, server: edge-a.example.test, port: 1080, tls: true}
+            proxy-groups:
+              - name: GLOBAL
+                type: select
+                proxies: [MissingGroup]
+            """);
+        Assert.Equal("EdgeA", danglingGlobal.Configuration.Basic.GlobalTarget?.Value);
+        Assert.Contains(danglingGlobal.Warnings, w => w.Contains("did not match any imported proxy", StringComparison.Ordinal));
+        Assert.Contains(danglingGlobal.Warnings, w => w.Contains("Selected 'EdgeA' as basic.globalTarget instead", StringComparison.Ordinal));
+    }
+
     private static EngineConfigImportResult Import(string yaml)
     {
         var result = new MihomoConfigImporter().Import(yaml, Clock);

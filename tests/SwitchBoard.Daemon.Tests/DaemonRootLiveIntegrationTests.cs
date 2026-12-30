@@ -88,8 +88,13 @@ internal sealed class TestEngine : IRootRuntimeServices, IRootEngineController
 {
     private long _generation;
     private string _selected = "Singapore 01";
+    private string _globalSelected = "Work";
     private bool _changed;
     public bool ReadBackAfterSelect { get; private set; }
+    public string GlobalSelected => _globalSelected;
+    public IReadOnlyList<string>? GlobalMembersOverride { get; set; }
+    public bool HideGlobalSelector { get; set; }
+    public int GlobalSelectCalls { get; private set; }
     public int Restores { get; private set; }
     public int Observations { get; private set; }
     public string? LastInstalledSplitInterface { get; private set; }
@@ -97,16 +102,31 @@ internal sealed class TestEngine : IRootRuntimeServices, IRootEngineController
     public IRootEngineController Controller => this;
     public event Action<long, int>? EngineProcessExited;
 
+    public void SetGlobalSelected(string target) => _globalSelected = target;
+
     public ValueTask<Result<IReadOnlyList<ProxyGroupSnapshot>>> GetProxyGroupSnapshotsAsync(CancellationToken cancellationToken)
     {
         Observations++;
         ReadBackAfterSelect = _changed;
-        return ValueTask.FromResult(Result.Success<IReadOnlyList<ProxyGroupSnapshot>>(
-            [new("Work", "Selector", _selected, ["Tokyo 01", "Singapore 01"])]));
+        List<ProxyGroupSnapshot> groups = [new("Work", "Selector", _selected, ["Tokyo 01", "Singapore 01"])];
+        if (!HideGlobalSelector)
+        {
+            groups.Add(new("GLOBAL", "Selector", _globalSelected, GlobalMembersOverride ?? ["Work", "Tokyo 01", "Singapore 01"]));
+        }
+
+        return ValueTask.FromResult<Result<IReadOnlyList<ProxyGroupSnapshot>>>(groups);
     }
 
     public ValueTask<UnitResult> SelectProxyAsync(string groupName, string proxyName, CancellationToken cancellationToken)
     {
+        if (groupName == "GLOBAL" && proxyName is ("Work" or "Tokyo 01" or "Singapore 01"))
+        {
+            _globalSelected = proxyName;
+            GlobalSelectCalls++;
+            _changed = true;
+            return ValueTask.FromResult(UnitResult.Success());
+        }
+
         if (groupName != "Work" || proxyName is not ("Tokyo 01" or "Singapore 01"))
             throw new InvalidOperationException();
         _selected = proxyName;
@@ -148,7 +168,7 @@ internal sealed class TestEngine : IRootRuntimeServices, IRootEngineController
     public UnitResult ApplySystemProxy(int? httpPort, int? socksPort, IReadOnlyList<string> bypassHosts, long generation) =>
         throw new NotSupportedException();
     public ValueTask<UnitResult> HotReloadActiveConfigAsync(string expectedActiveConfigPath, CancellationToken cancellationToken) =>
-        throw new NotSupportedException();
+        ValueTask.FromResult(UnitResult.Success());
     public ValueTask<Result<IReadOnlyDictionary<string, IReadOnlyList<string>>>> ListProxyGroupsAsync(CancellationToken cancellationToken) =>
         throw new NotSupportedException();
     public ValueTask<Result<int>> TestSingleExitDelayAsync(string exitName, string testUrl, TimeSpan timeout,

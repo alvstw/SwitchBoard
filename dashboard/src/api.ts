@@ -282,6 +282,7 @@ export interface NetworkConfigSummaryDto extends Snapshot {
   ruleCount: number
   warnings: string[]
   canonicalSnapshotJson: string | null
+  globalTarget?: string | null
 }
 
 export interface ConfigApplyResultDto {
@@ -465,6 +466,30 @@ export interface RoutingMapSnapshotDto extends Snapshot {
   rules: RoutingRuleMapEntryDto[]
   groups: RoutingGroupMapEntryDto[]
   destinations: RoutingDestinationMapEntryDto[]
+  globalRouting?: GlobalRoutingStateDto | null
+}
+
+export interface GlobalRoutingStateDto {
+  routingMode: RoutingMode
+  configuredTarget: string | null
+  selectedTarget: string | null
+  selectionSource: RoutingSelectionSource
+  resolvedExit: string | null
+  resolutionStatus: RoutingResolutionStatus
+  groupChain: string[]
+  candidates: string[]
+  observedAtUtc: string | null
+}
+
+export interface SelectGlobalTargetResultDto {
+  selectedTarget: string
+  selectionSource: RoutingSelectionSource
+  resolvedExit: string | null
+  resolutionStatus: RoutingResolutionStatus
+  groupChain: string[]
+  selectionVersion: number
+  observedAtUtc: string
+  manualOverridePauseUntilUtc: string | null
 }
 
 export interface RouteTraceRequestDto {
@@ -715,6 +740,7 @@ export interface BasicFields {
   bindAddress: string
   interfaceName: string | null
   mode: CanonicalValue<'RoutingMode'>
+  globalTarget?: string | null
   ipv6: boolean
   logLevel: CanonicalValue<'EngineLogLevel'>
   unifiedDelay: boolean
@@ -1124,6 +1150,9 @@ export function createApi(csrfToken: string, options: ClientOptions = {}) {
     listProxyGroups: () => get<ProxyGroupSummaryDto[]>(routing + '/groups', 'list'),
     selectProxy: (group: string, proxyName: string) =>
       call<SelectProxyResultDto>('PUT', routing + '/groups/' + encodeURIComponent(group) + '/select', 'object', { proxyName }),
+    getGlobalRouting: () => get<GlobalRoutingStateDto & Snapshot>(routing + '/global'),
+    selectGlobalTarget: (target: string) =>
+      call<SelectGlobalTargetResultDto>('PUT', routing + '/global', 'object', { target }),
     testExitDelay: (proxyName: string, probeUrl: string, timeoutMs = 5000) =>
       post<number>(routing + '/delay', { exitName: proxyName, testUrl: probeUrl, timeoutMilliseconds: timeoutMs }, 'number'),
     startEngine: () => command(network + '/engine/start'),

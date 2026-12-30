@@ -4,13 +4,14 @@ import { Shell } from './frame/Shell.tsx'
 import { destinationPath, parseDestination, type Destination } from './lib/address.ts'
 import { AuditAccessPage } from './pages/AuditAccessPage.tsx'
 import { ConfigPage } from './pages/ConfigPage.tsx'
+import { EnginePage } from './pages/EnginePage.tsx'
 import { MacSecurityPage } from './pages/MacSecurityPage.tsx'
 import { OverviewPage } from './pages/OverviewPage.tsx'
 import { RecoveryGuardPage } from './pages/RecoveryGuardPage.tsx'
 import type { PageProps, StagedSetupDraft } from './pages/types.ts'
 
 const pages: Record<Destination, ComponentType<PageProps>> = {
-  overview: OverviewPage, config: ConfigPage, recovery: RecoveryGuardPage, security: MacSecurityPage, audit: AuditAccessPage,
+  overview: OverviewPage, engine: EnginePage, config: ConfigPage, recovery: RecoveryGuardPage, security: MacSecurityPage, audit: AuditAccessPage,
 }
 
 function Dashboard() {

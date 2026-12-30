@@ -8,13 +8,16 @@ import { protocolLabels } from '../lib/address.ts'
 import { hasCapability } from '../lib/permissions.ts'
 import { connectedPath, routingLayout, ruleId } from '../lib/routingLayout.ts'
 import { formatUtc } from '../lib/time.ts'
-import { Badge } from '../ui/Badge.tsx'
+import { tip, tips } from '../lib/tooltips.ts'
+import { Badge, ScopeTag } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Card } from '../ui/Card.tsx'
+import { CliHint } from '../ui/CliHint.tsx'
 import { ConfirmDialog } from '../ui/ConfirmDialog.tsx'
 import { Kv } from '../ui/Kv.tsx'
 import { RefusalBanner } from '../ui/RefusalBanner.tsx'
 import { Table } from '../ui/Table.tsx'
+import { formatSelectProxyCommand } from './configPresentation.ts'
 import { appendPage, routingIndex } from './routingMapModel.ts'
 
 // Each resource refreshes independently. Session teardown aborts transport. Superseded reads
@@ -74,15 +77,19 @@ export function SelectMember({ name, candidates, selected, refresh, disabled }: 
         <option value="">Choose member</option>
         {candidates.map(c => <option key={c} value={c} disabled={c === selected}>{c}</option>)}
       </select>
-      <Button disabled={locked || !valid} busy={busy} onClick={() => { setConfirm(true) }}>Switch exit</Button>
+      <Button variant="secondary" immediate disabled={locked || !valid} busy={busy} onClick={() => { setConfirm(true) }}>Switch proxy</Button>
+      <ScopeTag kind="live">Applies immediately</ScopeTag>
     </div>
-    <ConfirmDialog open={confirm && !!valid && !locked} title="Switch live selection?" confirmLabel="Switch exit"
+    <ConfirmDialog open={confirm && !!valid && !locked} immediate title="Switch active proxy?" confirmLabel="Switch proxy"
       onClose={() => { setConfirm(false) }} onConfirm={() => { void submit() }}>
-      <p>{name} · {selected || 'Unresolved'} → {pick}. This changes live routing and pauses automatic recovery for 120 s.</p>
+      <div className="space-y-2.5">
+        <p>{name} · {selected || 'Unresolved'} → {pick}. This changes live routing and pauses automatic recovery for 120 s.</p>
+        <CliHint command={formatSelectProxyCommand(name, pick)} />
+      </div>
     </ConfirmDialog>
     {result && (result.ok ? <p role="status">{result.data.selectionSource} · {result.data.selectedProxy} · version {result.data.selectionVersion}
       {result.data.manualOverridePauseUntilUtc && <> · Recovery paused until {formatUtc(result.data.manualOverridePauseUntilUtc)}</>}</p>
-      : <RefusalBanner action="Switch exit" error={result.error} />)}
+      : <RefusalBanner action="Switch proxy" error={result.error} />)}
   </div>
 }
 
@@ -120,8 +127,11 @@ function TraceResult({ trace }: { trace: RouteTraceResultDto }) {
   return <div className="space-y-2">
     <div role="status" className="actions">
       <Badge tone={trace.outcome === 'Matched' ? 'ok' : 'warn'}>{trace.outcome}</Badge>
-      {trace.winningRuleIndex !== null && <>Rule {priority(trace.winningRuleIndex)}</>}
+      {trace.routingMode === 'Global' && trace.outcome === 'Matched' && trace.winningRuleIndex === null
+        ? <Badge tone="ok">Global</Badge>
+        : trace.winningRuleIndex !== null && <>Rule {priority(trace.winningRuleIndex)}</>}
       <strong>{[...trace.groupChain, trace.resolvedDestination].filter(Boolean).join(' → ')}</strong>
+      {trace.routingMode === 'Global' && trace.missingEvidence.includes('LiveGlobalSelection') && <small>(configured default)</small>}
       {trace.destinationStatus} · {trace.routingMode} · Revision {trace.sourceRevision ?? '—'}
     </div>
     {trace.localAddressBypass && <p>Local address bypasses the ordered rules.</p>}
@@ -173,7 +183,7 @@ export function TestRoute({ revision, onMatch, draft }: {
       <input className="w-25" name="port" aria-label="Destination port" type="number" min={1} max={65535} placeholder="Port" />
       <select name="network" aria-label="Network"><option value="">Network</option><option>tcp</option><option>udp</option></select>
       <input className="w-40" name="process" aria-label="Process name" placeholder="Process name" autoComplete="off" />
-      <Button type="submit" variant="primary" busy={busy}>Test route</Button>
+      <Button type="submit" variant="primary" busy={busy} tooltip={tips.routing.testRoute} tooltipAlign="end">Test route</Button>
     </form>
     {results.length > 0 && <p>{query}</p>}
     <div className="card-grid">{results.map((result, i) => <div key={i} className="min-w-0">
@@ -183,14 +193,26 @@ export function TestRoute({ revision, onMatch, draft }: {
   </div>
 }
 
-type Props = { snapshot: RoutingMapSnapshotDto; refresh: () => void; disabled: boolean; draft?: string }
+type Props = {
+  snapshot: RoutingMapSnapshotDto
+  refresh: () => void
+  disabled: boolean
+  draft?: string
+  allowList?: boolean
+  initialView?: 'map' | 'list'
+  readOnly?: boolean
+  onOpenConfig?: () => void
+}
 
-export function RoutingMap({ snapshot, refresh, disabled, draft }: Props) {
+export function RoutingMap({
+  snapshot, refresh, disabled, draft, allowList = true, initialView = 'map', readOnly = false, onOpenConfig,
+}: Props) {
   const { api, session } = useSession()
   const [extra, setExtra] = useState<RoutingMapSnapshotDto>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ApiFailure>()
-  const [list, setList] = useState(false)
+  const [list, setList] = useState(initialView === 'list')
+  const [revealedMode, setRevealedMode] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
   const [target, setTarget] = useState('')
@@ -227,25 +249,56 @@ export function RoutingMap({ snapshot, refresh, disabled, draft }: Props) {
     }
   }
   const count = layout.counts
-  const visible = list ? data.rules.filter(row => {
+  const paused = !draft && data.routingMode !== 'Rule'
+  const rulesCollapsed = paused && revealedMode !== data.routingMode
+  const showList = allowList && list
+  const visible = showList && !rulesCollapsed ? data.rules.filter(row => {
     const { chain, destination: end } = path(row.targetRef)
     return (!target || chain.has(target) || end?.id === target) &&
       [priority(row.ruleIndex), row.matcherSummary, row.matchValue, ...Array.from(chain, label), end?.label, end?.protocol,
         end?.serverHost, end?.port].join(' ').toLowerCase().includes(filter.toLowerCase())
   }) : []
   const highlight = (id: string) => !connected.size ? '' : connected.has(id) ? ' active' : ' dim'
-  return <Card title={draft ? 'Draft routing' : list ? 'Routing rules' : 'Routing paths'} actions={<div className="actions" role="group" aria-label="Routing view">
-    {['Map', 'List'].map((view, i) => <Button key={view} aria-pressed={list === !!i}
-      variant={list === !!i ? 'primary' : 'ghost'} onClick={() => { setList(!!i) }}>{view}</Button>)}
-  </div>}>
-    <div className="between"><p>{count.shown} of {count.rules} rules · {count.groups} {count.groups === 1 ? 'group' : 'groups'} · {count.exits} {count.exits === 1 ? 'exit' : 'exits'} · {count.direct} direct · {count.reject} rejected</p>
-      <Badge tone={data.freshness === 'Live' ? 'ok' : 'warn'}>{data.freshness} · {data.routingMode}</Badge></div>
-    {data.routingMode !== 'Rule' && <p className="notice tone-warn">Ordered rules are inactive in {data.routingMode} mode.</p>}
+  const cardActions = (allowList || onOpenConfig || paused) ? <div className="actions">
+    {allowList && !rulesCollapsed && <div className="actions" role="group" aria-label="Routing view">
+      {['Map', 'List'].map((view, i) => <Button key={view} aria-pressed={list === !!i}
+        tooltip={i === 0 ? tips.routing.mapView : tips.routing.listView} tooltipAlign="end"
+        variant={list === !!i ? 'primary' : 'ghost'} onClick={() => { setList(!!i) }}>{view}</Button>)}
+    </div>}
+    {paused && <Button variant={rulesCollapsed ? 'secondary' : 'ghost'} aria-expanded={!rulesCollapsed}
+      onClick={() => { setRevealedMode(rulesCollapsed ? data.routingMode : null) }}>
+      {rulesCollapsed ? 'Show paused rules' : 'Hide rules'}
+    </Button>}
+    {((allowList && !rulesCollapsed) || paused) && onOpenConfig && <span className="action-divider" aria-hidden="true" />}
+    {onOpenConfig && <Button variant="ghost" tooltip={tips.routing.editInConfig} tooltipAlign="end" onClick={onOpenConfig}>Edit in Config →</Button>}
+  </div> : undefined
+  return <Card className={paused ? 'border-dashed border-line/80' : ''}
+    title={draft ? 'Draft routing'
+      : paused ? <span className="inline-flex items-center gap-2"><span>Ordered rules</span><Badge tone="warn">Paused in {data.routingMode}</Badge></span>
+      : showList ? 'Active rules' : 'Routing paths'}
+    {...(cardActions ? { actions: cardActions } : {})}>
+    <div className="between"><p>{count.shown} of {count.rules} rules · {count.groups} {count.groups === 1 ? 'group' : 'groups'} · {count.exits} {count.exits === 1 ? 'proxy' : 'proxies'} · {count.direct} direct · {count.reject} rejected</p>
+      <Badge tone={data.freshness === 'Live' ? 'ok' : 'warn'} tooltip={tips.routing.freshness} tooltipAlign="end">{data.freshness} · {data.routingMode}</Badge></div>
+    {data.routingMode !== 'Rule' && <div className="notice tone-warn">
+      <span>
+        {data.routingMode === 'Global' && data.globalRouting
+          ? <>Global mode active — all traffic routes via <strong>
+              {[
+                ...(data.globalRouting.groupChain.length ? data.globalRouting.groupChain : (data.globalRouting.selectedTarget ?? data.globalRouting.configuredTarget) ? [data.globalRouting.selectedTarget ?? data.globalRouting.configuredTarget] : []),
+                ...(data.globalRouting.resolvedExit ? [data.globalRouting.resolvedExit] : []),
+              ].filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx).join(' → ') || 'Unresolved'}
+            </strong>. Ordered rules below are paused.</>
+          : <>Ordered rules are inactive in {data.routingMode} mode.</>}
+      </span>
+    </div>}
     {!detail && <p>Names, rule conditions and server details are hidden at this permission level.</p>}
     <TestRoute {...(draft ? { draft } : {})} key={data.snapshotId} revision={data.activeRevision} onMatch={i => {
       setFilter(''); setTarget(''); setSelected(i === null ? null : ruleId(i))
     }} />
-    {list ? <>
+    {rulesCollapsed ? <p className="text-xs">
+      {count.rules} saved {count.rules === 1 ? 'rule is' : 'rules are'} paused while Routing Mode is {data.routingMode}. Expand above to inspect them, or use Test route to verify how traffic routes.
+    </p> : <div className={paused ? 'space-y-3 opacity-75 hover:opacity-100 focus-within:opacity-100 transition-opacity' : 'space-y-3'}>
+    {showList ? <>
       <div className="actions">
         <input type="search" value={filter} placeholder="Find rule, group, protocol or port" aria-label="Filter rules" className="grow"
           onChange={event => { setFilter(event.target.value) }} />
@@ -256,7 +309,13 @@ export function RoutingMap({ snapshot, refresh, disabled, draft }: Props) {
         <small>{visible.length} matches</small>
       </div>
       <div className="max-h-[60vh] overflow-auto">
-        <Table caption="Ordered traffic rules" headers={['Priority', 'Matcher', 'Groups', 'Destination', 'Connection']}>
+        <Table caption="Ordered traffic rules" headers={[
+          { label: 'Priority', tooltip: tips.routing.colPriority },
+          { label: 'Matcher', tooltip: tips.routing.colMatcher },
+          { label: 'Groups', tooltip: tips.routing.colGroups },
+          { label: 'Destination', tooltip: tips.routing.colDestination },
+          { label: 'Connection', tooltip: tips.routing.colConnection, align: 'end' },
+        ]}>
           {visible.map(row => {
             const id = ruleId(row.ruleIndex)
             const route = path(row.targetRef)
@@ -264,10 +323,16 @@ export function RoutingMap({ snapshot, refresh, disabled, draft }: Props) {
             return <tr key={id} className={connected.size && !connected.has(id) ? 'opacity-50' : ''}>
               <td><Button data-list-item aria-pressed={id === selected} variant={id === selected ? 'primary' : 'secondary'}
                 onClick={() => { toggle(id) }}>{priority(row.ruleIndex)}</Button></td>
-              <td className="min-w-36">{row.matcherSummary} {!draft && row.matchValue} {!draft && row.noResolve && 'NoResolve'}</td>
+              <td className="min-w-36">
+                <span className="inline-flex flex-wrap items-center gap-1.5">
+                  <span className="kind-pill">{row.matcherSummary}</span>
+                  {!draft && row.matchValue && <code className="text-xs text-ink">{row.matchValue}</code>}
+                  {!draft && row.noResolve && <span className="nr-tag" {...tip(tips.rules.noResolve)}>no-resolve</span>}
+                </span>
+              </td>
               <td>{Array.from(route.chain, ref => <Button key={ref} variant="ghost" onClick={() => { toggle(ref) }}>{label(ref)}</Button>)}</td>
               <td>{end ? <Button variant="ghost" onClick={() => { toggle(end.id) }}>{end.label}</Button> : 'Unresolved'}</td>
-              <td>{[end?.protocol, end?.serverHost, end?.port].filter(Boolean).join(' · ') || '—'}</td>
+              <td>{[end?.protocol ? protocolLabels[end.protocol] : null, end?.serverHost, end?.port].filter(Boolean).join(' · ') || '—'}</td>
             </tr>
           })}
         </Table>
@@ -276,7 +341,7 @@ export function RoutingMap({ snapshot, refresh, disabled, draft }: Props) {
       <svg viewBox={['0 -34', layout.width, layout.height + 34].join(' ')} role="group" aria-label="Configured routing paths">
         <g fill="#ababaf" fontSize="13" fontWeight="600">
           <text x="12" y="-10">Traffic rules · first match</text><text x="412" y="-10">Proxy groups</text>
-          <text x="760" y="-10">Exits &amp; destinations</text>
+          <text x="760" y="-10">Proxies &amp; destinations</text>
         </g>
         {layout.ribbons.map(ribbon => <path key={ribbon.from} d={ribbon.d} data-tone={ribbon.tone}
           className={'flow-ribbon' + highlight(ribbon.from)} onClick={() => { toggle(ribbon.from) }}>
@@ -302,7 +367,7 @@ export function RoutingMap({ snapshot, refresh, disabled, draft }: Props) {
     {error && <RefusalBanner action="Load more rules" error={error} />}
     <div className="between"><small>Configured paths · No traffic measured</small>
       {data.truncated && <Badge tone="warn">Partial · {data.rules.length} loaded</Badge>}
-      {data.nextCursor && <Button disabled={disabled} busy={busy} onClick={() => { void more() }}>Load more rules</Button>}
+      {data.nextCursor && <Button disabled={disabled} busy={busy} tooltip={tips.routing.loadMore} tooltipAlign="end" onClick={() => { void more() }}>Load more rules</Button>}
     </div>
     {selected && <div className="space-y-3 rounded-xl border border-line bg-raised p-4">
       <div className="between"><h3>{rule ? 'Rule ' + priority(rule.ruleIndex) : label(selected)}</h3>
@@ -313,13 +378,14 @@ export function RoutingMap({ snapshot, refresh, disabled, draft }: Props) {
         <Kv rows={[[ 'Selection', <Badge tone={group.selectionSource === 'Observed' ? 'ok' : 'warn'}>{group.selectionSource}</Badge>],
           ['Kind', group.kind], ['Observed', formatUtc(group.selectedObservedAtUtc)], ['Members', group.memberRefs.map(label).join(', ')],
           ['Path', path(group.id).text], ['Resolution', group.resolutionStatus]]} />
-        {!draft && group.kind === 'Select' && hasCapability(session, 'network.routing.select') &&
+        {!readOnly && !draft && group.kind === 'Select' && hasCapability(session, 'network.routing.select') &&
           <QuickSelect key={group.id} group={group} index={index} disabled={disabled} refresh={refresh} />}
       </>}
       {destination && <Kv rows={[[ 'Destination', destination.kind], ['Protocol', destination.protocol],
         ['Server', destination.serverHost], ['Port', destination.port], ['Referring rules', destination.referringRuleCount],
         ['Member of', data.groups.filter(g => g.memberRefs.includes(destination.id)).map(g => g.label).join(', ') || '—']]} />}
       {!destination && !group && !rule && <p>Load more rules to inspect this match.</p>}
+    </div>}
     </div>}
     {draft ? <small>Preview only · Live group selections are excluded.</small> : <small className="block">Configuration {formatUtc(data.configUpdatedAtUtc)} · Selections {formatUtc(data.selectionObservedAtUtc)}
       {' · '}Active {data.activeRevision ?? '—'} · Effective {data.effectiveRevision ?? '—'}</small>}

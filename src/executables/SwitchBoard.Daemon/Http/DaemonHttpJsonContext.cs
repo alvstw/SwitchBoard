@@ -54,6 +54,7 @@ internal sealed record ImportRequest(GeodataKind Kind, string LocalSourcePath, s
 internal sealed record SyncRequest(MaterializedAssetKind Kind, string ProviderName, Uri SourceUri, string ExpectedSha256Hex);
 internal sealed record SelectRequest(string ProxyName);
 internal sealed record ControlSelectRequest(string GroupName, string ProxyName);
+internal sealed record SelectGlobalTargetRequest(string Target);
 internal sealed record ModeRequest(RecoveryMode Mode);
 internal sealed record ApprovalRequest(string SeenDigest);
 
@@ -78,6 +79,7 @@ internal sealed record ApprovalRequest(string SeenDigest);
 [JsonSerializable(typeof(SyncRequest))]
 [JsonSerializable(typeof(SelectRequest))]
 [JsonSerializable(typeof(ControlSelectRequest))]
+[JsonSerializable(typeof(SelectGlobalTargetRequest))]
 [JsonSerializable(typeof(ModeRequest))]
 [JsonSerializable(typeof(ApprovalRequest))]
 [JsonSerializable(typeof(TestExitDelayCommand))]
@@ -102,6 +104,8 @@ internal sealed record ApprovalRequest(string SeenDigest);
 [JsonSerializable(typeof(ConfigOperationStatusDto))]
 [JsonSerializable(typeof(RoutingMapSnapshotDto))]
 [JsonSerializable(typeof(SelectProxyResultDto))]
+[JsonSerializable(typeof(GlobalRoutingStateDto))]
+[JsonSerializable(typeof(SelectGlobalTargetResultDto))]
 [JsonSerializable(typeof(RouteTraceRequestDto))]
 [JsonSerializable(typeof(RouteTraceResultDto))]
 [JsonSerializable(typeof(NetworkStatusDto))]

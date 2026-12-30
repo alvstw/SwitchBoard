@@ -56,7 +56,7 @@ Every allowed key is exact-case matched. Duplicate keys differing only in case a
 | `sniffer` | Mapping | `enable`, `force-dns-mapping`, `parse-pure-ip`, `override-destination`, `sniff` (`HTTP`, `TLS`, `QUIC` with `ports` and `override-destination`), `skip-domain`, `force-domain`. |
 | `proxies` | Sequence | Exit mappings restricted per `type` below. |
 | `proxy-providers` | Mapping | Per provider: `type: file`, `path`, and optional `health-check` (`enable`, `url`, `interval`, `lazy`). |
-| `proxy-groups` | Sequence | `name`, `type`, `proxies`, `use`, `url`, `interval`, `timeout`, `lazy`, `strategy`. |
+| `proxy-groups` | Sequence | `name`, `type`, `proxies`, `use`, `url`, `interval`, `timeout`, `lazy`, `strategy`. User groups cannot be named `GLOBAL`; in Global mode, SwitchBoard manages a `GLOBAL` `select` group starting with the configured Global target (groups and exits only). |
 | `rule-providers` | Mapping | Per provider: `type: file`, `behavior`, `format`, `path`. |
 | `rules` | Sequence | Quoted leaf and compound rules (`AND`, `OR`, `NOT`, max nesting depth 8). |
 

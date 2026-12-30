@@ -3,9 +3,9 @@ import { test } from 'node:test'
 import { matchShortcut } from './keys.ts'
 
 void test('shortcuts preserve typing, composition and browser commands', () => {
-  const keys = ['1', '2', '3', '4', '5', '?', 'Escape', '/', 'j', 'k']
+  const keys = ['1', '2', '3', '4', '5', '6', '?', 'Escape', '/', 'j', 'k']
   assert.deepEqual(keys.map(key => matchShortcut({ key })),
-    ['overview', 'config', 'recovery', 'security', 'audit', 'help', 'close', 'filter', 'next', 'previous'])
+    ['overview', 'engine', 'config', 'recovery', 'security', 'audit', 'help', 'close', 'filter', 'next', 'previous'])
   for (const key of keys) {
     assert.equal(matchShortcut({ key }, true), null)
     assert.equal(matchShortcut({ key, metaKey: true }), null)

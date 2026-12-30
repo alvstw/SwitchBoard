@@ -183,6 +183,8 @@ public sealed record BasicEngineSettings
 
     public RoutingMode Mode { get; }
 
+    public ProxyName? GlobalTarget { get; }
+
     public bool Ipv6 { get; }
 
     public EngineLogLevel LogLevel { get; }
@@ -208,7 +210,8 @@ public sealed record BasicEngineSettings
         bool unifiedDelay,
         bool tcpConcurrent,
         int keepAliveIntervalSeconds,
-        bool geodataMode)
+        bool geodataMode,
+        ProxyName? globalTarget)
     {
         ProxyPort = proxyPort;
         HttpPort = httpPort;
@@ -217,6 +220,7 @@ public sealed record BasicEngineSettings
         BindAddress = bindAddress;
         InterfaceName = interfaceName;
         Mode = mode;
+        GlobalTarget = globalTarget;
         Ipv6 = ipv6;
         LogLevel = logLevel;
         UnifiedDelay = unifiedDelay;
@@ -238,7 +242,47 @@ public sealed record BasicEngineSettings
         bool unifiedDelay,
         bool tcpConcurrent,
         int keepAliveIntervalSeconds,
-        bool geodataMode)
+        bool geodataMode,
+        ProxyName? globalTarget = null) =>
+        ValidateAndBuild(
+            proxyPort, httpPort, socksPort, allowLan, bindAddress, interfaceName, mode, ipv6, logLevel,
+            unifiedDelay, tcpConcurrent, keepAliveIntervalSeconds, geodataMode, globalTarget, allowLegacyGlobal: false);
+
+    public static Result<BasicEngineSettings> Rehydrate(
+        ProxyPort proxyPort,
+        ListenPort? httpPort,
+        ListenPort? socksPort,
+        bool allowLan,
+        BindHost bindAddress,
+        NetworkInterfaceName? interfaceName,
+        RoutingMode mode,
+        bool ipv6,
+        EngineLogLevel logLevel,
+        bool unifiedDelay,
+        bool tcpConcurrent,
+        int keepAliveIntervalSeconds,
+        bool geodataMode,
+        ProxyName? globalTarget = null) =>
+        ValidateAndBuild(
+            proxyPort, httpPort, socksPort, allowLan, bindAddress, interfaceName, mode, ipv6, logLevel,
+            unifiedDelay, tcpConcurrent, keepAliveIntervalSeconds, geodataMode, globalTarget, allowLegacyGlobal: true);
+
+    private static Result<BasicEngineSettings> ValidateAndBuild(
+        ProxyPort proxyPort,
+        ListenPort? httpPort,
+        ListenPort? socksPort,
+        bool allowLan,
+        BindHost bindAddress,
+        NetworkInterfaceName? interfaceName,
+        RoutingMode mode,
+        bool ipv6,
+        EngineLogLevel logLevel,
+        bool unifiedDelay,
+        bool tcpConcurrent,
+        int keepAliveIntervalSeconds,
+        bool geodataMode,
+        ProxyName? globalTarget,
+        bool allowLegacyGlobal)
     {
         ArgumentNullException.ThrowIfNull(proxyPort);
         ArgumentNullException.ThrowIfNull(bindAddress);
@@ -271,6 +315,16 @@ public sealed record BasicEngineSettings
             return new InvalidValueError("Unsupported routing mode.", nameof(mode));
         }
 
+        if (globalTarget is not null && globalTarget.IsReservedBuiltInName)
+        {
+            return new GlobalTargetNotAllowedError(globalTarget.Value);
+        }
+
+        if (!allowLegacyGlobal && mode == RoutingMode.Global && globalTarget is null)
+        {
+            return new GlobalTargetRequiredError();
+        }
+
         if (!Enum.IsDefined(logLevel))
         {
             return new InvalidValueError("Unsupported engine log level.", nameof(logLevel));
@@ -296,7 +350,8 @@ public sealed record BasicEngineSettings
             unifiedDelay,
             tcpConcurrent,
             keepAliveIntervalSeconds,
-            geodataMode);
+            geodataMode,
+            globalTarget);
     }
 
     public static BasicEngineSettings CreateDefault() => new(
@@ -312,7 +367,8 @@ public sealed record BasicEngineSettings
         unifiedDelay: true,
         tcpConcurrent: true,
         keepAliveIntervalSeconds: 30,
-        geodataMode: false);
+        geodataMode: false,
+        globalTarget: null);
 }
 
 public sealed record EngineProfileSettings
@@ -1240,7 +1296,34 @@ public sealed record ExitSpec
         bool udp,
         bool excludeFromAutoProbe,
         ExitProtocolOptions options,
-        SecretReference? secretRef = null)
+        SecretReference? secretRef = null) =>
+        ValidateAndBuild(id, name, protocol, server, port, udp, excludeFromAutoProbe, options, secretRef,
+            allowLegacyGlobalName: false);
+
+    public static Result<ExitSpec> Rehydrate(
+        Guid id,
+        ProxyName name,
+        ExitProtocol protocol,
+        HostEndpoint server,
+        ListenPort port,
+        bool udp,
+        bool excludeFromAutoProbe,
+        ExitProtocolOptions options,
+        SecretReference? secretRef = null) =>
+        ValidateAndBuild(id, name, protocol, server, port, udp, excludeFromAutoProbe, options, secretRef,
+            allowLegacyGlobalName: true);
+
+    private static Result<ExitSpec> ValidateAndBuild(
+        Guid id,
+        ProxyName name,
+        ExitProtocol protocol,
+        HostEndpoint server,
+        ListenPort port,
+        bool udp,
+        bool excludeFromAutoProbe,
+        ExitProtocolOptions options,
+        SecretReference? secretRef,
+        bool allowLegacyGlobalName)
     {
         if (id == Guid.Empty)
         {
@@ -1252,7 +1335,10 @@ public sealed record ExitSpec
         ArgumentNullException.ThrowIfNull(port);
         ArgumentNullException.ThrowIfNull(options);
 
-        if (name.IsReservedBuiltInName)
+        var isReserved = allowLegacyGlobalName
+            ? name.IsBuiltIn || string.Equals(name.Value, "PASS", StringComparison.OrdinalIgnoreCase)
+            : name.IsReservedBuiltInName;
+        if (isReserved)
         {
             return new ReservedNameError("Exit", name.Value);
         }

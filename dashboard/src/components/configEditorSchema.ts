@@ -80,15 +80,28 @@ function matcher(depth: number): Check {
   }
 }
 
+const basicShape = {
+  proxyPort: integer, httpPort: optional(integer), socksPort: optional(integer), allowLan: bool,
+  bindAddress: text, interfaceName: optional(text), mode: choice(e.RoutingMode), ipv6: bool, logLevel: choice(e.EngineLogLevel),
+  unifiedDelay: bool, tcpConcurrent: bool, keepAliveIntervalSeconds: integer, geodataMode: bool,
+}
+const basicEntries = Object.entries(basicShape)
+function validBasic(v: unknown): boolean {
+  if (!record(v)) return false
+  const keys = Object.keys(v)
+  const hasGlobal = Object.hasOwn(v, 'globalTarget')
+  if (keys.length !== basicEntries.length + (hasGlobal ? 1 : 0)) return false
+  if (!basicEntries.every(([name, check]) => Object.hasOwn(v, name) && check(v[name]))) return false
+  return !hasGlobal || optional(text)(v['globalTarget'])
+}
+
 // SECURITY INVARIANT: Only the closed public shape may enter the editor, diff, revision view or download.
 // Unexpected fields (including private references or payloads) fail the entire read.
 const publicShape = shape({
   configId: text, schemaVersion: v => v === 1,
   traffic: shape({ mode: choice(e.TrafficMode), guardMode: choice(e.GuardMode), guardFaultPolicy: choice(e.GuardFaultPolicy),
     guardFaultReleaseTimeout: text, blockIpv6WhenEngineIpv6Disabled: bool, systemProxyBypassHosts: strings }),
-  basic: shape({ proxyPort: integer, httpPort: optional(integer), socksPort: optional(integer), allowLan: bool,
-    bindAddress: text, interfaceName: optional(text), mode: choice(e.RoutingMode), ipv6: bool, logLevel: choice(e.EngineLogLevel),
-    unifiedDelay: bool, tcpConcurrent: bool, keepAliveIntervalSeconds: integer, geodataMode: bool }),
+  basic: validBasic,
   profile: shape({ storeSelected: bool, storeSyntheticIpMap: bool }),
   tunnel: shape({ enable: bool, stack: choice(e.TunnelStack), autoRoute: bool, autoRedirect: bool,
     autoDetectInterface: bool, strictRoute: bool, mtu: integer, dnsHijack: strings, routeAddresses: strings,

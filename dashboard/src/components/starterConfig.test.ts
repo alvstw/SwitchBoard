@@ -18,7 +18,7 @@ void test('starter snapshots for all presets and capture modes pass strict publi
   assert.equal(proxyAll.dns.listen, '127.0.0.1:53')
   assert.equal(proxyAll.exits.length, 1)
   assert.equal(proxyAll.proxyGroups.length, 1)
-  assert.deepEqual(proxyAll.proxyGroups[0]?.proxies, ['primary-exit', 'DIRECT'])
+  assert.deepEqual(proxyAll.proxyGroups[0]?.proxies, ['primary-proxy', 'DIRECT'])
   assert.equal(proxyAll.rules.length, 4)
   assert.equal(proxyAll.rules.at(-1)?.matcher.kind, e.RuleKind.Match)
   assert.equal(proxyAll.rules.at(-1)?.target, 'Proxy')
@@ -103,5 +103,5 @@ void test('safeCliImportFilename sanitizes paths and shell characters', () => {
 void test('starterSummary describes each preset concisely', () => {
   assert.match(starterSummary('proxy-all', 'tun-guard', 'jp-1').rules, /MATCH → Proxy/)
   assert.match(starterSummary('direct-default', 'system-proxy', 'jp-1').traffic, /System proxy/)
-  assert.match(starterSummary('direct-only', 'tun-guard', '').routing, /0 exits/)
+  assert.match(starterSummary('direct-only', 'tun-guard', '').routing, /0 proxies/)
 })

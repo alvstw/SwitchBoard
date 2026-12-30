@@ -2,6 +2,7 @@ using System.Text;
 using SwitchBoard.Kernel;
 using SwitchBoard.Network.Abstractions;
 using SwitchBoard.Network.Application.Connectivity;
+using SwitchBoard.Network.Application.Routing;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
 using SwitchBoard.Network.Domain.Engine;
@@ -42,12 +43,17 @@ public sealed partial class NetworkConfigHandlers(
             snapshot = export.Value;
         }
 
+        var summaryWarnings = config is { Basic: { Mode: RoutingMode.Global, GlobalTarget: null } }
+            ? config.Warnings.Append("Active legacy Global configuration has no configured Global target. Choose a Global target in Config and apply.").ToArray()
+            : config?.Warnings ?? [];
+
         return new NetworkConfigSummaryDto(state.Value.ActiveRevisionNumber, state.Value.PreviousGoodRevisionNumber,
             config?.Traffic.Mode, config?.Traffic.GuardMode, config?.Traffic.GuardFaultPolicy,
             (int?)config?.Traffic.GuardFaultReleaseTimeout.TotalSeconds, config?.Traffic.BlockIpv6WhenEngineIpv6Disabled,
             config?.Basic.ProxyPort.Value, config?.Basic.Mode, config?.Tunnel.Stack, config?.Dns.ResolutionMode,
             config?.Exits.Count ?? 0, config?.ProxyProviders.Count ?? 0, config?.ProxyGroups.Count ?? 0,
-            config?.RuleProviders.Count ?? 0, config?.Rules.Count ?? 0, config?.Warnings ?? [], snapshot);
+            config?.RuleProviders.Count ?? 0, config?.Rules.Count ?? 0, summaryWarnings, snapshot,
+            config?.Basic.GlobalTarget?.Value);
     }
 
     public async ValueTask<Result<IReadOnlyList<ConfigRevisionSummaryDto>>> ListRevisionsAsync(
@@ -393,6 +399,8 @@ public sealed partial class NetworkConfigHandlers(
         var warnings = new List<string>(config.Warnings);
         var pruned = await store.PruneUnreferencedHistoryAndSecretsAsync(ct);
         if (pruned.IsFailure) warnings.Add("Revision history maintenance failed.");
+        if (committed)
+            await SyncGlobalTargetIfNeededAsync(config, status, active.Value, forceSync: false, warnings, "Applied", ct);
         Publish(revision, outcome);
         return new ConfigApplyResultDto(operationId, revision, status.ActiveRevision, outcome,
             compiled.RequiresProcessRestart, outcome == ConfigApplyOutcome.RollbackFailed
@@ -459,7 +467,7 @@ public sealed partial class NetworkConfigHandlers(
         if (revision.IsFailure) return revision.Error;
         if (revision.Value is not { MaterializedOnRoot: true } row || row.RevisionNumber != target)
             return new NotFoundError("Rollback revision is not materialized on the supervisor.");
-        var config = CanonicalConfigJsonCodec.Deserialize(row.CanonicalSnapshotJson);
+        var config = CanonicalConfigJsonCodec.DeserializeStored(row.CanonicalSnapshotJson);
         if (config.IsFailure) return config.Error;
         var operation = EntityId.NewGuidV7(clock);
         var staged = await store.StageRollbackAsync(operation, target.Value, state.Value.ActiveRevisionNumber,
@@ -493,6 +501,7 @@ public sealed partial class NetworkConfigHandlers(
             target.Value, clock.GetUtcNow(), cancellationToken: ct);
         if (complete.IsFailure) return complete.Error;
         var warnings = new List<string>(config.Value.Warnings);
+        await SyncGlobalTargetIfNeededAsync(config.Value, status, null, forceSync: true, warnings, "Rolled back", ct);
         Publish(target.Value, ConfigApplyOutcome.RolledBack);
         return new ConfigApplyResultDto(operation, target.Value, target.Value, ConfigApplyOutcome.RolledBack, true, null, warnings);
     }
@@ -534,7 +543,7 @@ public sealed partial class NetworkConfigHandlers(
                 }
                 else
                 {
-                    var snapshot = CanonicalConfigJsonCodec.Deserialize(row.CanonicalSnapshotJson);
+                    var snapshot = CanonicalConfigJsonCodec.DeserializeStored(row.CanonicalSnapshotJson);
                     if (snapshot.IsFailure) return snapshot.Error;
                     promoted = snapshot.Value;
                 }
@@ -543,6 +552,8 @@ public sealed partial class NetworkConfigHandlers(
             var complete = await store.CompleteApplyOperationAsync(operation.OperationId, outcome, promoted,
                 Positive(status.ActiveRevision), clock.GetUtcNow(), cancellationToken: ct);
             if (complete.IsFailure) return complete.Error;
+            if (promoted is not null && status.ActiveRevision == revision)
+                await SyncGlobalTargetIfNeededAsync(promoted, status, null, forceSync: true, warnings: null, "Reconciled", ct);
             Publish(revision, outcome);
         }
 
@@ -558,13 +569,49 @@ public sealed partial class NetworkConfigHandlers(
                 return new ConflictError("Supervisor active revision cannot be confirmed.");
             var active = await ReadRevisionAsync(status.ActiveRevision, ct);
             if (active.IsFailure) return active.Error;
+            var pointerChanged = state.Value.ActiveRevisionNumber != Positive(status.ActiveRevision);
             var reconciled = await store.ReconcileActiveRevisionAsync(status.ActiveRevision, active.Value,
                 Previous(status), clock.GetUtcNow(), ct);
             if (reconciled.IsFailure) return reconciled.Error;
+            if (pointerChanged)
+                await SyncGlobalTargetIfNeededAsync(active.Value, status, null, forceSync: true, warnings: null, "Reconciled", ct);
         }
 
         var prune = await store.PruneUnreferencedHistoryAndSecretsAsync(ct);
         return prune.IsFailure ? prune.Error : true;
+    }
+
+    private async ValueTask SyncGlobalTargetIfNeededAsync(
+        NetworkConfiguration promoted,
+        SupervisorStatusSnapshot status,
+        NetworkConfiguration? previous,
+        bool forceSync,
+        List<string>? warnings,
+        string actionVerb,
+        CancellationToken ct)
+    {
+        if (status.EnginePhase != EnginePhase.Running
+            || promoted.Basic.Mode != RoutingMode.Global
+            || promoted.Basic.GlobalTarget is not { } nextGlobal
+            || (!forceSync && previous?.Basic.Mode == RoutingMode.Global && previous.Basic.GlobalTarget == nextGlobal))
+        {
+            return;
+        }
+
+        var sync = await supervisor.SelectProxyAsync(RoutingGraph.GlobalSelectorName, nextGlobal.Value, ct);
+        if (sync.IsSuccess)
+        {
+            var read = await supervisor.ListProxyGroupsDetailedAsync(ct);
+            if (read.IsSuccess
+                && read.Value.Selected.TryGetValue(RoutingGraph.GlobalSelectorName, out var observed)
+                && string.Equals(observed, nextGlobal.Value, StringComparison.Ordinal))
+            {
+                events.Publish(new("network.routing.changed", AccessPermission.Observe, clock.GetUtcNow(), "Global routing target updated."));
+                return;
+            }
+        }
+
+        warnings?.Add($"{actionVerb} configuration, but could not confirm live Global routing target '{nextGlobal.Value}'; verify selection on Engine.");
     }
 
     private async ValueTask<Result<NetworkConfiguration>> ReadRevisionAsync(long revision, CancellationToken ct)
@@ -572,7 +619,7 @@ public sealed partial class NetworkConfigHandlers(
         var stored = await store.GetRevisionAsync(revision, ct);
         if (stored.IsFailure) return stored.Error;
         return stored.Value is { } row && row.RevisionNumber == revision
-            ? CanonicalConfigJsonCodec.Deserialize(row.CanonicalSnapshotJson)
+            ? CanonicalConfigJsonCodec.DeserializeStored(row.CanonicalSnapshotJson)
             : new NotFoundError("Supervisor revision is absent from local history.");
     }
 

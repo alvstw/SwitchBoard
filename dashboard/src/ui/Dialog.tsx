@@ -7,10 +7,11 @@ export interface DialogProps {
   onClose: () => void
   children: ReactNode
   actions?: ReactNode
+  size?: 'default' | 'wide'
 }
 
 // Native modal focus trapping and Escape handling require no injected styles.
-export function Dialog({ open, title, onClose, children, actions }: DialogProps) {
+export function Dialog({ open, title, onClose, children, actions, size = 'default' }: DialogProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const heading = useId()
   useEffect(() => {
@@ -19,7 +20,7 @@ export function Dialog({ open, title, onClose, children, actions }: DialogProps)
     return () => element?.close()
   }, [open])
   if (!open) return null
-  return <dialog ref={dialog} aria-labelledby={heading} onCancel={event => {
+  return <dialog ref={dialog} className={size === 'wide' ? 'dialog-wide' : undefined} aria-labelledby={heading} onCancel={event => {
     event.preventDefault()
     onClose()
   }}>

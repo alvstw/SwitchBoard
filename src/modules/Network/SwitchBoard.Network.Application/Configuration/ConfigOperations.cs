@@ -21,7 +21,7 @@ public sealed partial class NetworkConfigHandlers
         var pointers = await store.GetRevisionStateAsync(cancellationToken);
         if (pointers.IsFailure) return pointers.Error;
         // Validate the closed snapshot shape before returning the exact retained bytes and their digest.
-        var parsed = CanonicalConfigJsonCodec.Deserialize(row.CanonicalSnapshotJson);
+        var parsed = CanonicalConfigJsonCodec.DeserializeStored(row.CanonicalSnapshotJson);
         if (parsed.IsFailure) return parsed.Error;
         return new ConfigRevisionDetailDto(row.RevisionNumber, Sha256(row.CanonicalSnapshotJson), row.RequiresRestart,
             row.CreatedBy, row.Summary, row.CreatedAtUtc, row.MaterializedOnRoot,

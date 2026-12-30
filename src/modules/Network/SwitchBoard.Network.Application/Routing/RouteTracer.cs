@@ -4,6 +4,7 @@ using SwitchBoard.Kernel;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Contracts.Routing;
 using SwitchBoard.Network.Domain.Configuration;
+using SwitchBoard.Network.Internal.Engine;
 using static SwitchBoard.Network.Contracts.Routing.PredicateTruth;
 
 namespace SwitchBoard.Network.Application.Routing;
@@ -15,19 +16,25 @@ internal sealed class RouteTracer(RouteTraceRequestDto request, string host, Net
     private readonly HashSet<string> _missing = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unsupported = new(StringComparer.Ordinal);
 
-    internal static Result<RouteTraceResultDto> Trace(NetworkConfiguration config, RouteTraceRequestDto request, long? revision)
+    internal static Result<RouteTraceResultDto> Trace(
+        NetworkConfiguration config,
+        RouteTraceRequestDto request,
+        long? revision,
+        LiveProxyGroupsSnapshot? live = null,
+        long engineGeneration = 0)
     {
         var mode = config.Basic.Mode;
         // An offline snapshot has no observed engine generation.
-        RouteTraceResultDto Empty(RouteTraceOutcome outcome) => new(revision, 0, mode, outcome, null, [], [], [], [],
-            outcome == RouteTraceOutcome.LocalBypass, [], null, RoutingResolutionStatus.Unresolved);
+        RouteTraceResultDto Empty(RouteTraceOutcome outcome, IReadOnlyList<string>? missing = null) =>
+            new(revision, 0, mode, outcome, null, [], [], missing ?? [], [],
+                outcome == RouteTraceOutcome.LocalBypass, [], null, RoutingResolutionStatus.Unresolved);
 
         if (!HostEndpoint.Create(request.Input).TryGetValue(out var endpoint)
             || request.DstPort is < 1 or > 65535
             || request.Network is { } protocol && !protocol.Equals("tcp", IgnoreCase) && !protocol.Equals("udp", IgnoreCase)
             || request.ProcessName is { } process && (string.IsNullOrWhiteSpace(process) || process.Length > 512 || process.Any(char.IsControl)))
             return Empty(RouteTraceOutcome.InvalidInput);
-        if (mode != RoutingMode.Rule) return Empty(RouteTraceOutcome.ModeInapplicable);
+        if (mode == RoutingMode.Direct) return Empty(RouteTraceOutcome.ModeInapplicable);
 
         var host = endpoint.Value.TrimEnd('.');
         NetworkCidr? address = null;
@@ -43,6 +50,34 @@ internal sealed class RouteTracer(RouteTraceRequestDto request, string host, Net
         }
         else if (Suffix(host, "localhost") || Suffix(host, "local"))
             return Empty(RouteTraceOutcome.LocalBypass);
+
+        if (mode == RoutingMode.Global)
+        {
+            var graph = RoutingGraph.Create(config, live);
+            if (graph.IsFailure) return graph.Error;
+            var observedTarget = graph.Value.Global?.Source == RoutingSelectionSource.Observed
+                ? graph.Value.Global.Selected
+                : null;
+            var effectiveTarget = observedTarget ?? config.Basic.GlobalTarget?.Value;
+            if (effectiveTarget is null)
+                return Empty(RouteTraceOutcome.Inconclusive, ["LiveGlobalSelection"]);
+            var route = graph.Value.Resolve(effectiveTarget);
+            string[] missing = observedTarget is null ? ["LiveGlobalSelection"] : [];
+            return new RouteTraceResultDto(
+                revision,
+                observedTarget is null ? 0 : engineGeneration,
+                RoutingMode.Global,
+                RouteTraceOutcome.Matched,
+                null,
+                [],
+                [],
+                missing,
+                [],
+                false,
+                route.Chain,
+                route.Destination,
+                route.Status);
+        }
 
         return new RouteTracer(request, host, address).Evaluate(config, revision);
     }

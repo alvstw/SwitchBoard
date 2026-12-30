@@ -197,7 +197,8 @@ internal sealed class DaemonSandbox : IAsyncDisposable
         var group = ProxyGroupSpec.Create(EntityId.NewGuidV7(Clock), GroupName.Create("Work").Value,
             ProxyGroupKind.Select, [tokyo.Name, singapore.Name], []).Value;
         var basic = BasicEngineSettings.Create(ProxyPort.Default, null, null, false, BindHost.Loopback, null,
-            mode, false, EngineLogLevel.Info, true, false, 30, false).Value;
+            mode, false, EngineLogLevel.Info, true, false, 30, false,
+            mode == RoutingMode.Global ? group.Name.ToProxyName() : null).Value;
         var match = second switch { RuleKind.ProcessName => "git", RuleKind.GeoIp => "US", _ => "other.example.test" };
         var config = NetworkConfiguration.Create(TrafficSettings.CreateDefault(), basic, EngineProfileSettings.CreateDefault(),
             TunnelSettings.CreateDefault(), DnsSettings.CreateDefault(), SnifferSettings.CreateDefault(),

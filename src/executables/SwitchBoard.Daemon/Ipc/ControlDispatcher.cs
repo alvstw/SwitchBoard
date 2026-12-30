@@ -47,6 +47,8 @@ internal sealed class ControlDispatcher(IMessageBus bus, TimeProvider clock)
                 case RoutingSelectProxy:
                     var select = Read<ControlSelectRequest>();
                     return await request.Send(new SelectProxyCommand(select.GroupName, select.ProxyName, context));
+                case RoutingSelectGlobal:
+                    return await request.Send(new SelectGlobalTargetCommand(Read<SelectGlobalTargetRequest>().Target, context));
                 case RecoverySetMode: return await request.Mode(Read<ModeRequest>());
                 // SECURITY INVARIANT: INV-ROOT-ANCHORS
                 // Prepare a fresh digest only. Pinning it requires a separate operator request directly to Root.
@@ -82,6 +84,7 @@ internal sealed class ControlDispatcher(IMessageBus bus, TimeProvider clock)
                 GeodataGetStatus => await request.Send(new GetGeodataStatusQuery()),
                 ProviderGetStatus => await request.Send(new GetProvidersStatusQuery()),
                 RoutingListGroups => await request.Send(new ListProxyGroupsQuery()),
+                RoutingGetGlobal => await request.Send(new GetGlobalRoutingQuery()),
                 RecoveryGetStatus => await request.Send(new GetRecoveryStatusQuery()),
                 RecoveryResetCircuit => await request.Send(new ResetRecoveryCircuitCommand(context)),
                 GuardGetStatus => await request.Send(new GetGuardStatusQuery()),

@@ -121,6 +121,9 @@ internal sealed class DaemonHttpEndpoints(WebApplication app, SwitchBoardRuntime
             return await r.Send(new SelectProxyDetailedCommand((string)http.Request.RouteValues["group"]!,
                 body.ProxyName, r.Context));
         }, acceptsBody: true);
+        Map("GET", "/v1/network/routing/global", Observe, r => r.Send(new GetGlobalRoutingQuery(), Projection(r).Snapshot));
+        Body<SelectGlobalTargetRequest>("PUT", "/v1/network/routing/global", Operate, (r, body) =>
+            r.Send(new SelectGlobalTargetCommand(body.Target, r.Context)));
         Body<TestExitDelayCommand>("POST", "/v1/network/routing/delay", Operate, (r, body) => r.Send(body));
         Map("GET", "/v1/network/recovery", Observe, r => r.Send(new GetRecoveryStatusQuery(), Projection(r).Snapshot));
         Body<ModeRequest>("PUT", "/v1/network/recovery/mode", Administer, (r, body) => r.Mode(body));

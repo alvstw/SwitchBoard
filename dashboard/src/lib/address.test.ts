@@ -3,8 +3,8 @@ import { test } from 'node:test'
 import { actionLabels, destinationPath, destinations, parseDestination, protocolLabels, standingLabels } from './address.ts'
 import { formatUtc, relativeAge } from './time.ts'
 
-void test('five public destinations round-trip without exposing service routes', () => {
-  assert.deepEqual(destinations.map(item => destinationPath(item.id)), ['/', '/config', '/recovery', '/security', '/audit'])
+void test('six public destinations round-trip without exposing service routes', () => {
+  assert.deepEqual(destinations.map(item => destinationPath(item.id)), ['/', '/engine', '/config', '/recovery', '/security', '/audit'])
   for (const { id, path } of destinations) assert.equal(parseDestination(path), id)
   assert.equal(parseDestination('/security/?tab=posture'), 'security')
   assert.equal(parseDestination('/v1/platform/tokens'), 'overview')

@@ -9,10 +9,12 @@ import { useSession } from '../frame/SessionContext.tsx'
 import { destinationLabel, engineLabels, guardLabels, recoveryLabels } from '../lib/address.ts'
 import { hasCapability } from '../lib/permissions.ts'
 import { formatUtc } from '../lib/time.ts'
-import { Badge } from '../ui/Badge.tsx'
+import { tip, tips } from '../lib/tooltips.ts'
+import { Badge, ScopeTag } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Card } from '../ui/Card.tsx'
 import { CliHint } from '../ui/CliHint.tsx'
+import { ConfirmDialog } from '../ui/ConfirmDialog.tsx'
 import { Kv } from '../ui/Kv.tsx'
 import { RefusalBanner } from '../ui/RefusalBanner.tsx'
 import type { PageProps } from './types.ts'
@@ -29,6 +31,7 @@ export function OverviewPage({
   const [localWatchDismissed, setLocalWatchDismissed] = useState(false)
   const [focusedStep, setFocusedStep] = useState<FocusedStep>(1)
   const [watchBusy, setWatchBusy] = useState(false)
+  const [watchConfirm, setWatchConfirm] = useState<{ alsoExitFocused: boolean } | null>(null)
   const [watchError, setWatchError] = useState<ApiFailure>()
 
   const skipped = setSetupSkipped ? setupSkipped : localSkipped
@@ -103,10 +106,24 @@ export function OverviewPage({
     if (alsoExitFocused) skipFocusedSetup()
   }
 
-  const jump = (target: 'security' | 'config' | 'recovery' | 'audit') =>
-    <Button variant={target === 'config' ? 'primary' : 'ghost'} onClick={() => { navigate(target) }}>
+  const jump = (target: 'security' | 'engine' | 'config' | 'recovery' | 'audit') =>
+    <Button variant="ghost" tooltip={tips.nav[target]} tooltipAlign="end" onClick={() => { navigate(target) }}>
       {target === 'config' ? 'Configure' : destinationLabel(target)} →
     </Button>
+
+  const watchConfirmDialog = watchConfirm && <ConfirmDialog open immediate title="Enable Watch recovery mode?"
+    confirmLabel="Enable Watch" busy={watchBusy || connection !== 'live'}
+    onClose={() => { setWatchConfirm(null) }}
+    onConfirm={() => {
+      const target = watchConfirm
+      setWatchConfirm(null)
+      void enableWatch(target.alsoExitFocused)
+    }}>
+    <div className="space-y-2.5">
+      <p>Applies immediately. Watch mode runs read-only connectivity probes and diagnoses faults without restarting the engine automatically.</p>
+      <CliHint command="switchboard network recovery mode set Watch" />
+    </div>
+  </ConfirmDialog>
 
   // Direction B: Focused 3-step setup flow before Revision 1 is applied.
   if (setup.mode === 'focused') {
@@ -216,14 +233,16 @@ export function OverviewPage({
                   <Button variant="secondary" onClick={() => { dismissWatchStep(); skipFocusedSetup() }}>
                     Keep Off &amp; open dashboard
                   </Button>
-                  <Button variant="primary" busy={watchBusy} disabled={connection !== 'live'}
-                    onClick={() => { void enableWatch(true) }}>
-                    Enable Watch &amp; open dashboard →
+                  <ScopeTag kind="live">Applies immediately</ScopeTag>
+                  <Button variant="primary" immediate tooltip={tips.overview.enableWatch} tooltipAlign="end" busy={watchBusy} disabled={connection !== 'live'}
+                    onClick={() => { setWatchConfirm({ alsoExitFocused: true }) }}>
+                    Enable Watch &amp; open dashboard
                   </Button>
                 </>}
           </div>
         </div>
       </Card>}
+      {watchConfirmDialog}
     </div>
   }
 
@@ -290,7 +309,9 @@ export function OverviewPage({
               <Badge tone={setup.watchDone ? 'ok' : 'neutral'}>{setup.watchDone ? `${mode ?? 'Watch'} active` : 'Optional'}</Badge>
             </div>
             {!setup.watchDone && <div className="actions">
-              <Button variant="primary" busy={watchBusy} disabled={connection !== 'live'} onClick={() => { void enableWatch(false) }}>
+              <ScopeTag kind="live">Applies immediately</ScopeTag>
+              <Button variant="primary" immediate tooltip={tips.overview.enableWatch} tooltipAlign="end" busy={watchBusy} disabled={connection !== 'live'}
+                onClick={() => { setWatchConfirm({ alsoExitFocused: false }) }}>
                 Enable Watch
               </Button>
               <Button variant="ghost" onClick={dismissWatchStep}>Keep Off</Button>
@@ -305,15 +326,18 @@ export function OverviewPage({
       </div>
     </Card>}
 
-    <Card title="Managed Network" actions={<div className="actions">{jump('config')}{jump('recovery')}{jump('security')}</div>}>
+    <Card title="Managed Network" actions={<div className="actions">{jump('engine')}{jump('config')}{jump('recovery')}{jump('security')}</div>}>
       {network.notice}{config.notice}
       <div className="between">
-        <div>Engine <Badge tone={n?.enginePhase === 'Running' ? 'ok' : 'warn'}>{n ? engineLabels[n.enginePhase] : '—'}</Badge></div>
-        <strong>{getOverviewTrafficLabel(traffic ?? null, n?.activeRevision)}</strong>
-        <span>Active revision <strong>{n?.activeRevision ? n.activeRevision : '—'}</strong></span>
-        <span>Guard <strong>{state ? guardLabels[state] : '—'}</strong></span>
-        <span>Recovery <strong>{mode ? recoveryLabels[mode] : '—'}</strong></span>
-        {port != null && <span>Proxy port <strong>{port || 'Disabled'}</strong></span>}
+        <div {...tip(tips.engineState.process, 'top', 'start')}>Engine <Badge tone={n?.enginePhase === 'Running' ? 'ok' : 'warn'}>{n ? engineLabels[n.enginePhase] : '—'}</Badge></div>
+        <strong {...tip(tips.overview.trafficCapture)}>{getOverviewTrafficLabel(traffic ?? null, n?.activeRevision)}</strong>
+        {config.data?.routingMode === 'Global' && <span {...tip(tips.engine.globalRouting)}>
+          Global <strong>→ {map.data?.globalRouting?.selectedTarget ?? config.data.globalTarget ?? '—'}</strong>
+        </span>}
+        <span {...tip(tips.overview.activeRevision)}>Active revision <strong>{n?.activeRevision ? n.activeRevision : '—'}</strong></span>
+        <span {...tip(state ? tips.guardState[state] : tips.engineState.guard)}>Guard <strong>{state ? guardLabels[state] : '—'}</strong></span>
+        <span {...tip(mode ? tips.recoveryMode[mode] : tips.engineState.recovery)}>Recovery <strong>{mode ? recoveryLabels[mode] : '—'}</strong></span>
+        {port != null && <span {...tip(tips.overview.proxyPort, 'top', 'end')}>Proxy port <strong>{port || 'Disabled'}</strong></span>}
       </div>
       {!hasCapability(session, 'network.config.read_detail') && <small>Configuration details require Administer.</small>}
     </Card>
@@ -321,7 +345,7 @@ export function OverviewPage({
       {map.notice}
       {map.data && <RoutingMap key={map.data.snapshotId} snapshot={map.data} refresh={map.refresh} disabled={!map.fresh} />}
     </> : n && <Card title="Routing paths" actions={jump('config')}>
-      <p>No configuration applied yet. Build or import Revision 1 on Config &amp; Engine to inspect routing paths.</p>
+      <p>No configuration applied yet. Build or import Revision 1 on Config to inspect routing paths.</p>
     </Card>}
     <div className="card-grid">
       <Card title="This Mac" actions={jump('security')}>
@@ -354,5 +378,6 @@ export function OverviewPage({
         <p className="whitespace-pre-wrap">{release.releaseNotesSummary}</p>
       </Card>}
     </div>
+    {watchConfirmDialog}
   </div>
 }

@@ -23,6 +23,8 @@ internal sealed partial class LegacyConfiguration(TimeProvider clock)
     private readonly List<string> _stripped = [];
     private readonly List<string> _warnings = [];
     private readonly List<Fields> _sections = [];
+    private ProxyName? _importedGlobalTarget;
+    private bool _sawLegacyGlobalGroup;
     private Error? _error;
 
     public Result<EngineConfigImportResult> Translate(LegacyYamlNode document)
@@ -58,14 +60,14 @@ internal sealed partial class LegacyConfiguration(TimeProvider clock)
             }
         }
 
-        var basic = Basic(root);
+        var pendingBasic = ReadBasic(root);
         var profile = root.Section("profile");
         var settings = Checked(EngineProfileSettings.Create(
             profile.Bool("store-selected") ?? true, profile.Bool("store-fake-ip") ?? true), profile);
         var tunnel = Tunnel(root.Section("tun"));
         var dns = Dns(root.Section("dns"));
         var sniffer = Sniffer(root.Section("sniffer"));
-        if (_error is not null || basic is null || settings is null || tunnel is null || dns is null || sniffer is null)
+        if (_error is not null || pendingBasic is null || settings is null || tunnel is null || dns is null || sniffer is null)
         {
             return _error ?? new InvalidValueError("Invalid engine settings.");
         }
@@ -84,7 +86,7 @@ internal sealed partial class LegacyConfiguration(TimeProvider clock)
         var exits = ReadRows(root, "proxies", NetworkLimits.MaxExits, Exit);
         var proxyProviders = ReadProviders(root, "proxy-providers", NetworkLimits.MaxProxyProviders, ProxyProvider);
         var ruleProviders = ReadProviders(root, "rule-providers", NetworkLimits.MaxRuleProviders, RuleProvider);
-        var groups = ReadRows(root, "proxy-groups", NetworkLimits.MaxProxyGroups, Group);
+        var groups = Groups(root);
         var rules = Rules(root);
         if (_error is not null)
         {
@@ -97,6 +99,35 @@ internal sealed partial class LegacyConfiguration(TimeProvider clock)
         {
             sensitive.Add(controllerSecret);
         }
+
+        var globalTarget = ResolveImportedGlobalTarget(pendingBasic.Mode, exits, groups, sensitive);
+        var basicResult = BasicEngineSettings.Create(
+            pendingBasic.ProxyPort,
+            pendingBasic.HttpPort,
+            pendingBasic.SocksPort,
+            pendingBasic.AllowLan,
+            pendingBasic.BindAddress,
+            pendingBasic.InterfaceName,
+            pendingBasic.Mode,
+            pendingBasic.Ipv6,
+            pendingBasic.LogLevel,
+            pendingBasic.UnifiedDelay,
+            pendingBasic.TcpConcurrent,
+            pendingBasic.KeepAliveIntervalSeconds,
+            pendingBasic.GeodataMode,
+            globalTarget);
+        if (basicResult.IsFailure)
+        {
+            if (basicResult.Error is GlobalTargetRequiredError)
+            {
+                return basicResult.Error;
+            }
+
+            root.Reject("basic settings");
+            return _error!;
+        }
+
+        var basic = basicResult.Value;
 
         // Each typed reader consumes its own fields. Never silently discard unsupported nested options.
         foreach (var section in _sections)
@@ -134,7 +165,22 @@ internal sealed partial class LegacyConfiguration(TimeProvider clock)
         return new EngineConfigImportResult(result.Value, _secrets.AsReadOnly(), _stripped.AsReadOnly(), _warnings.AsReadOnly());
     }
 
-    private BasicEngineSettings? Basic(Fields root)
+    private sealed record PendingBasicSettings(
+        ProxyPort ProxyPort,
+        ListenPort? HttpPort,
+        ListenPort? SocksPort,
+        bool AllowLan,
+        BindHost BindAddress,
+        NetworkInterfaceName? InterfaceName,
+        RoutingMode Mode,
+        bool Ipv6,
+        EngineLogLevel LogLevel,
+        bool UnifiedDelay,
+        bool TcpConcurrent,
+        int KeepAliveIntervalSeconds,
+        bool GeodataMode);
+
+    private PendingBasicSettings? ReadBasic(Fields root)
     {
         var defaults = BasicEngineSettings.CreateDefault();
         var http = root.Int("port");
@@ -160,17 +206,78 @@ internal sealed partial class LegacyConfiguration(TimeProvider clock)
             "debug" => EngineLogLevel.Debug,
             _ => Invalid<EngineLogLevel>(root, "log-level"),
         };
-        return proxyPort is null ? null : Checked(BasicEngineSettings.Create(
+        if (proxyPort is null || _error is not null)
+        {
+            return null;
+        }
+
+        return new PendingBasicSettings(
             proxyPort,
             http is null or 0 ? null : Checked(ListenPort.Create(http.Value), root, "port"),
             socks is null or 0 ? null : Checked(ListenPort.Create(socks.Value), root, "socks-port"),
-            root.Bool("allow-lan") ?? defaults.AllowLan, bind,
-            root.Optional("interface-name", NetworkInterfaceName.Create), mode,
-            root.Bool("ipv6") ?? defaults.Ipv6, log,
+            root.Bool("allow-lan") ?? defaults.AllowLan,
+            bind,
+            root.Optional("interface-name", NetworkInterfaceName.Create),
+            mode,
+            root.Bool("ipv6") ?? defaults.Ipv6,
+            log,
             root.Bool("unified-delay") ?? defaults.UnifiedDelay,
             root.Bool("tcp-concurrent") ?? defaults.TcpConcurrent,
             root.Int("keep-alive-interval") ?? defaults.KeepAliveIntervalSeconds,
-            root.Bool("geodata-mode") ?? defaults.GeodataMode), root, "basic settings");
+            root.Bool("geodata-mode") ?? defaults.GeodataMode);
+    }
+
+    private ProxyName? ResolveImportedGlobalTarget(
+        RoutingMode mode,
+        IReadOnlyList<ExitSpec> exits,
+        IReadOnlyList<ProxyGroupSpec> groups,
+        HashSet<string> sensitive)
+    {
+        bool Exists(string name) =>
+            groups.Any(g => string.Equals(g.Name.Value, name, StringComparison.Ordinal))
+            || exits.Any(e => string.Equals(e.Name.Value, name, StringComparison.Ordinal));
+
+        if (_importedGlobalTarget is { } candidate && !candidate.IsReservedBuiltInName && Exists(candidate.Value))
+        {
+            if (_sawLegacyGlobalGroup && !sensitive.Contains(candidate.Value))
+            {
+                _warnings.Add(
+                    $"Normalized legacy 'GLOBAL' proxy group into basic.globalTarget ('{candidate.Value}'). SwitchBoard manages Global routing automatically.");
+            }
+
+            return candidate;
+        }
+
+        var danglingLegacyTarget = _sawLegacyGlobalGroup && _importedGlobalTarget is not null;
+        if (danglingLegacyTarget)
+        {
+            _warnings.Add(
+                "Omitted legacy 'GLOBAL' proxy group because its target did not match any imported proxy or proxy group.");
+        }
+        else if (_sawLegacyGlobalGroup && _importedGlobalTarget is null)
+        {
+            _warnings.Add(
+                "Omitted legacy 'GLOBAL' proxy group because it declared no proxy or proxy group members.");
+        }
+
+        if (mode != RoutingMode.Global)
+        {
+            return null;
+        }
+
+        ProxyName? fallback = groups.Count > 0
+            ? groups[0].Name.ToProxyName()
+            : exits.Count > 0
+                ? exits[0].Name
+                : null;
+        if (fallback is not null && !sensitive.Contains(fallback.Value))
+        {
+            _warnings.Add(danglingLegacyTarget
+                ? $"Selected '{fallback.Value}' as basic.globalTarget instead. Review before applying."
+                : $"Global routing mode had no explicit target; set basic.globalTarget to '{fallback.Value}'. Review before applying.");
+        }
+
+        return fallback;
     }
 
     private TunnelSettings? Tunnel(Fields tun)

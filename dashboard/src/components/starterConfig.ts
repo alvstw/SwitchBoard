@@ -17,7 +17,7 @@ export interface StarterConfigInput {
 export function createDefaultStarterExit(protocol: ExitFields['protocol'] = e.ExitProtocol.Shadowsocks): ExitFields {
   const base = withProtocol({
     id: createItemId(),
-    name: 'primary-exit',
+    name: 'primary-proxy',
     server: '',
     port: 443,
     udp: true,
@@ -94,6 +94,7 @@ export function createStarterSnapshot({ preset, trafficChoice, firstExit }: Star
       bindAddress: '127.0.0.1',
       interfaceName: null,
       mode: e.RoutingMode.Rule,
+      globalTarget: null,
       ipv6: false,
       logLevel: e.EngineLogLevel.Info,
       unifiedDelay: true,
@@ -163,14 +164,14 @@ export function starterSummary(preset: StarterPreset, trafficChoice: StarterTraf
   routing: string
   rules: string
 } {
-  const name = exitName.trim() || 'primary-exit'
+  const name = exitName.trim() || 'primary-proxy'
   const traffic = trafficChoice === 'tun-guard'
     ? 'Tunnel + Guard Protected · DNS 127.0.0.1:53 (Synthetic IP)'
     : 'System proxy (port 7890) · Guard Off'
   if (preset === 'direct-only') {
     return {
       traffic,
-      routing: '0 exits · 0 groups (add exits anytime in Exits tab)',
+      routing: '0 proxies · 0 groups (add proxies anytime in Proxy)',
       rules: 'MATCH → DIRECT',
     }
   }

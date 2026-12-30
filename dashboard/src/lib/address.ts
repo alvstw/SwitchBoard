@@ -5,7 +5,8 @@ import type {
 
 export const destinations = [
   { id: 'overview', path: '/', label: 'Overview', short: 'Overview' },
-  { id: 'config', path: '/config', label: 'Config & Engine', short: 'Config' },
+  { id: 'engine', path: '/engine', label: 'Engine', short: 'Engine' },
+  { id: 'config', path: '/config', label: 'Config', short: 'Config' },
   { id: 'recovery', path: '/recovery', label: 'Recovery & Guard', short: 'Recovery' },
   { id: 'security', path: '/security', label: 'Mac Security', short: 'Security' },
   { id: 'audit', path: '/audit', label: 'Audit & Access', short: 'Audit' },

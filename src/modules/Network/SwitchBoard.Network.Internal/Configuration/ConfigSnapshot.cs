@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using SwitchBoard.Network.Contracts.Configuration;
 using SwitchBoard.Network.Domain.Configuration;
 using static SwitchBoard.Network.Internal.Configuration.CanonicalConfigJsonCodec;
@@ -31,7 +32,8 @@ internal sealed record ConfigSnapshot(
                 traffic.BlockIpv6WhenEngineIpv6Disabled, traffic.SystemProxyBypassHosts.ToArray()),
             new(basic.ProxyPort.Value, basic.HttpPort?.Value, basic.SocksPort?.Value, basic.AllowLan,
                 basic.BindAddress.Value, basic.InterfaceName?.Value, basic.Mode, basic.Ipv6, basic.LogLevel,
-                basic.UnifiedDelay, basic.TcpConcurrent, basic.KeepAliveIntervalSeconds, basic.GeodataMode),
+                basic.UnifiedDelay, basic.TcpConcurrent, basic.KeepAliveIntervalSeconds, basic.GeodataMode,
+                basic.GlobalTarget?.Value),
             new(c.Profile.StoreSelected, c.Profile.StoreSyntheticIpMap),
             new(tunnel.Enable, tunnel.Stack, tunnel.AutoRoute, tunnel.AutoRedirect, tunnel.AutoDetectInterface,
                 tunnel.StrictRoute, tunnel.Mtu, tunnel.DnsHijack.ToArray(),
@@ -60,7 +62,7 @@ internal sealed record ConfigSnapshot(
             c.Rules.Select(RuleFields.Capture).ToArray());
     }
 
-    internal NetworkConfiguration Restore()
+    internal NetworkConfiguration Restore(bool allowLegacyGlobal = false)
     {
         if (Exits.Any(x => x is null) || ProxyProviders.Any(x => x is null) || RuleProviders.Any(x => x is null)
             || ProxyGroups.Any(x => x is null) || Rules.Any(x => x is null) || Sniffer.Protocols.Any(x => x is null)
@@ -79,23 +81,29 @@ internal sealed record ConfigSnapshot(
         return Require(NetworkConfiguration.Rehydrate(Require(NetworkConfigurationId.Create(Id(ConfigId))), SchemaVersion,
             Require(TrafficSettings.Create(Traffic.Mode, Traffic.GuardMode, Traffic.GuardFaultPolicy,
                 Traffic.GuardFaultReleaseTimeout, Traffic.BlockIpv6WhenEngineIpv6Disabled, Traffic.SystemProxyBypassHosts)),
-            Basic.Restore(), Require(EngineProfileSettings.Create(Profile.StoreSelected, Profile.StoreSyntheticIpMap)),
+            Basic.Restore(allowLegacyGlobal), Require(EngineProfileSettings.Create(Profile.StoreSelected, Profile.StoreSyntheticIpMap)),
             Tunnel.Restore(), Dns.Restore(), Sniffer.Restore(),
-            Exits.Select(e => Require(ExitSpec.Create(Id(e.Id), Require(ProxyName.Create(e.Name)), e.Protocol,
-                Require(HostEndpoint.Create(e.Server)), Require(ListenPort.Create(e.Port)), e.Udp,
-                e.ExcludeFromAutoProbe, ExitOptionsSnapshot.Restore(e.Protocol, e.Options), Secret(e.SecretId)))).ToArray(),
+            Exits.Select(e => Require(allowLegacyGlobal
+                ? ExitSpec.Rehydrate(Id(e.Id), Require(ProxyName.Create(e.Name)), e.Protocol,
+                    Require(HostEndpoint.Create(e.Server)), Require(ListenPort.Create(e.Port)), e.Udp,
+                    e.ExcludeFromAutoProbe, ExitOptionsSnapshot.Restore(e.Protocol, e.Options), Secret(e.SecretId))
+                : ExitSpec.Create(Id(e.Id), Require(ProxyName.Create(e.Name)), e.Protocol,
+                    Require(HostEndpoint.Create(e.Server)), Require(ListenPort.Create(e.Port)), e.Udp,
+                    e.ExcludeFromAutoProbe, ExitOptionsSnapshot.Restore(e.Protocol, e.Options), Secret(e.SecretId)))).ToArray(),
             ProxyProviders.Select(p => Require(ProxyProviderSpec.Create(Id(p.Id), Require(ProviderName.Create(p.Name)),
                 p.SourceKind, null, Secret(p.SecretId), PathOf(p.LocalFilePath), p.RefreshIntervalSeconds,
                 Url(p.HealthCheckUrl), p.HealthCheckIntervalSeconds, p.HealthCheckLazy))).ToArray(),
             RuleProviders.Select(p => Require(RuleProviderSpec.Create(Id(p.Id), Require(ProviderName.Create(p.Name)),
                 p.SourceKind, p.Behavior, p.Format, null, Secret(p.SecretId), PathOf(p.LocalFilePath),
                 p.RefreshIntervalSeconds))).ToArray(),
-            ProxyGroups.Select(g => Require(ProxyGroupSpec.Create(Id(g.Id), Require(GroupName.Create(g.Name)),
+            ProxyGroups.Select(g => Require(ProxyGroupSpec.Create(Id(g.Id),
+                Require(allowLegacyGlobal ? GroupName.Rehydrate(g.Name) : GroupName.Create(g.Name)),
                 g.Kind, g.Proxies.Select(n => Require(ProxyName.Create(n))).ToArray(),
                 g.UseProviders.Select(n => Require(ProviderName.Create(n))).ToArray(),
                 Url(g.HealthCheckUrl), g.HealthCheckIntervalSeconds, g.HealthCheckTimeoutMs, g.Lazy,
                 g.LoadBalanceStrategy))).ToArray(),
-            Rules.Select(r => r.Restore()).ToArray()));
+            Rules.Select(r => r.Restore()).ToArray(),
+            allowLegacyGlobal));
     }
 
     private static SecretReference? Secret(Guid? id) =>
@@ -112,14 +120,23 @@ internal sealed record TrafficFields(TrafficMode Mode, GuardMode GuardMode, Guar
 
 internal sealed record BasicFields(int ProxyPort, int? HttpPort, int? SocksPort, bool AllowLan,
     string BindAddress, string? InterfaceName, RoutingMode Mode, bool Ipv6, EngineLogLevel LogLevel,
-    bool UnifiedDelay, bool TcpConcurrent, int KeepAliveIntervalSeconds, bool GeodataMode)
+    bool UnifiedDelay, bool TcpConcurrent, int KeepAliveIntervalSeconds, bool GeodataMode,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? GlobalTarget = null)
 {
-    internal BasicEngineSettings Restore() => Require(BasicEngineSettings.Create(
-        Require(Domain.Configuration.ProxyPort.Create(ProxyPort)),
-        HttpPort is null ? null : Require(ListenPort.Create(HttpPort.Value)),
-        SocksPort is null ? null : Require(ListenPort.Create(SocksPort.Value)), AllowLan,
-        Require(BindHost.Create(BindAddress)), InterfaceName is null ? null : Require(NetworkInterfaceName.Create(InterfaceName)),
-        Mode, Ipv6, LogLevel, UnifiedDelay, TcpConcurrent, KeepAliveIntervalSeconds, GeodataMode));
+    internal BasicEngineSettings Restore(bool allowLegacyGlobal = false)
+    {
+        var proxyPort = Require(Domain.Configuration.ProxyPort.Create(ProxyPort));
+        var httpPort = HttpPort is null ? null : Require(ListenPort.Create(HttpPort.Value));
+        var socksPort = SocksPort is null ? null : Require(ListenPort.Create(SocksPort.Value));
+        var bind = Require(BindHost.Create(BindAddress));
+        var iface = InterfaceName is null ? null : Require(NetworkInterfaceName.Create(InterfaceName));
+        var globalTarget = GlobalTarget is null ? null : Require(ProxyName.Create(GlobalTarget));
+        return Require(allowLegacyGlobal
+            ? BasicEngineSettings.Rehydrate(proxyPort, httpPort, socksPort, AllowLan, bind, iface, Mode, Ipv6,
+                LogLevel, UnifiedDelay, TcpConcurrent, KeepAliveIntervalSeconds, GeodataMode, globalTarget)
+            : BasicEngineSettings.Create(proxyPort, httpPort, socksPort, AllowLan, bind, iface, Mode, Ipv6,
+                LogLevel, UnifiedDelay, TcpConcurrent, KeepAliveIntervalSeconds, GeodataMode, globalTarget));
+    }
 }
 
 internal sealed record ProfileFields(bool StoreSelected, bool StoreSyntheticIpMap);

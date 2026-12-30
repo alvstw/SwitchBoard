@@ -4,6 +4,8 @@ import {
   type Api, type ApiFailure, type ConnectionState, type DomainEvent, type SessionIdentity, type StreamWatermarkDto,
 } from '../api.ts'
 import { hasCapability } from '../lib/permissions.ts'
+import { CliHint, commands } from '../ui/CliHint.tsx'
+import { ConfirmDialog } from '../ui/ConfirmDialog.tsx'
 import { SignInGate } from './SignInGate.tsx'
 
 interface Ticks {
@@ -67,6 +69,8 @@ function LiveSession({ active, end, children }: {
   const [exposedCount, setExposed] = useState<number | null>(null)
   const [updateAvailable, setUpdate] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [confirmLogout, setConfirmLogout] = useState(false)
+  const [loggingOut, setLoggingOut] = useState(false)
   const advance = useCallback(({ epoch, sequence }: StreamWatermarkDto) => {
     setWatermark(old => !old || (old.epoch === epoch && sequence > old.sequence) ? { epoch, sequence } : old)
   }, [])
@@ -184,14 +188,30 @@ function LiveSession({ active, end, children }: {
   }, [api, awaitingStream, session, ticks.platformTick])
 
   function logout() {
+    setConfirmLogout(true)
+  }
+  function performLogout() {
+    if (loggingOut) return
+    setLoggingOut(true)
     void api.logoutSession().then(result => {
-      if (!lifetime.signal.aborted) end(false, result.ok ? undefined : result.error)
+      if (lifetime.signal.aborted) return
+      setLoggingOut(false)
+      setConfirmLogout(false)
+      end(false, result.ok ? undefined : result.error)
     })
   }
   return <SessionContext.Provider value={{
     ...ticks, session, api, connection, streamWatermark, exposedCount, updateAvailable, logout,
     reconnect: () => { setAttempt(n => n + 1) },
-  }}>{children}</SessionContext.Provider>
+  }}>
+    {children}
+    <ConfirmDialog open={confirmLogout} tone="caution" immediate title="Sign out of SwitchBoard?"
+      confirmLabel="Sign out" busy={loggingOut}
+      onClose={() => { if (!loggingOut) setConfirmLogout(false) }} onConfirm={performLogout}>
+      <p>Signing out ends this browser session immediately and clears unsaved drafts in this tab.</p>
+      <CliHint command={commands.ui} />
+    </ConfirmDialog>
+  </SessionContext.Provider>
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {

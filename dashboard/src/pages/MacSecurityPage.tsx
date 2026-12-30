@@ -11,6 +11,7 @@ import { useSession } from '../frame/SessionContext.tsx'
 import { standingLabels, tamperingLabels } from '../lib/address.ts'
 import { hasCapability, type Capability } from '../lib/permissions.ts'
 import { formatUtc } from '../lib/time.ts'
+import { tip, tips } from '../lib/tooltips.ts'
 import { Badge, type Tone } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
 import { Card } from '../ui/Card.tsx'
@@ -33,8 +34,8 @@ const setNames: Record<WatchedSet, string> = {
   Authentication: 'Authentication', ManagementProfiles: 'Management profiles',
 }
 
-function ScanCard<T>({ title, label, grant, read, scan, children }: {
-  title: string; label: string; grant: Capability; read: () => Promise<ApiResult<T>>
+function ScanCard<T>({ title, label, tooltip, grant, read, scan, children }: {
+  title: string; label: string; tooltip: string; grant: Capability; read: () => Promise<ApiResult<T>>
   scan: () => Promise<ApiResult<T>>; children: (snapshot: T, refresh: () => void) => ReactNode
 }) {
   const { machineTick, session, connection } = useSession()
@@ -63,7 +64,7 @@ function ScanCard<T>({ title, label, grant, read, scan, children }: {
   const result = snapshot?.result
   const refreshing = snapshot?.tick !== tick
   return <Card title={title} className="[&_table]:min-w-[690px]" actions={hasCapability(session, grant) &&
-    <Button busy={scanning} disabled={refreshing || connection !== 'live'} onClick={() => { void run() }}>
+    <Button busy={scanning} tooltip={tooltip} tooltipAlign="end" disabled={refreshing || connection !== 'live'} onClick={() => { void run() }}>
       {scanning && <span className="size-4 rounded-full border-2 border-r-transparent motion-safe:animate-spin" aria-hidden="true" />}
       {scanning ? 'Scanning…' : label}
     </Button>}>
@@ -121,6 +122,7 @@ function Posture({ data }: { data: MachinePostureDto }) {
       </div>
       {segments.map(({ standing, count, share }) =>
         <button type="button" key={standing} className={'security-tile tone-' + tone[standing] + ' px-3'}
+          {...tip(tips.standing[standing], 'top', standing === 'NotJudged' ? 'end' : 'center')}
           aria-pressed={filter === standing} onClick={() => { setFilter(filter === standing ? null : standing) }}>
           <span className={'flex items-center gap-2 text-sm font-medium ' + mark[standing]}>
             <span className="status-dot shrink-0" />{standingLabels[standing]}
@@ -141,11 +143,11 @@ function Posture({ data }: { data: MachinePostureDto }) {
         onChange={event => { setQuery(event.target.value) }} />
     </div>
     {visible.length ? <Table caption="Protection readings, exposure first"
-      headers={['Protection', 'Standing', 'Reading', 'macOS verification', 'Observed']}>
+      headers={['Protection', 'Standing', 'Reading', { label: 'macOS verification', tooltip: tips.security.macOsVerification }, 'Observed']}>
       {visible.map(row => <tr key={row.protection}>
         <td><button type="button" data-list-item className="text-left font-medium hover:underline"
           onClick={() => { select(row.protection) }}>{row.name} <span className="text-secondary">›</span></button></td>
-        <td><Badge tone={tone[row.standing]}>{standingLabels[row.standing]}</Badge></td>
+        <td><Badge tone={tone[row.standing]} tooltip={tips.standing[row.standing]}>{standingLabels[row.standing]}</Badge></td>
         <td>{readingValue(row, names)}</td>
         <td className={row.verified ? 'text-secondary' : 'text-warn'}>{row.verified ? 'Verified' : 'Unverified'}</td>
         <td className="whitespace-nowrap text-secondary">{formatUtc(row.atUtc)}</td>
@@ -227,7 +229,7 @@ function WatchedSetRow({ item, observedInventoryDigest, onInventoryChanged }: {
     <summary data-list-item>
       <span className="inline-grid w-[93%] grid-cols-2 items-center gap-2 align-middle sm:grid-cols-[2fr_1fr_1fr_1fr]">
         <strong className="font-medium">{setNames[item.set]}</strong>
-        <span><Badge tone={tone[item.state]}>{tamperingLabels[item.state]}</Badge></span>
+        <span><Badge tone={tone[item.state]} tooltip={tips.tamperingState[item.state]}>{tamperingLabels[item.state]}</Badge></span>
         <span className="text-secondary">{item.state === 'NotRead' ? 'Count unknown' : String(item.observedMemberCount) + (item.observedMemberCount === 1 ? ' member' : ' members')}</span>
         <span className="text-secondary">{describeWatchedSetChangeColumn(item)}</span>
       </span>
@@ -266,7 +268,7 @@ function WatchedSetRow({ item, observedInventoryDigest, onInventoryChanged }: {
                         {query.trim() ? String(visibleMembers.length) + ' of ' + String(page.members.length) + ' loaded'
                           : String(page.members.length) + (page.members.length === 1 ? ' member' : ' members')}
                       </span>
-                      {page.truncated && <Badge tone="warn">Partial · {page.members.length} of {page.totalMemberCount} loaded</Badge>}
+                      {page.truncated && <Badge tone="warn" tooltip={tips.security.observedMembersPartial}>Partial · {page.members.length} of {page.totalMemberCount} loaded</Badge>}
                     </div>
                     {(page.members.length > 8 || query.length > 0) && <input type="search"
                       aria-label={'Filter ' + setNames[item.set] + ' members'}
@@ -293,6 +295,7 @@ function WatchedSetRow({ item, observedInventoryDigest, onInventoryChanged }: {
                   {activeLoadMoreError && <RefusalBanner action={setNames[item.set] + ' members'} error={activeLoadMoreError}
                     onRetry={() => { loadMore(page) }} />}
                   {page.nextCursor && <Button busy={loadingMore} disabled={loadingMore}
+                    tooltip={tips.security.loadMoreMembers} tooltipAlign="start"
                     onClick={() => { loadMore(page) }}>Load more members</Button>}
                 </>
               })()}
@@ -313,14 +316,14 @@ function Tampering({ data, onRefresh }: { data: MachineTamperingDto; onRefresh: 
     <Kv rows={[
       ['Root anchor', <Badge tone={matched ? 'ok' : anchor === 'Mismatch' || anchor === 'BaselineInvalid' ? 'alert' : 'warn'}>
         {anchor === 'Matched' && !matched ? 'Match unconfirmed' : anchor ?? 'Unavailable'}
-      </Badge>],
-      ['Seen digest', <code>{data.observedInventoryDigest ?? 'Unavailable'}</code>],
+      </Badge>, tips.security.rootAnchor],
+      ['Seen digest', <code>{data.observedInventoryDigest ?? 'Unavailable'}</code>, tips.security.seenDigest],
     ]} />
     <details>
       <summary>Approved baseline and root anchor</summary>
       <Kv rows={[
-        ['Baseline digest', <code>{data.baselineAnchorDigest ?? 'No baseline'}</code>],
-        ['Root digest', <code>{data.rootPinnedDigest ?? 'Unavailable'}</code>],
+        ['Baseline digest', <code>{data.baselineAnchorDigest ?? 'No baseline'}</code>, tips.security.baselineDigest],
+        ['Root digest', <code>{data.rootPinnedDigest ?? 'Unavailable'}</code>, tips.security.rootDigest],
       ]} />
     </details>
     {data.notUnderstoodRowCount > 0 && <p className="notice tone-alert">Unreadable baseline rows · {data.notUnderstoodRowCount}</p>}
@@ -348,11 +351,11 @@ export function MacSecurityPage() {
   const { api, session } = useSession()
   return <div className="grid grid-cols-1 gap-5">
     {hasCapability(session, 'machine.posture.read') ?
-      <ScanCard title="Posture" label="Scan posture" grant="machine.posture.scan"
+      <ScanCard title="Posture" label="Scan posture" tooltip={tips.security.scanPosture} grant="machine.posture.scan"
         read={api.getMachinePosture} scan={api.scanMachinePosture}>{data => <Posture data={data} />}</ScanCard>
       : <Card title="Posture"><p>Protection readings are unavailable with this session.</p></Card>}
     {hasCapability(session, 'machine.tampering.read') ?
-      <ScanCard title="Tampering & Baseline" label="Scan tampering" grant="machine.tampering.scan"
+      <ScanCard title="Tampering & Baseline" label="Scan tampering" tooltip={tips.security.scanTampering} grant="machine.tampering.scan"
         read={api.getMachineTampering} scan={api.scanMachineTampering}>{(data, refresh) => <Tampering data={data} onRefresh={refresh} />}</ScanCard>
       : <Card title="Tampering & Baseline"><p>Watched system sets and baseline details require Administer access.</p></Card>}
   </div>

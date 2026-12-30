@@ -47,6 +47,7 @@ bring one job's habits to the other.
 | What a person is shown | What it is | In the backend |
 | --- | --- | --- |
 | **Managed Network** | SwitchBoard's first feature: this Mac's network, managed, with tunnelling | The `Network` module: `/v1/network`, `switchboard network` |
+| **Proxy** | An outbound proxy server configured in SwitchBoard, and its dedicated dashboard section | `Exit` (`exits` in config snapshot, `exitName` on `/v1/network/routing/delay`) |
 
 ## What stays the same
 

@@ -19,6 +19,7 @@ internal sealed record FetchRequest(GeodataKind Kind, Uri SourceUri, string Expe
 
 internal sealed record ImportGeodataRequest(GeodataKind Kind, string LocalSourcePath, string ExpectedSha256Hex);
 internal sealed record SelectRequest(string GroupName, string ProxyName);
+internal sealed record SelectGlobalRequest(string Target);
 internal sealed record ModeRequest(RecoveryMode Mode);
 internal sealed record ApprovalRequest(string SeenDigest);
 internal sealed record AnchorRequest(string DigestSha256Hex);
@@ -85,6 +86,7 @@ internal sealed record LoginNonce(string Nonce, DateTimeOffset ExpiresAtUtc)
 [JsonSerializable(typeof(ImportGeodataRequest))]
 [JsonSerializable(typeof(SyncRequest))]
 [JsonSerializable(typeof(SelectRequest))]
+[JsonSerializable(typeof(SelectGlobalRequest))]
 [JsonSerializable(typeof(ModeRequest))]
 [JsonSerializable(typeof(ApprovalRequest))]
 [JsonSerializable(typeof(AnchorRequest))]

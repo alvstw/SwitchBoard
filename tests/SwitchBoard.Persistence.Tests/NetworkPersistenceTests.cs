@@ -350,6 +350,83 @@ public sealed class NetworkPersistenceTests
              + (SELECT count(*) FROM cfg_proxy_groups) + (SELECT count(*) FROM cfg_routing_rules)
         """);
 
+    [Fact]
+    public async Task LegacyV1GlobalRevisionWithoutTargetOrWithGlobalGroupLoadsUnchangedOnUpgrade()
+    {
+        using var store = await TestStore.CreateAsync();
+        var configs = new SqliteNetworkConfigStore(store.Location, store.Clock);
+        var baseline = FullConfiguration(store);
+        var legacyJson = CanonicalConfigJsonCodec.Serialize(baseline.Config)
+            .Replace("\"interfaceName\":\"en1\",\"mode\":1,", "\"interfaceName\":\"en1\",\"mode\":2,", StringComparison.Ordinal)
+            .Replace("\"name\":\"Preferred\"", "\"name\":\"GLOBAL\"", StringComparison.Ordinal)
+            .Replace("\"target\":\"Preferred\"", "\"target\":\"GLOBAL\"", StringComparison.Ordinal);
+        Assert.DoesNotContain("globalTarget", legacyJson, StringComparison.Ordinal);
+        Assert.True(CanonicalConfigJsonCodec.Deserialize(legacyJson, requireCanonicalEncoding: true).IsFailure);
+
+        var parsed = CanonicalConfigJsonCodec.DeserializeStored(legacyJson, requireCanonicalEncoding: true);
+        Assert.True(parsed.IsSuccess, parsed.IsFailure ? parsed.Error.Message : null);
+        Assert.Equal(RoutingMode.Global, parsed.Value.Basic.Mode);
+        Assert.Null(parsed.Value.Basic.GlobalTarget);
+        Assert.Equal(legacyJson, CanonicalConfigJsonCodec.Serialize(parsed.Value));
+        Assert.DoesNotContain(parsed.Value.BuildGlobalCandidates(), name => string.Equals(name, "GLOBAL", StringComparison.OrdinalIgnoreCase));
+
+        var secrets = baseline.Secrets;
+        var staged = await configs.StageCandidateAsync(EntityId.NewGuidV7(store.Clock), baseline.Config,
+            CanonicalConfigJsonCodec.Serialize(baseline.Config), secrets, ContentDigest.Create(Digest).Value,
+            true, "operator", "baseline", store.Now);
+        Succeeded(await configs.CompleteApplyOperationAsync(staged.Value.OperationId, ConfigApplyOutcome.Committed,
+            baseline.Config, staged.Value.CandidateRevisionNumber, store.Now));
+
+        // Simulate an upgraded alpha.13 database row holding a retained legacy Global revision and active legacy Global state.
+        Assert.True((await SwitchBoard.Network.Persistence.SqliteStoreConnection.Write(store.Location, CancellationToken.None, db =>
+        {
+            db.Execute("UPDATE cfg_revisions SET canonical_snapshot_json = ? WHERE revision_no = 1", legacyJson);
+            db.Execute("UPDATE cfg_engine_settings SET basic_json = replace(basic_json, '\"mode\":1,', '\"mode\":2,') WHERE id = 1");
+            db.Execute("UPDATE cfg_proxy_groups SET name = 'GLOBAL' WHERE sort_order = 0");
+            db.Execute("UPDATE cfg_routing_rules SET rule_json = replace(rule_json, '\"target\":\"Preferred\"', '\"target\":\"GLOBAL\"') WHERE sort_order = 0");
+            return 0;
+        })).IsSuccess);
+
+        var loaded = await configs.LoadActiveAsync();
+        Assert.True(loaded.IsSuccess, loaded.IsFailure ? loaded.Error.Message : null);
+        Assert.NotNull(loaded.Value);
+        Assert.Equal(RoutingMode.Global, loaded.Value.Basic.Mode);
+        Assert.Null(loaded.Value.Basic.GlobalTarget);
+        Assert.Equal("GLOBAL", loaded.Value.ProxyGroups[0].Name.Value);
+
+        var revisions = await configs.ListRevisionsAsync();
+        Assert.True(revisions.IsSuccess);
+        Assert.Equal(legacyJson, Assert.Single(revisions.Value).CanonicalSnapshotJson);
+
+        var pruned = await configs.PruneUnreferencedHistoryAndSecretsAsync();
+        Assert.True(pruned.IsSuccess, pruned.IsFailure ? pruned.Error.Message : null);
+
+        // Rolling back / reconciling back to legacy Global rev 1 after moving to a modern Global rev 2 must succeed.
+        var modernGlobalBasic = BasicEngineSettings.Create(
+            baseline.Config.Basic.ProxyPort, baseline.Config.Basic.HttpPort, baseline.Config.Basic.SocksPort,
+            baseline.Config.Basic.AllowLan, baseline.Config.Basic.BindAddress, baseline.Config.Basic.InterfaceName,
+            RoutingMode.Global, baseline.Config.Basic.Ipv6, baseline.Config.Basic.LogLevel,
+            baseline.Config.Basic.UnifiedDelay, baseline.Config.Basic.TcpConcurrent,
+            baseline.Config.Basic.KeepAliveIntervalSeconds, baseline.Config.Basic.GeodataMode,
+            ProxyName.Create("Preferred").Value).Value;
+        var modernGlobal = NetworkConfiguration.Create(
+            baseline.Config.Traffic, modernGlobalBasic, baseline.Config.Profile, baseline.Config.Tunnel,
+            baseline.Config.Dns, baseline.Config.Sniffer, baseline.Config.Exits, baseline.Config.ProxyProviders,
+            baseline.Config.RuleProviders, baseline.Config.ProxyGroups, baseline.Config.Rules, store.Clock).Value;
+        var stagedModern = await StageAsync(store, configs, new(modernGlobal, []));
+        await CommitAsync(store, configs, stagedModern, new(modernGlobal, []));
+
+        var reconciledLegacy = await configs.ReconcileActiveRevisionAsync(1, parsed.Value, null, store.Now);
+        Assert.True(reconciledLegacy.IsSuccess, reconciledLegacy.IsFailure ? reconciledLegacy.Error.Message : null);
+
+        var rolledBack = await configs.LoadActiveAsync();
+        Assert.True(rolledBack.IsSuccess, rolledBack.IsFailure ? rolledBack.Error.Message : null);
+        Assert.NotNull(rolledBack.Value);
+        Assert.Equal(RoutingMode.Global, rolledBack.Value.Basic.Mode);
+        Assert.Null(rolledBack.Value.Basic.GlobalTarget);
+        Assert.Equal("GLOBAL", rolledBack.Value.ProxyGroups[0].Name.Value);
+    }
+
     private static ValueTask<Result<StagedCandidateResult>> TryStageAsync(TestStore store,
         SqliteNetworkConfigStore configs, Candidate candidate) =>
         configs.StageCandidateAsync(EntityId.NewGuidV7(store.Clock), candidate.Config,

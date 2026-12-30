@@ -288,7 +288,7 @@ export function EditExit({ exit, change, credential }: {
       <summary>Advanced protocol &amp; probe options</summary>
       <div className="space-y-3 pt-3">
         <div className="space-y-2">
-          <small className="block font-semibold uppercase tracking-wide">Exit &amp; probe</small>
+          <small className="block font-semibold uppercase tracking-wide">Proxy &amp; probe</small>
           <Fields value={exit} change={change} only={['udp', 'excludeFromAutoProbe']} />
         </div>
         <div className="space-y-2 border-t border-line pt-3">

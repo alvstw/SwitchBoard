@@ -84,7 +84,8 @@ public sealed partial class RoutingHandlers
         return new RoutingMapSnapshotDto(id, config.Basic.Mode, revision, effective, generation, _selectionVersion,
             row.Value.CreatedAtUtc, observed, freshness, config.Rules.Count, projection.Rules.Count,
             more ? FormattableString.Invariant($"{id}:{end}") : null, more, projection.Counts,
-            projection.Rules, projection.Groups, projection.Destinations);
+            projection.Rules, projection.Groups, projection.Destinations,
+            config.Basic.Mode == RoutingMode.Global ? graph.Value.BuildGlobalState(config, observed) : null);
     }
 
     private static ConflictError StaleCursor() => new("Routing cursor is stale or invalid. Reload the first page.");
@@ -101,6 +102,15 @@ public sealed partial class RoutingHandlers
             Add(group.Selected ?? "");
             Add(group.Source.ToString());
             foreach (var member in group.Members) Add(member);
+            Add("");
+        }
+        if (graph.Global is { } global)
+        {
+            Add(RoutingGraph.GlobalSelectorName);
+            Add(global.ConfiguredTarget ?? "");
+            Add(global.Selected ?? "");
+            Add(global.Source.ToString());
+            foreach (var candidate in global.Candidates) Add(candidate);
             Add("");
         }
         return Convert.ToHexStringLower(hash.GetHashAndReset());

@@ -4,9 +4,10 @@ import { canonicalEnums as e, type ConfigSnapshot, type ProxyGroupSummaryDto, ty
 import { createItemId, createMatcher, validPayload, validSecretChangesForConfig } from './configEditorModel.ts'
 import { withProtocol } from './configEditorSchema.ts'
 import {
-  buildOverrideRuleForInput, collectPingableExitNames, decodeExitSecretDraft, decodeProviderSecretUrl,
+  buildOverrideRuleForInput, buildProxyGroupConfigEntries, buildProxyGroupPanelEntries, buildProxyPanelEntries, collectPingableExitNames, computeActiveRoutingScope, decodeExitSecretDraft, decodeProviderSecretUrl,
   encodeExitSecret, encodeProviderSecretUrl, essentialExitOptionKeys, exitCredentialKind, filterGroupCandidates,
-  filterLiveGroups, formatLatencyLabel, formatRuleLine, formatRulesBulk, friendlyRuleKind, getEngineStartState, getLiveRailEmptyMessages,
+  filterLiveGroups, formatLatencyLabel, formatRuleLine, formatRulesBulk, formatSelectGlobalCommand, formatSelectProxyCommand, formatShellArg,
+  friendlyRuleKind, getEngineStartState, getLiveRailEmptyMessages,
   getOverviewTrafficLabel, groupCandidatesForLiveGroup,
   groupExitsByProtocol, groupExitsByProxyGroup, insertRuleAboveFallback, parseRuleLine, parseRulesBulk,
   parseSmartRuleInput, proxyGroupKindHint, reconcileImportedSnapshot, renderReadableYaml, reorderOrderedRule,
@@ -262,14 +263,14 @@ void test('exit grouping helpers organize live candidates, proxy groups, protoco
   )
   assert.deepEqual(grouped.nestedGroups, ['Auto'])
   assert.deepEqual(grouped.builtIns, ['DIRECT'])
-  assert.deepEqual(grouped.exitBuckets.map(b => b.label), ['WireGuard', 'VLESS', 'Provider exits'])
+  assert.deepEqual(grouped.exitBuckets.map(b => b.label), ['WireGuard', 'VLESS', 'Provider proxies'])
 
   const unassigned = withProtocol({
     id: 'exit-ss-3', name: 'US-SS-03', server: 'us.example.test', port: 8388, udp: true,
     excludeFromAutoProbe: false, hasSecret: true,
   }, e.ExitProtocol.Shadowsocks)
   const byGroup = groupExitsByProxyGroup([...cfg.exits, unassigned], cfg.proxyGroups)
-  assert.deepEqual(byGroup.map(b => [b.label, b.items.length]), [['Proxy', 2], ['Unassigned exits', 1]])
+  assert.deepEqual(byGroup.map(b => [b.label, b.items.length]), [['Proxy', 2], ['Unassigned proxies', 1]])
 
   const byProto = groupExitsByProtocol([...cfg.exits, unassigned])
   assert.deepEqual(byProto.map(b => b.label), ['WireGuard', 'VLESS', 'Shadowsocks'])
@@ -338,7 +339,7 @@ void test('essentialExitOptionKeys match actual protocol option keys and proxyGr
   }
 
   assert.equal(proxyGroupKindHint(e.ProxyGroupKind.Select).label, 'Manual pick')
-  assert.equal(proxyGroupKindHint(e.ProxyGroupKind.UrlTest).label, 'Fastest exit')
+  assert.equal(proxyGroupKindHint(e.ProxyGroupKind.UrlTest).label, 'Fastest proxy')
   assert.equal(proxyGroupKindHint(e.ProxyGroupKind.Fallback).label, 'Automatic failover')
   assert.equal(proxyGroupKindHint(e.ProxyGroupKind.LoadBalance).label, 'Load balance')
 })
@@ -645,7 +646,7 @@ void test('fresh-install helpers disable engine start without config and keep em
     yaml: 'No configuration applied yet. Build or import a configuration to preview policy YAML.',
   })
   assert.deepEqual(getLiveRailEmptyMessages({ hasConfig: true, canReadDetail: true }), {
-    groups: 'No live proxy groups reported. Start the engine to switch exits live.',
+    groups: 'No live proxy groups reported. Start the engine to switch proxies live.',
     yaml: 'The active snapshot is unavailable. Refresh the page.',
   })
   assert.deepEqual(getLiveRailEmptyMessages({ hasConfig: false, canReadDetail: false }), {
@@ -658,4 +659,243 @@ void test('fresh-install helpers disable engine start without config and keep em
   assert.equal(getOverviewTrafficLabel(null, 0), 'Not configured')
   assert.equal(getOverviewTrafficLabel(null, 1), 'Traffic mode unavailable')
   assert.equal(getOverviewTrafficLabel(null, undefined), 'Traffic mode unavailable')
+})
+
+void test('formatShellArg and formatSelectProxyCommand quote unsafe shell arguments cleanly', () => {
+  assert.equal(formatShellArg('Primary-VPN'), 'Primary-VPN')
+  assert.equal(formatShellArg('edge.sg-01:443'), 'edge.sg-01:443')
+  assert.equal(formatShellArg('Work Group'), "'Work Group'")
+  assert.equal(formatShellArg("Bob's Exit"), "'Bob'\\''s Exit'")
+  assert.equal(
+    formatSelectProxyCommand('Work Group', "Bob's Exit"),
+    "switchboard network routing select 'Work Group' 'Bob'\\''s Exit'",
+  )
+})
+
+void test('buildProxyGroupPanelEntries merges live, draft, modified, removed, stopped, and read-only groups', () => {
+  const base = sampleConfig()
+  const activeGroup = base.proxyGroups[0]
+  assert.ok(activeGroup)
+  const fallbackActive = {
+    ...activeGroup, id: 'grp-fb', name: 'Auto-Failover', kind: e.ProxyGroupKind.Fallback, proxies: ['HK-WG-01', 'JP-VLESS-02'],
+  }
+  const removedActive = {
+    ...activeGroup, id: 'grp-rm', name: 'Old-Select', kind: e.ProxyGroupKind.Select, proxies: ['HK-WG-01'],
+  }
+  const activeGroups = [activeGroup, fallbackActive, removedActive]
+  const modifiedGroup = { ...activeGroup, proxies: ['JP-VLESS-02', 'HK-WG-01', 'DIRECT'] }
+  const draftOnlyGroup = {
+    ...activeGroup, id: 'grp-new', name: 'New-Draft', kind: e.ProxyGroupKind.UrlTest, proxies: ['HK-WG-01', 'JP-VLESS-02'],
+  }
+  const liveGroups: ProxyGroupSummaryDto[] = [
+    {
+      id: 'live-1', name: 'Proxy', selectedProxy: 'HK-WG-01', candidates: ['HK-WG-01', 'JP-VLESS-02', 'DIRECT'],
+      selectionSource: 'Observed', resolvedExit: 'HK-WG-01', resolutionStatus: 'Resolved', kind: 'Select',
+    },
+    {
+      id: 'live-2', name: 'Auto-Failover', selectedProxy: 'HK-WG-01', candidates: ['HK-WG-01', 'JP-VLESS-02'],
+      selectionSource: 'Observed', resolvedExit: 'HK-WG-01', resolutionStatus: 'Resolved', kind: 'Fallback',
+    },
+    {
+      id: 'live-3', name: 'Old-Select', selectedProxy: 'HK-WG-01', candidates: ['HK-WG-01'],
+      selectionSource: 'Observed', resolvedExit: 'HK-WG-01', resolutionStatus: 'Resolved', kind: 'Select',
+    },
+  ]
+
+  const merged = buildProxyGroupPanelEntries({
+    liveGroups,
+    configuredGroups: [modifiedGroup, fallbackActive, draftOnlyGroup],
+    activeGroups,
+    hasActiveRevision: true,
+  })
+  assert.deepEqual(
+    merged.map(entry => [entry.source, entry.name, entry.kind, entry.switchable, entry.memberCount, entry.draftStatus]),
+    [
+      ['live', 'Proxy', 'Select', true, 3, 'modified'],
+      ['live', 'Auto-Failover', 'Fallback', false, 2, 'clean'],
+      ['live', 'Old-Select', 'Select', false, 1, 'removed'],
+      ['configured', 'New-Draft', 'UrlTest', false, 2, 'draft-only'],
+    ],
+  )
+
+  const stopped = buildProxyGroupPanelEntries({
+    liveGroups: [],
+    configuredGroups: activeGroups,
+    activeGroups,
+    hasActiveRevision: true,
+  })
+  assert.deepEqual(
+    stopped.map(entry => [entry.source, entry.name, entry.switchable, entry.draftStatus]),
+    [
+      ['configured', 'Proxy', false, 'stopped'],
+      ['configured', 'Auto-Failover', false, 'stopped'],
+      ['configured', 'Old-Select', false, 'stopped'],
+    ],
+  )
+
+  const readOnly = buildProxyGroupPanelEntries({
+    liveGroups: liveGroups.slice(0, 1),
+    configuredGroups: [],
+    activeGroups: null,
+    hasActiveRevision: true,
+  })
+  assert.deepEqual(
+    readOnly.map(entry => [entry.source, entry.name, entry.configured, entry.draftStatus]),
+    [['live', 'Proxy', null, 'clean']],
+  )
+})
+
+void test('buildProxyPanelEntries tracks clean, modified, draft, removed, groups, and credential states', () => {
+  const base = sampleConfig()
+  const activeFirst = base.exits[0]
+  const activeSecond = base.exits[1]
+  assert.ok(activeFirst && activeSecond)
+  const modifiedFirst = { ...activeFirst, port: 51821 }
+  const draftHttp = withProtocol({
+    id: 'exit-http-3', name: 'Office-HTTP', server: 'http.example.test', port: 8080, udp: false,
+    excludeFromAutoProbe: false, hasSecret: false,
+  }, e.ExitProtocol.Http)
+  const draftSs = withProtocol({
+    id: 'exit-ss-4', name: 'New-SS', server: 'ss.example.test', port: 8388, udp: true,
+    excludeFromAutoProbe: false, hasSecret: false,
+  }, e.ExitProtocol.Shadowsocks)
+  const entries = buildProxyPanelEntries({
+    configuredExits: [modifiedFirst, draftHttp, draftSs],
+    activeExits: [activeFirst, activeSecond],
+    proxyGroups: base.proxyGroups,
+    secretChanges: [{ ownerKind: 'Exit', ownerId: draftSs.id, action: 'Replace', secretPayload: '{"schemaVersion":1,"password":"pw"}' }],
+    hasActiveRevision: true,
+  })
+  assert.deepEqual(
+    entries.map(item => [item.name, item.protocolLabel, item.credentialStatus, item.draftStatus, item.groupNames]),
+    [
+      ['HK-WG-01', 'WireGuard', 'saved', 'modified', ['Proxy']],
+      ['Office-HTTP', 'HTTP', 'optional', 'draft-only', []],
+      ['New-SS', 'Shadowsocks', 'staged', 'draft-only', []],
+      ['JP-VLESS-02', 'VLESS', 'saved', 'removed', []],
+    ],
+  )
+  const secretEdited = buildProxyPanelEntries({
+    configuredExits: [activeFirst],
+    activeExits: [activeFirst],
+    proxyGroups: base.proxyGroups,
+    secretChanges: [{ ownerKind: 'Exit', ownerId: activeFirst.id, action: 'Replace', secretPayload: '{"schemaVersion":1,"privateKey":"k"}' }],
+    hasActiveRevision: true,
+  })
+  const editedEntry = secretEdited[0]
+  assert.ok(editedEntry)
+  assert.equal(editedEntry.draftStatus, 'modified')
+  assert.equal(editedEntry.credentialStatus, 'staged')
+})
+
+void test('buildProxyGroupConfigEntries tracks clean, modified, rename, draft-only, and removed groups', () => {
+  const base = sampleConfig()
+  const activeSelect = base.proxyGroups[0]
+  assert.ok(activeSelect)
+  const activeAuto = {
+    ...activeSelect, id: 'grp-auto', name: 'Auto-Failover', kind: e.ProxyGroupKind.Fallback,
+    proxies: ['HK-WG-01', 'JP-VLESS-02'], healthCheckUrl: 'https://www.gstatic.com/generate_204',
+  }
+  const activeRemoved = { ...activeSelect, id: 'grp-old', name: 'Old-Select', proxies: ['DIRECT'] }
+  const renamedSelect = { ...activeSelect, name: 'Primary-VPN' }
+  const editedAuto = { ...activeAuto, proxies: ['JP-VLESS-02', 'HK-WG-01'] }
+  const draftNew = { ...activeSelect, id: 'grp-new', name: 'Work', proxies: ['HK-WG-01'] }
+
+  const entries = buildProxyGroupConfigEntries({
+    configuredGroups: [renamedSelect, editedAuto, draftNew],
+    activeGroups: [activeSelect, activeAuto, activeRemoved],
+    hasActiveRevision: true,
+  })
+  assert.deepEqual(
+    entries.map(item => [item.name, item.kind, item.draftStatus, item.healthCheckConfigured]),
+    [
+      ['Primary-VPN', 'Select', 'modified', false],
+      ['Auto-Failover', 'Fallback', 'modified', true],
+      ['Work', 'Select', 'draft-only', false],
+      ['Old-Select', 'Select', 'removed', false],
+    ],
+  )
+
+  const cleanEntries = buildProxyGroupConfigEntries({
+    configuredGroups: [activeSelect],
+    activeGroups: [activeSelect],
+    hasActiveRevision: true,
+  })
+  assert.equal(cleanEntries[0]?.draftStatus, 'clean')
+
+  const rev0Entries = buildProxyGroupConfigEntries({
+    configuredGroups: [activeSelect],
+    activeGroups: null,
+    hasActiveRevision: false,
+  })
+  assert.equal(rev0Entries[0]?.draftStatus, 'draft-only')
+})
+
+void test('Global routing helpers format YAML overlays, summaries, and CLI commands', () => {
+  const base = sampleConfig()
+  const globalCfg: ConfigSnapshot = {
+    ...base,
+    basic: { ...base.basic, mode: e.RoutingMode.Global, globalTarget: 'Primary' },
+  }
+  const userLines = renderReadableYaml(globalCfg, [], 'user').map(l => l.text)
+  assert.ok(userLines.includes('  global-target: Primary'))
+  const effective = renderReadableYaml(globalCfg, [], 'effective')
+  const globalOverlay = effective.find(l => l.kind === 'overlay' && l.text.includes('"GLOBAL"'))
+  assert.ok(globalOverlay)
+  assert.equal(
+    summarizeDifferences([{ section: 'general', action: 'Changed', description: 'basic.globalTarget · "A" → "B"' }]),
+    'Global target: "A" → "B"',
+  )
+  assert.equal(formatSelectGlobalCommand('Primary VPN'), "switchboard network routing global select 'Primary VPN'")
+})
+
+void test('computeActiveRoutingScope classifies Rule, Direct, and Global paths safely', () => {
+  const groups = [
+    { name: 'Primary', members: ['Fallback', 'edge-sg'] },
+    { name: 'Fallback', members: ['Primary', 'edge-jp'] },
+    { name: 'Unused', members: ['edge-us'] },
+  ]
+  const proxyNames = ['edge-sg', 'edge-jp', 'edge-us']
+
+  const rule = computeActiveRoutingScope({ mode: 'Rule', target: null, groups, proxyNames })
+  assert.equal(rule.groupsBypassed, false)
+  assert.equal(rule.proxiesBypassed, false)
+  assert.equal(rule.rulesBypassed, false)
+  assert.equal(rule.activeGroupNames.size, 3)
+  assert.equal(rule.activeProxyNames.size, 3)
+
+  const direct = computeActiveRoutingScope({ mode: 'Direct', target: null, groups, proxyNames })
+  assert.equal(direct.groupsBypassed, true)
+  assert.equal(direct.proxiesBypassed, true)
+  assert.equal(direct.rulesBypassed, true)
+  assert.equal(direct.activeGroupNames.size, 0)
+  assert.equal(direct.activeProxyNames.size, 0)
+
+  const nestedGlobal = computeActiveRoutingScope({ mode: 'Global', target: 'Primary', groups, proxyNames })
+  assert.equal(nestedGlobal.targetKind, 'group')
+  assert.equal(nestedGlobal.groupsBypassed, false)
+  assert.equal(nestedGlobal.proxiesBypassed, false)
+  assert.equal(nestedGlobal.rulesBypassed, true)
+  assert.deepEqual([...nestedGlobal.activeGroupNames].sort(), ['Fallback', 'Primary'])
+  assert.deepEqual([...nestedGlobal.activeProxyNames].sort(), ['edge-jp', 'edge-sg'])
+
+  const directProxy = computeActiveRoutingScope({ mode: 'Global', target: 'edge-jp', groups, proxyNames })
+  assert.equal(directProxy.targetKind, 'proxy')
+  assert.equal(directProxy.groupsBypassed, true)
+  assert.equal(directProxy.proxiesBypassed, false)
+  assert.equal(directProxy.rulesBypassed, true)
+  assert.deepEqual([...directProxy.activeGroupNames], [])
+  assert.deepEqual([...directProxy.activeProxyNames], ['edge-jp'])
+
+  const unsetGlobal = computeActiveRoutingScope({ mode: 'Global', target: null, groups, proxyNames })
+  assert.equal(unsetGlobal.targetKind, null)
+  assert.equal(unsetGlobal.groupsBypassed, false)
+  assert.equal(unsetGlobal.proxiesBypassed, false)
+  assert.equal(unsetGlobal.rulesBypassed, true)
+
+  const legacyDirect = computeActiveRoutingScope({ mode: 'Global', target: 'DIRECT', groups, proxyNames })
+  assert.equal(legacyDirect.targetKind, 'other')
+  assert.equal(legacyDirect.groupsBypassed, true)
+  assert.equal(legacyDirect.proxiesBypassed, true)
+  assert.equal(legacyDirect.rulesBypassed, true)
 })

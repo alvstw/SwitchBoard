@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ConnectionState } from '../api.ts'
 import { destinations, destinationLabel, type Destination } from '../lib/address.ts'
 import { isTyping, matchShortcut } from '../lib/keys.ts'
+import { tip, tips } from '../lib/tooltips.ts'
 import type { Navigate } from '../pages/types.ts'
 import { Badge } from '../ui/Badge.tsx'
 import { Button } from '../ui/Button.tsx'
@@ -15,6 +16,7 @@ const status: Record<ConnectionState, string> = {
 }
 const icons: Record<Destination, string> = {
   overview: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  engine: 'M12 2v10M18.36 6.64a9 9 0 1 1-12.73 0',
   config: 'M3 6h5m4 0h9M3 18h10m4 0h4M8 4h4v4H8zM13 16h4v4h-4z',
   recovery: 'M12 2 3 6v6q0 6 9 10 9-4 9-10V6zM7 12h3l2-4 2 8 1-4h2',
   security: 'M3 4h18v13H3zM8 21h8M12 17v4M9 10l2 2 4-4',
@@ -74,21 +76,29 @@ export function Shell({ destination, navigate, children }: {
     <header className="masthead">
       <button type="button" onClick={() => { navigate('overview') }} aria-label="SwitchBoard overview"><Brand /></button>
       <div className="session-tools">
-        <span role="status"><Badge tone={connection === 'live' ? 'ok' : 'warn'}>
+        <span role="status"><Badge tone={connection === 'live' ? 'ok' : 'warn'}
+          tooltip={tips.connection[connection]} tooltipPos="bottom" tooltipAlign="end">
           <span className="status-dot" />{status[connection]}
         </Badge></span>
-        {updateAvailable && <Button variant="ghost" aria-label="Update available" title="Update available" onClick={() => { navigate('audit') }}>
+        {updateAvailable && <Button variant="ghost" aria-label="Update available"
+          tooltip={tips.header.updateAvailable} tooltipPos="bottom" tooltipAlign="end"
+          onClick={() => { navigate('audit') }}>
           <span className="status-dot update-dot" /><span className="update-label">Update available</span>
         </Button>}
         <span className="actor" title={session.actor.identifier}>{session.actor.identifier}</span>
-        <Badge>{session.permission}</Badge>
-        <Button variant="ghost" aria-label="Keyboard shortcuts" onClick={() => { setHelp(true) }}>?</Button>
-        <Button onClick={logout}>Log out</Button>
+        <Badge tooltip={tips.permission[session.permission]} tooltipPos="bottom" tooltipAlign="end">{session.permission}</Badge>
+        <Button variant="ghost" aria-label="Keyboard shortcuts"
+          tooltip={tips.header.shortcuts} tooltipPos="bottom" tooltipAlign="end"
+          onClick={() => { setHelp(true) }}>?</Button>
+        <span className="action-divider" aria-hidden="true" />
+        <Button variant="caution" immediate
+          tooltip={tips.header.signOut} tooltipPos="bottom" tooltipAlign="end"
+          onClick={logout}>Sign out</Button>
       </div>
     </header>
     <nav aria-label="Dashboard">
       {destinations.map(({ id, path, label, short }, i) =>
-        <a key={id} href={path} aria-label={id === 'security' && exposedCount ? label + ', ' + String(exposedCount) + ' exposed' : label} aria-current={id === destination ? 'page' : undefined}
+        <a key={id} href={path} {...tip(tips.nav[id], 'right')} aria-label={id === 'security' && exposedCount ? label + ', ' + String(exposedCount) + ' exposed' : label} aria-current={id === destination ? 'page' : undefined}
           onClick={event => {
             if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
             event.preventDefault()
